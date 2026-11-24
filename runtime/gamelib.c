@@ -1,0 +1,148 @@
+// Loads the recompiled game code library (runtime/gamelib.h).
+#include "gamelib.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include "gamebuild.h"  // (gamelib_current)
+#include "paths.h"
+#include "rt.h"
+
+static const GameLibTables *g_tables;
+static char g_error[256];
+
+// The library's id file (<library>.id, written next to it by the build): its GAMELIB_ID, read without loading it - with
+// "-v2" after it for one built for x86-64-v2, which a CPU without AVX2 needs (gamebuild_expected_id)
+static bool id_matches(const char *lib) {
+    char path[1100], id[128] = {0};
+    snprintf(path, sizeof path, "%s.id", lib);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t n = fread(id, 1, sizeof id - 1, f);
+    fclose(f);
+    while (n && (id[n - 1] == '\n' || id[n - 1] == '\r')) id[--n] = 0;
+    return !strcmp(id, gamebuild_expected_id());
+}
+
+static bool exists(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+// The places to look, in order (gamelib.h). Returns how many were filled.
+static int candidates(const char *game_dir, char out[3][1100]) {
+    int n = 0;
+    const char *env = getenv("LARECOMP_GAME_LIB");
+    if (env && *env) snprintf(out[n++], 1100, "%s", env);
+    char exe_side[1024];
+    if (rt_resource(GAMELIB_NAME, NULL, exe_side, sizeof exe_side) && exists(exe_side))
+        snprintf(out[n++], 1100, "%s", exe_side);
+    if (game_dir) snprintf(out[n++], 1100, "%s/%s", game_dir, GAMELIB_NAME);
+    return n;
+}
+
+bool gamelib_current(const char *path) { return exists(path) && id_matches(path); }
+
+bool gamelib_present(const char *game_dir) {
+    if (g_tables) return true;
+    char c[3][1100];
+    int n = candidates(game_dir, c);
+    for (int i = 0; i < n; i++)
+        if (gamelib_current(c[i])) return true;
+    return false;
+}
+
+#ifdef __ANDROID__
+// Android mounts the shared storage (the data root, Android/data/<package>/files) without exec: the library is loaded
+// from a copy in the app's private folder, made again when its size or time differs.
+#include <SDL3/SDL_system.h>
+#include <sys/stat.h>
+static const char *private_copy(const char *path) {
+    static char out[1100];
+    const char *dir = SDL_GetAndroidInternalStoragePath();
+    struct stat a, b;
+    if (!dir || stat(path, &a) != 0) return path;
+    snprintf(out, sizeof out, "%s/%s", dir, GAMELIB_NAME);
+    if (stat(out, &b) == 0 && b.st_size == a.st_size && b.st_mtime >= a.st_mtime) return out;
+    FILE *in = fopen(path, "rb"), *o = fopen(out, "wb");
+    bool ok = in && o;
+    static char buf[1 << 20];
+    for (size_t n; ok && (n = fread(buf, 1, sizeof buf, in)) > 0;) ok = fwrite(buf, 1, n, o) == n;
+    if (in) fclose(in);
+    if (o && fclose(o) != 0) ok = false;
+    LOG("[gamelib] %s -> %s: %s\n", path, out, ok ? "copied" : "copy failed");
+    return ok ? out : path;
+}
+#endif
+
+static const GameLibTables *open_lib(const char *path) {
+#ifdef __ANDROID__
+    path = private_copy(path);
+#endif
+#ifdef _WIN32
+    HMODULE h = LoadLibraryA(path);
+    if (!h) { snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, GetLastError()); return NULL; }
+    GameLibEntry entry = (GameLibEntry)(void *)GetProcAddress(h, GAMELIB_ENTRY);
+#else
+    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) { snprintf(g_error, sizeof g_error, "%s", dlerror()); return NULL; }
+    GameLibEntry entry = (GameLibEntry)dlsym(h, GAMELIB_ENTRY);
+#endif
+    if (!entry) { snprintf(g_error, sizeof g_error, "%s: not game code", path); return NULL; }
+    const GameLibTables *t = entry();
+    if (!t || t->abi != GAMELIB_ABI || !t->id || strcmp(t->id, GAMELIB_ID)) {
+        snprintf(g_error, sizeof g_error, "%s was built for another version", path);
+        return NULL;  // (left loaded: nothing of it runs)
+    }
+    // generated for this build's guest window (rt.h GUEST_WINDOW): each module's functions start just past its base
+    static const struct { const char *name; uint64_t base; } mods[] = GAME_MODULES;
+    for (uint32_t m = 0; m < t->nmods && m < GAME_NMODULES; m++)
+        if (*t->counts[m] && t->addrs[m][0] - mods[m].base >= 0x1000000) {
+            snprintf(g_error, sizeof g_error, "%s was generated for the guest window at %llx, this build's is at %llx",
+                     path, (unsigned long long)(t->addrs[m][0] & ~0xFFFFFFFull), (unsigned long long)GUEST_WINDOW);
+            return NULL;
+        }
+    return t;
+}
+
+bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
+    static bool tried;
+    if (!tried) {
+        tried = true;
+#ifdef __ANDROID__  // (no start screen setup on a phone yet: the library is built on a computer, docs/android.md)
+        snprintf(g_error, sizeof g_error, "the game code hasn't been copied over: build primegame.so on a computer and "
+                 "put it in %s with the game files (docs/android.md, tools/android/deploy.sh)", game_dir);
+#else
+        snprintf(g_error, sizeof g_error, "the game code hasn't been built: set up the game files on the start screen");
+#endif
+        char c[3][1100];
+        int n = candidates(game_dir, c);
+        const char *env = getenv("LARECOMP_GAME_LIB");
+        for (int i = 0; i < n && !g_tables; i++) {
+            if (!exists(c[i])) continue;
+            bool given = i == 0 && env && *env;  // LARECOMP_GAME_LIB: loaded as given, the library's own id decides
+            if (!given && !id_matches(c[i])) {
+                snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+                continue;
+            }
+            g_tables = open_lib(c[i]);
+            if (g_tables) {
+                unsigned long long nf = 0;
+                for (uint32_t m = 0; m < g_tables->nmods; m++) nf += *g_tables->counts[m];
+                LOG("[gamelib] %s (%llu functions in %u modules)%s\n", c[i], nf, g_tables->nmods,
+                    gamebuild_x86_level() == 2 ? ", built for x86-64-v2 (this CPU has no AVX2 / FMA: slower)" : "");
+            }
+        }
+    }
+    if (!g_tables && why) snprintf(why, why_size, "%s", g_error);
+    return g_tables != NULL;
+}
+
+const GameLibTables *gamelib_tables(void) { return g_tables; }
