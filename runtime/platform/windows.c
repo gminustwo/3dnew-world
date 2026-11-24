@@ -223,12 +223,12 @@ void plat_thread_perf_core(int role) {
 }
 
 // ---- process
-// Release builds are GUI-subsystem executables (no console window): stdout / stderr go to primerecomp.log next to the
+// Release builds are GUI-subsystem executables (no console window): stdout / stderr go to 3dworldrecomp.log next to the
 // exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
 // (the start screen re-executing itself for the game) append to the same log.
 // Started from RecompLauncher it writes the log too, although the launcher hands it a file for what it prints
 // (issues #93 / #94): the launcher's crash report takes the newest .log in the game's folder, which was then one of
-// the code build's (empty) logs, and its "Log folder" says primerecomp.log holds the latest run. A console, a pipe
+// the code build's (empty) logs, and its "Log folder" says 3dworldrecomp.log holds the latest run. A console, a pipe
 // or a file of anyone else's (scripts, tests: `2> file`) keeps what it prints, as before. (A process this one starts
 // again, after an update, inherits the launcher's handle, not the log's: it appends to the log by its name.)
 static char g_log_path[MAX_PATH];
@@ -243,11 +243,11 @@ static void log_to_file_without_console(void) {
     if (!n || n >= sizeof exe) return;
     char *slash = strrchr(exe, '\\');
     if (slash) slash[1] = 0;
-    snprintf(g_log_path, sizeof g_log_path, "%sprimerecomp.log", exe);
+    snprintf(g_log_path, sizeof g_log_path, "%s3dworldrecomp.log", exe);
     bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
     if (!append) {  // the run before this one stays readable (started straight from Steam: no .bat rotates it)
         char prev[MAX_PATH], old[MAX_PATH];
-        snprintf(prev, sizeof prev, "%sprimerecomp.previous.log", exe);
+        snprintf(prev, sizeof prev, "%s3dworldrecomp.previous.log", exe);
         MoveFileExA(g_log_path, prev, MOVEFILE_REPLACE_EXISTING);
         // (the log was lasrecomp.log until 2026-10-25: the last one of those becomes the previous log once)
         snprintf(old, sizeof old, "%slasrecomp.log", exe);
@@ -268,8 +268,8 @@ static void log_to_file_without_console(void) {
 static void require_cpu(void) {
     __builtin_cpu_init();
     if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("ssse3")) return;
-    MessageBoxA(NULL, "PrimeRecomp needs a CPU with SSE4.2 (Intel Nehalem / 2008 or newer, AMD Bulldozer / 2011 or newer).",
-                "PrimeRecomp", MB_ICONERROR | MB_OK);
+    MessageBoxA(NULL, "3DWorldRecomp needs a CPU with SSE4.2 (Intel Nehalem / 2008 or newer, AMD Bulldozer / 2011 or newer).",
+                "3DWorldRecomp", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 }
 
@@ -277,7 +277,7 @@ static void require_cpu(void) {
 void plat_fatal_notice(void) {
     if (!g_log_path[0]) return;
     fflush(stderr);
-    char text[1024] = "PrimeRecomp stopped because of an error.";
+    char text[1024] = "3DWorldRecomp stopped because of an error.";
     FILE *f = fopen(g_log_path, "rb");
     if (f) {
         static char tail[16384];
@@ -293,7 +293,7 @@ void plat_fatal_notice(void) {
         if (line) {
             char *end = strchr(line, '\n');
             if (end) *end = 0;
-            snprintf(text, sizeof text, "PrimeRecomp stopped because of an error:\n\n%.600s", line);
+            snprintf(text, sizeof text, "3DWorldRecomp stopped because of an error:\n\n%.600s", line);
             // (issue #50: a GPU reset mid-game said "needs Vulkan 1.3" to a player with a Vulkan 1.4 driver - the
             // driver advice is for the start, when no Vulkan 1.3 device or instance could be made)
             size_t l = strlen(text);
@@ -303,21 +303,21 @@ void plat_fatal_notice(void) {
                          "GPU driver can help.");
             else if (strstr(line, "vkCreateInstance") || strstr(line, "Vulkan 1.3") || strstr(line, "vkCreateDevice") ||
                      strstr(line, "no Vulkan device"))
-                snprintf(text + l, sizeof text - l, "\n\nPrimeRecomp needs a graphics driver with Vulkan 1.3: install the "
+                snprintf(text + l, sizeof text - l, "\n\n3DWorldRecomp needs a graphics driver with Vulkan 1.3: install the "
                          "latest driver for your GPU (NVIDIA, AMD or Intel).");
         }
     }
     size_t l = strlen(text);
     snprintf(text + l, sizeof text - l, "\n\nDetails: %s", g_log_path);
-    MessageBoxA(NULL, text, "PrimeRecomp", MB_ICONERROR | MB_OK);
+    MessageBoxA(NULL, text, "3DWorldRecomp", MB_ICONERROR | MB_OK);
 }
 
 // Windows' accessibility shortcuts - Shift pressed five times (Sticky Keys), right Shift held 8 s (Filter Keys), Num
 // Lock held 5 s (Toggle Keys) - stop the game with a question box: Shift is a binding (Left Shift locks on in the
-// Keyboard only layout). As Microsoft advises for games ("Disabling Shortcut Keys in Games"): while PrimeRecomp runs the
+// Keyboard only layout). As Microsoft advises for games ("Disabling Shortcut Keys in Games"): while 3DWorldRecomp runs the
 // shortcuts are off, unless the feature itself is on (then they're left alone), and they're put back as it ends. For
 // this session only, not the user's profile (no SPIF_UPDATEINIFILE: a crash leaves them off until Windows signs out).
-// A process this one starts in its place (plat_exec) gets the flags as they were through PRIMERECOMP_ACCESS_KEYS.
+// A process this one starts in its place (plat_exec) gets the flags as they were through SM3DW_ACCESS_KEYS.
 static STICKYKEYS g_sticky = {sizeof g_sticky};
 static TOGGLEKEYS g_toggle = {sizeof g_toggle};
 static FILTERKEYS g_filter = {sizeof g_filter};
@@ -337,13 +337,13 @@ static void access_keys_off(void) {
         !SystemParametersInfoA(SPI_GETTOGGLEKEYS, sizeof g_toggle, &g_toggle, 0) ||
         !SystemParametersInfoA(SPI_GETFILTERKEYS, sizeof g_filter, &g_filter, 0))
         return;
-    unsigned long sk, tk, fk;  // (started by an earlier PrimeRecomp process: its flags were the ones from before)
-    const char *was = getenv("PRIMERECOMP_ACCESS_KEYS");
+    unsigned long sk, tk, fk;  // (started by an earlier 3DWorldRecomp process: its flags were the ones from before)
+    const char *was = getenv("SM3DW_ACCESS_KEYS");
     if (was && sscanf(was, "%lx,%lx,%lx", &sk, &tk, &fk) == 3)
         g_sticky.dwFlags = (DWORD)sk, g_toggle.dwFlags = (DWORD)tk, g_filter.dwFlags = (DWORD)fk;
     else {
         char v[64];
-        snprintf(v, sizeof v, "PRIMERECOMP_ACCESS_KEYS=%lx,%lx,%lx", (unsigned long)g_sticky.dwFlags,
+        snprintf(v, sizeof v, "SM3DW_ACCESS_KEYS=%lx,%lx,%lx", (unsigned long)g_sticky.dwFlags,
                  (unsigned long)g_toggle.dwFlags, (unsigned long)g_filter.dwFlags);
         _putenv(v);
     }
@@ -359,11 +359,11 @@ static void access_keys_off(void) {
     SystemParametersInfoA(SPI_SETTOGGLEKEYS, sizeof t, &t, 0);
     SystemParametersInfoA(SPI_SETFILTERKEYS, sizeof f, &f, 0);
     atexit(access_keys_restore);  // (and plat_terminate: the quick exit skips the handlers registered before it)
-    fprintf(stderr, "[input] Windows' Sticky Keys / Filter Keys / Toggle Keys shortcuts off while PrimeRecomp runs\n");
+    fprintf(stderr, "[input] Windows' Sticky Keys / Filter Keys / Toggle Keys shortcuts off while 3DWorldRecomp runs\n");
 }
 
 void plat_init(void) {
-    if (prime_headless) return;  // stdout must remain the launcher's progress pipe; no dialogs
+    if (app_headless) return;  // stdout must remain the launcher's progress pipe; no dialogs
     log_to_file_without_console();
     require_cpu();
     access_keys_off();
@@ -456,7 +456,7 @@ void plat_print_backtrace(void) {
         const char *s = plat_symbol(pc, &off);
         if (!s) s = rt_host_fn_name(pc, &off);
         if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
-        else fprintf(stderr, "  #%-2d %016llx primerecomp+%llx\n", i, (unsigned long long)pc,
+        else fprintf(stderr, "  #%-2d %016llx 3dworldrecomp+%llx\n", i, (unsigned long long)pc,
                      (unsigned long long)(pc - exe));
     }
 }

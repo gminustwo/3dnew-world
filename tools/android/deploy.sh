@@ -1,19 +1,19 @@
 #!/bin/bash
 # tools/android/deploy.sh [game folder] [--no-game] [--launch] [--log]: puts the APK, the game code library and the
 # game files on the Android device (or emulator) adb sees, in the app's folder on the shared storage
-# (/sdcard/Android/data/io.github.primerecomp/files: the data root, runtime/platform/linux.c), as the start screen's
+# (/sdcard/Android/data/io.github.sm3dwrecomp/files: the data root, runtime/platform/linux.c), as the start screen's
 # setup does on a PC:
 #   extracted/exefs, extracted/romfs   from the game folder: a folder holding exefs and romfs - by default this
 #                                      checkout's private/game, or the PC / Mac / Linux version's own extracted/
-#   extracted/primegame.so(.id)        the game code library: next to this script (a test kit), else
-#                                      make PLATFORM=android build/android/build/primegame.so
-# The APK: next to this script, else the newest build/android/PrimeRecomp-*-android.apk (tools/android/apk.sh).
+#   extracted/3dwgame.so(.id)        the game code library: next to this script (a test kit), else
+#                                      make PLATFORM=android build/android/build/3dwgame.so
+# The APK: next to this script, else the newest build/android/3DWorldRecomp-*-android.apk (tools/android/apk.sh).
 # --no-game: the APK and library only (adb push skips unchanged files anyway). --launch: start the app; --log: then
-# follow the runtime's log (primerecomp.log) and the app's logcat, and save both next to this script.
+# follow the runtime's log (3dworldrecomp.log) and the app's logcat, and save both next to this script.
 # bash 3.2 (macOS) compatible.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-PKG=io.github.primerecomp
+PKG=io.github.sm3dwrecomp
 ROOT=/sdcard/Android/data/$PKG/files
 GAME= NOGAME= LAUNCH= LOG=
 for a in "$@"; do case $a in --no-game) NOGAME=1 ;; --launch) LAUNCH=1 ;; --log) LAUNCH=1 LOG=1 ;; *) GAME=$a ;; esac; done
@@ -27,18 +27,18 @@ ADB=${ADB:-$(first ${REPO:+"$REPO/build/android/sdk/platform-tools/adb"} ${REPO:
 [ -n "$ADB" ] || { echo "adb not found: install Android Studio (or the SDK platform-tools), or set ADB=<path>"; exit 1; }
 "$ADB" get-state >/dev/null 2>&1 || { echo "no Android device or emulator running ($ADB devices)"; exit 1; }
 
-APK=$(first "$(ls -t "$HERE"/PrimeRecomp-*-android.apk 2>/dev/null | head -1)" \
-    ${REPO:+"$(ls -t "$REPO"/build/android/PrimeRecomp-*-android.apk 2>/dev/null | head -1)"})
-[ -n "$APK" ] || { echo "no PrimeRecomp-*-android.apk (tools/android/apk.sh)"; exit 1; }
-LIB=$(first "$HERE/primegame.so")
+APK=$(first "$(ls -t "$HERE"/3DWorldRecomp-*-android.apk 2>/dev/null | head -1)" \
+    ${REPO:+"$(ls -t "$REPO"/build/android/3DWorldRecomp-*-android.apk 2>/dev/null | head -1)"})
+[ -n "$APK" ] || { echo "no 3DWorldRecomp-*-android.apk (tools/android/apk.sh)"; exit 1; }
+LIB=$(first "$HERE/3dwgame.so")
 if [ -z "$LIB" ] && [ -n "$REPO" ]; then
-    (cd "$REPO" && make PLATFORM=android -j"$(getconf _NPROCESSORS_ONLN)" build/android/build/primegame.so)
-    LIB=$REPO/build/android/build/primegame.so
+    (cd "$REPO" && make PLATFORM=android -j"$(getconf _NPROCESSORS_ONLN)" build/android/build/3dwgame.so)
+    LIB=$REPO/build/android/build/3dwgame.so
 fi
-[ -n "$LIB" ] && [ -f "$LIB.id" ] || { echo "no game code library (primegame.so + primegame.so.id)"; exit 1; }
+[ -n "$LIB" ] && [ -f "$LIB.id" ] || { echo "no game code library (3dwgame.so + 3dwgame.so.id)"; exit 1; }
 if [ -z "$GAME" ]; then
-    GAME=$(first ${REPO:+"$REPO/private/game"} "$HOME/Library/Application Support/io.github.primerecomp/extracted" \
-        "${XDG_DATA_HOME:-$HOME/.local/share}/primerecomp/extracted")
+    GAME=$(first ${REPO:+"$REPO/private/game"} "$HOME/Library/Application Support/io.github.sm3dwrecomp/extracted" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/3dworldrecomp/extracted")
 fi
 
 echo "installing $(basename "$APK")"
@@ -56,15 +56,15 @@ fi
 if [ -n "$LAUNCH" ]; then
     "$ADB" shell am force-stop $PKG
     "$ADB" logcat -c
-    "$ADB" shell am start -n $PKG/.PrimeActivity >/dev/null
+    "$ADB" shell am start -n $PKG/.RecompActivity >/dev/null
     echo "started"
 fi
 if [ -n "$LOG" ]; then
-    echo "following the log for 60 s (saved as primerecomp.log and logcat.txt next to this script)"
+    echo "following the log for 60 s (saved as 3dworldrecomp.log and logcat.txt next to this script)"
     sleep 60
-    "$ADB" shell cat "$ROOT/primerecomp.log" > "$HERE/primerecomp.log" 2>/dev/null || true
+    "$ADB" shell cat "$ROOT/3dworldrecomp.log" > "$HERE/3dworldrecomp.log" 2>/dev/null || true
     "$ADB" logcat -d > "$HERE/logcat.txt" 2>/dev/null || true
-    tail -30 "$HERE/primerecomp.log"
+    tail -30 "$HERE/3dworldrecomp.log"
     echo "--- logcat (errors) ---"
     grep -E " [EF] |FATAL|SIGSEGV|libc  |DEBUG   " "$HERE/logcat.txt" | tail -30 || true
 fi

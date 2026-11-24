@@ -9,13 +9,13 @@
 #include "cpu.h"
 
 #if defined(_WIN32)
-#define GAMELIB_NAME "primegame.dll"
+#define GAMELIB_NAME "3dwgame.dll"
 #define GAMELIB_EXPORT __declspec(dllexport)
 #elif defined(__APPLE__)
-#define GAMELIB_NAME "primegame.dylib"
+#define GAMELIB_NAME "3dwgame.dylib"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #else
-#define GAMELIB_NAME "primegame.so"
+#define GAMELIB_NAME "3dwgame.so"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #endif
 

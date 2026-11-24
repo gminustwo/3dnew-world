@@ -11,10 +11,10 @@ def sdlJava = file("${staged}/src/SDL3-3.4.18/android-project/app/src/main/java"
 def ver = (file('../../runtime/ui/launcher.mm').text =~ /#define LARECOMP_VERSION "v([0-9.]+)"/)[0][1]
 
 android {
-    namespace = 'io.github.primerecomp'
+    namespace = 'io.github.sm3dwrecomp'
     compileSdk = 35
     defaultConfig {
-        applicationId = 'io.github.primerecomp'
+        applicationId = 'io.github.sm3dwrecomp'
         minSdk = 30
         targetSdk = 35
         versionCode = ver.tokenize('.').inject(0) { n, part -> n * 100 + part.toInteger() }

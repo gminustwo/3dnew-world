@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=PrimeRecomp
+Name=3DWorldRecomp
 Comment=Metroid Prime Remastered, recompiled (bring your own game files)
-Exec=primerecomp
-Icon=primerecomp
+Exec=3dworldrecomp
+Icon=3dworldrecomp
 Categories=Game;
 Terminal=false

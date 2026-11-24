@@ -117,7 +117,7 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
     if (!tried) {
         tried = true;
 #ifdef __ANDROID__  // (no start screen setup on a phone yet: the library is built on a computer, docs/android.md)
-        snprintf(g_error, sizeof g_error, "the game code hasn't been copied over: build primegame.so on a computer and "
+        snprintf(g_error, sizeof g_error, "the game code hasn't been copied over: build 3dwgame.so on a computer and "
                  "put it in %s with the game files (docs/android.md, tools/android/deploy.sh)", game_dir);
 #else
         snprintf(g_error, sizeof g_error, "the game code hasn't been built: set up the game files on the start screen");

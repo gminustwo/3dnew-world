@@ -193,10 +193,10 @@ void rt_log(const char *fmt, ...) {
 
 int main(int argc, char **argv) {
     PrimeLaunchOptions options;
-    int parsed = prime_cli_parse(argc, argv, &options);
+    int parsed = app_cli_parse(argc, argv, &options);
     if (parsed) return parsed;
-    if (options.help) { prime_cli_help(); return 0; }
-    prime_headless = options.prepare;
+    if (options.help) { app_cli_help(); return 0; }
+    app_headless = options.prepare;
     if (options.data_root[0]) {
 #ifdef _WIN32
         _putenv_s("LARECOMP_DATA_ROOT", options.data_root);
@@ -205,7 +205,7 @@ int main(int argc, char **argv) {
 #endif
     }
 #ifndef _WIN32
-    if (prime_headless) signal(SIGPIPE, SIG_IGN);
+    if (app_headless) signal(SIGPIPE, SIG_IGN);
 #endif
     plat_init();
 #ifdef _WIN32
@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
 #else
     const char *arch = "x86-64";
 #endif
-    LOG("[version] PrimeRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
+    LOG("[version] 3DWorldRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
 #ifdef __ANDROID__
     if (!g_guest_reserved) {  // (no re-exec here: what took the range, then out)
         FILE *m = fopen("/proc/self/maps", "r");
@@ -252,11 +252,11 @@ int main(int argc, char **argv) {
 #endif
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     if (options.prepare) {
-        if (!freopen("primerecomp-setup.log", "w", stderr)) return 1;
+        if (!freopen("3dworldrecomp-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);
-        return prime_prepare(options.game);
+        return app_prepare(options.game);
     }
-    if (options.play && !prime_game_ready(root)) skip_launcher = false;
+    if (options.play && !app_game_ready(root)) skip_launcher = false;
     {   // (known from here: the start screen reads game files too - the shader list, runtime/nvn/vulkan/exec.c)
         char romfs[1024];
         snprintf(romfs, sizeof romfs, "%s/romfs", root);

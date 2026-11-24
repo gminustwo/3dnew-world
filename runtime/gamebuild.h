@@ -1,6 +1,6 @@
 // Builds the game code library (runtime/gamelib.h) on the player's machine, from their own game files: the generator
-// (tools/gen.py; shipped frozen as primegen/) turns exefs/main and exefs/sdk into C, the bundled compiler (zig/) builds
-// that into <game_dir>/primegame.*. The C and the objects are deleted afterwards.
+// (tools/gen.py; shipped frozen as 3dwgen/) turns exefs/main and exefs/sdk into C, the bundled compiler (zig/) builds
+// that into <game_dir>/3dwgame.*. The C and the objects are deleted afterwards.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

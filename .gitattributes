@@ -1,0 +1,8 @@
+# LF in the repository and in checkouts (the Makefile, shell scripts and generated C expect it); .bat files keep CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+*.jar binary
+*.ttf binary

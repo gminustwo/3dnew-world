@@ -2,6 +2,7 @@ MIT License
 
 Copyright (c) 2026 Peiikai
 Copyright (c) 2026 PrimeRecomp contributors (changes for Metroid Prime Remastered)
+Copyright (c) 2026 3DWorldRecomp contributors (changes for Super Mario 3D World + Bowser's Fury)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -21,5 +22,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-This license covers LAS Recomp's own code. It does not cover The Legend of Zelda: Link's Awakening or any other
-Nintendo property, nor the third-party components in third_party/, which keep their own licenses.
+This license covers the code of LAS Recomp, PrimeRecomp and 3DWorldRecomp. It does not cover Super Mario 3D World +
+Bowser's Fury or any other Nintendo property, nor the third-party components in third_party/, which keep their
+own licenses.

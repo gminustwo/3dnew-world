@@ -3,25 +3,24 @@ input/
 extracted/
 generated/
 generated-*/
-/rando/
 # Nintendo fonts (users import their own; only the README ships)
 /fonts/*
 !/fonts/README.md
-# build output, caches, saves and settings
+# build output, caches, saves, settings and logs
 build/
 /cache/
 save/
-/primerecomp.ini
-/larecomp.ini
+/user/
+/3dworldrecomp.ini
 # tools and Python environments (machine-specific)
 tools/venv/
 venv/
+.venv/
 __pycache__/
 .DS_Store
 
-# MPR Recomp: game files, keys and everything derived from them
+# the game's files, dumps, captures and notes made from them
 /private/
-.venv/
 
 # Android: Gradle caches, the SDK path file (tools/android/apk.sh), Android Studio's project files
 android/.gradle/
@@ -29,5 +28,5 @@ android/local.properties
 android/.idea/
 android/.kotlin/
 *.iml
-tools/android/primerecomp.log
+tools/android/*.log
 tools/android/logcat.txt

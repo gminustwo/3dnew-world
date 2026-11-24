@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-bool prime_headless;
+bool app_headless;
 
 static bool path_arg(const char *value, char *out, size_t cap) {
     if (!value || !*value) return false;
@@ -26,7 +26,7 @@ static bool path_arg(const char *value, char *out, size_t cap) {
 #endif
 }
 
-int prime_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
+int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
     memset(o, 0, sizeof *o);
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *value = NULL;
@@ -67,11 +67,11 @@ int prime_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
     return 0;
 }
 
-void prime_cli_help(void) {
-    puts("PrimeRecomp\n"
+void app_cli_help(void) {
+    puts("3DWorldRecomp\n"
          "  --prepare --game=<folder>\n"
          "      Set up Metroid Prime Remastered v1.0.0 from its extracted exefs and romfs folders without a\n"
-         "      window; exit 0 when ready. Prints progress <0..1> <message>. Details: primerecomp-setup.log in\n"
+         "      window; exit 0 when ready. Prints progress <0..1> <message>. Details: 3dworldrecomp-setup.log in\n"
          "      the data folder.\n"
          "  --play               Start the prepared game directly.\n"
          "  --preload-shaders    Preload shaders, then play.\n"

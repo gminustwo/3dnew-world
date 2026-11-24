@@ -25,8 +25,8 @@
 #include "paths.h"
 #include "platform.h"  // (Windows: a POSIX mkdir)
 
-#define TITLE_ID 0x010012101468C000ull
-#define TITLE_HEX "010012101468C000"
+#define TITLE_ID 0x010028600EBDA000ull
+#define TITLE_HEX "010028600EBDA000"
 #define BACKUP_PREFIX "save_0.before-import-"
 
 static const char *save_root(void) {  // (as services/fs.c: test runs use a scratch folder)
@@ -53,7 +53,7 @@ static bool is_dir(const char *p) {
 static bool skipped(const char *name) {  // (not the game's files)
     size_t l = strlen(name);
     return !strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, ".yuzu_save_size") ||
-           (l > 8 && !strcmp(name + l - 8, ".pending"));  // (PrimeRecomp's: a save in progress, never committed)
+           (l > 8 && !strcmp(name + l - 8, ".pending"));  // (3DWorldRecomp's: a save in progress, never committed)
 }
 
 typedef struct { int files; unsigned long long bytes; long long mtime; } Stats;
