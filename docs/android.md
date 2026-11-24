@@ -1,4 +1,4 @@
-# PrimeRecomp on Android (experimental)
+# 3DWorldRecomp on Android (experimental)
 
 **Status:** the Android build (arm64-v8a; Vulkan 1.3, so Android 13+ in practice) reaches the title screen in the
 Android 15 emulator on an Apple Silicon Mac (v0.0.6: 40+ fps through the emulator's GPU forwarding, the game at full
@@ -17,7 +17,7 @@ NDK (Side by side) 30. The scripts use its SDK, NDK and JDK (`tools/android/env.
 pick others):
 
     tools/android/build_deps.sh          # SDL3, shaderc, FFmpeg for arm64-v8a  (build/android/deps)
-    tools/android/apk.sh                 # -> build/android/PrimeRecomp-<version>-android.apk  (no game code)
+    tools/android/apk.sh                 # -> build/android/3DWorldRecomp-<version>-android.apk  (no game code)
 
 `apk.sh` builds the runtime (`libmain.so`), stages it with the libraries and assets in `build/android`, and runs
 Gradle (`android/gradlew`). After it has run once, `android/` also opens as a project in Android Studio: Build >
@@ -35,10 +35,10 @@ Android's guest window at `0x10_0000_0000` - below):
     cd tools
     ./venv/bin/python gen_window.py sdk  <exefs>/sdk  0x1006000000 ../generated-android/sdk --hle ../runtime/hle/hle_symbols.txt --simd asm
     ./venv/bin/python gen_window.py main <exefs>/main 0x1000000000 ../generated-android/main --simd asm
-    cd .. && make PLATFORM=android build/android/build/primegame.so   # (+ .id)
+    cd .. && make PLATFORM=android build/android/build/3dwgame.so   # (+ .id)
 
 (Windows: `./venv/Scripts/python`. On a Mac set up for the macOS version, `<exefs>` is
-`~/Library/Application Support/io.github.primerecomp/extracted/exefs`. A `primegame.so` made for v0.0.6, at
+`~/Library/Application Support/io.github.sm3dwrecomp/extracted/exefs`. A `3dwgame.so` made for v0.0.6, at
 `0x70_0000_0000` in `generated-aarch64`, isn't loaded any more: the log says so; make it again as above.)
 
 ## Running
@@ -48,8 +48,8 @@ On a device with USB debugging on, or in the emulator:
     tools/android/deploy.sh [game folder] --log
 
 installs the APK, copies the game code library and the game files (`exefs`, `romfs`: about 7 GB the first time) into
-the app's folder on the shared storage (`/sdcard/Android/data/io.github.primerecomp/files`, the data root: saves,
-settings and `primerecomp.log` live there too), starts the game, and after a minute saves `primerecomp.log` and
+the app's folder on the shared storage (`/sdcard/Android/data/io.github.sm3dwrecomp/files`, the data root: saves,
+settings and `3dworldrecomp.log` live there too), starts the game, and after a minute saves `3dworldrecomp.log` and
 `logcat.txt` next to the script. The game folder defaults to this checkout's `private/game`, else the macOS / Linux
 version's own `extracted/`.
 
@@ -58,7 +58,7 @@ version's own `extracted/`.
 The arm64 system image runs natively there, so this is the real APK as on a phone - except the GPU: Vulkan goes
 through the emulator to the Mac's MoltenVK, with whatever features that passes on (the renderer wants Vulkan 1.3).
 
-    tools/android/setup_sdk.sh --emulator   # + emulator, Android 15 arm64 image, virtual device "PrimeRecomp"
+    tools/android/setup_sdk.sh --emulator   # + emulator, Android 15 arm64 image, virtual device "3DWorldRecomp"
                                             #   (8 GB RAM, 32 GB storage, host GPU)
     tools/android/emulator.sh               # starts it, waits for the boot
     tools/android/deploy.sh --log           # (the first copy of the game files takes a few minutes)
@@ -77,5 +77,5 @@ The keyboard works as on the PC (the emulator passes it through); a controller u
   re-executes itself until it gets its window; an Android app can't, so if something already sits there the log says
   `FATAL: guest address range ... is not free` with what holds it (`[guest] taken:` lines).
 - **Vulkan**: `[vk]` lines name the device and what it lacks (the emulator's, then each phone's driver).
-- **Crashes**: `logcat.txt` has the native backtrace; `build/android/build/libmain.so` and `primegame.so` keep their
+- **Crashes**: `logcat.txt` has the native backtrace; `build/android/build/libmain.so` and `3dwgame.so` keep their
   symbols for `ndk-stack` / `llvm-addr2line`.

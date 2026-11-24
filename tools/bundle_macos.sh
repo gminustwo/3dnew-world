@@ -1,18 +1,18 @@
 #!/bin/bash
-# make app: build/PrimeRecomp.app from <exe> (default build/mac15/primerecomp). Contents/MacOS: the executable;
+# make app: build/3DWorldRecomp.app from <exe> (default build/mac15/3dworldrecomp). Contents/MacOS: the executable;
 # Contents/Frameworks: every non-system dylib it loads (SDL3, FFmpeg, the Vulkan loader, shaderc; from build/deps, else
 # Homebrew), load paths rewritten to @rpath, and MoltenVK, which the loader opens through its ICD file
 # (Contents/Resources/vulkan/icd.d, where the loader looks inside an app bundle; runtime/nvn/vulkan/device.c also
 # points it there); Contents/Resources: the icon and what the start screen builds the game code with on the player's
-# machine (runtime/gamebuild.c): the generator helper (build/helper/primegen), the compiler (build/zig, tools/fetch_zig.sh)
+# machine (runtime/gamebuild.c): the generator helper (build/helper/3dwgen), the compiler (build/zig, tools/fetch_zig.sh)
 # and the headers the code is compiled against (gamelib-src/). Ad-hoc signed. No game files, game code or fonts: the
 # app keeps those in ~/Library/Application Support/<bundle id> (runtime/paths.h).
 # MACOS_MIN=<x.y>: LSMinimumSystemVersion, and every Mach-O inside must be built for it or older (else it fails and
 # lists them); without it the newest minimum found inside is used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-EXE=${1:-build/mac15/primerecomp}
-APP="build/PrimeRecomp.app"
+EXE=${1:-build/mac15/3dworldrecomp}
+APP="build/3DWorldRecomp.app"
 DEPS=$PWD/build/deps
 BUNDLE_ID=$(sed -n 's/^#define RT_BUNDLE_ID "\(.*\)"/\1/p' runtime/paths.h)
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
@@ -21,10 +21,10 @@ case "$VERSION" in
     beta_*) VERSION="0.9.${VERSION#beta_}" ;;
     v*) VERSION="${VERSION#v}" ;;
 esac
-GEN_HELPER=build/helper/primegen
+GEN_HELPER=build/helper/3dwgen
 ZIG=build/zig
 [ -x "$EXE" ] || { echo "no $EXE"; exit 1; }
-[ -x "$GEN_HELPER/primegen" ] || { echo "no $GEN_HELPER (make gen-helper)"; exit 1; }
+[ -x "$GEN_HELPER/3dwgen" ] || { echo "no $GEN_HELPER (make gen-helper)"; exit 1; }
 [ -x "$ZIG/zig" ] || { echo "no $ZIG (tools/fetch_zig.sh)"; exit 1; }
 # the app must hold no game code: that's built on the player's machine (grep without -q: with pipefail, nm cut off
 # early would hide a match)
@@ -33,9 +33,9 @@ if nm "$EXE" | grep ' _f_70' >/dev/null; then echo "$EXE has game code linked in
 rm -rf "$APP"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources"
-cp "$EXE" "$C/MacOS/primerecomp"
-strip -S "$C/MacOS/primerecomp"  # (debug-map entries only: the symbols crash reports name functions by stay)
-cp -R "$GEN_HELPER" "$C/Resources/primegen"
+cp "$EXE" "$C/MacOS/3dworldrecomp"
+strip -S "$C/MacOS/3dworldrecomp"  # (debug-map entries only: the symbols crash reports name functions by stay)
+cp -R "$GEN_HELPER" "$C/Resources/3dwgen"
 cp -R "$ZIG" "$C/Resources/zig"
 mkdir "$C/Resources/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
@@ -79,7 +79,7 @@ find_dep() {  # dep as referenced by (the original of) $2 -> a real file
 }
 deps_of() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -v "^$(otool -D "$1" | tail -n +2 | head -1)\$" || true; }
 origin() { local s; s="$(dirname "$1")/.$(basename "$1").src"; if [ -f "$s" ]; then cat "$s"; else echo "$1"; fi; }
-queue="$C/MacOS/primerecomp"
+queue="$C/MacOS/3dworldrecomp"
 copied=" "
 while [ -n "$queue" ]; do
     f=${queue%%|*}; [ "$queue" = "$f" ] && queue= || queue=${queue#*|}
@@ -100,8 +100,8 @@ while [ -n "$queue" ]; do
 done
 rm -f "$C/Frameworks"/.*.src
 rpaths() { otool -l "$1" | awk '/LC_RPATH/ {getline; getline; print $2}'; }
-for r in $(rpaths "$C/MacOS/primerecomp"); do install_name_tool -delete_rpath "$r" "$C/MacOS/primerecomp"; done
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$C/MacOS/primerecomp"
+for r in $(rpaths "$C/MacOS/3dworldrecomp"); do install_name_tool -delete_rpath "$r" "$C/MacOS/3dworldrecomp"; done
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$C/MacOS/3dworldrecomp"
 for f in "$C/Frameworks"/*.dylib; do  # (their own build rpaths, if any: point them at the bundle instead)
     for r in $(rpaths "$f"); do install_name_tool -delete_rpath "$r" "$f"; done
     install_name_tool -add_rpath "@loader_path" "$f" 2>/dev/null || true
@@ -130,10 +130,10 @@ cat > "$C/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleExecutable</key><string>primerecomp</string>
+    <key>CFBundleExecutable</key><string>3dworldrecomp</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-    <key>CFBundleName</key><string>PrimeRecomp</string>
-    <key>CFBundleDisplayName</key><string>PrimeRecomp</string>
+    <key>CFBundleName</key><string>3DWorldRecomp</string>
+    <key>CFBundleDisplayName</key><string>3DWorldRecomp</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -150,8 +150,8 @@ printf 'APPL????' > "$C/PkgInfo"
 
 # ---- ad-hoc signature (Apple Silicon refuses to run unsigned code; the rewrites above invalidated the originals):
 # every Mach-O inside first, then the bundle
-while read -r f; do [ "$f" = "$C/MacOS/primerecomp" ] || codesign -f -s - "$f" 2>/dev/null; done < <(machos)
+while read -r f; do [ "$f" = "$C/MacOS/3dworldrecomp" ] || codesign -f -s - "$f" 2>/dev/null; done < <(machos)
 codesign -f -s - "$APP"
 codesign --verify --strict "$APP"
-if find "$APP" -name 'primegame*' | grep . >/dev/null; then echo "game code inside $APP"; exit 1; fi
+if find "$APP" -name '3dwgame*' | grep . >/dev/null; then echo "game code inside $APP"; exit 1; fi
 echo "$APP: $(du -sh "$APP" | cut -f1), $(ls "$C/Frameworks" | wc -l | tr -d ' ') dylibs, macOS $MIN+"

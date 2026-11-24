@@ -72,7 +72,7 @@ static bool writable(const char *dir) {
 
 static void fail(const char *msg) {
     fprintf(stderr, "%s\n", msg);
-    if (!prime_headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PrimeRecomp", msg, NULL);
+    if (!app_headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DWorldRecomp", msg, NULL);
     exit(1);
 }
 
@@ -94,10 +94,10 @@ void rt_paths_init(void) {
 #ifdef _WIN32
         snprintf(root, sizeof root, "%s", g_exe_dir);
 #elif defined(__linux__)
-        // (the AppImage is read-only): $XDG_DATA_HOME/primerecomp, ~/.local/share/primerecomp by default
+        // (the AppImage is read-only): $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-        if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/primerecomp", xdg);
-        else snprintf(root, sizeof root, "%s/.local/share/primerecomp", home && *home ? home : "/tmp");
+        if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/3dworldrecomp", xdg);
+        else snprintf(root, sizeof root, "%s/.local/share/3dworldrecomp", home && *home ? home : "/tmp");
 #else
         const char *home = getenv("HOME");
         snprintf(root, sizeof root, "%s/Library/Application Support/" RT_BUNDLE_ID, home && *home ? home : "/tmp");
@@ -107,11 +107,11 @@ void rt_paths_init(void) {
     char msg[1400];
     if (!is_dir(root) || !writable(root) || chdir(root) != 0) {
 #ifdef _WIN32
-        snprintf(msg, sizeof msg, "PrimeRecomp can't write to its folder:\n%s\n\nIt keeps game files, and saves "
-                 "next to the program. Move the \"PrimeRecomp\" folder somewhere you can write to (e.g. Documents or "
+        snprintf(msg, sizeof msg, "3DWorldRecomp can't write to its folder:\n%s\n\nIt keeps game files, and saves "
+                 "next to the program. Move the \"3DWorldRecomp\" folder somewhere you can write to (e.g. Documents or "
                  "Desktop, not Program Files) and start it again.", root);
 #else
-        snprintf(msg, sizeof msg, "PrimeRecomp can't write to its data folder:\n%s", root);
+        snprintf(msg, sizeof msg, "3DWorldRecomp can't write to its data folder:\n%s", root);
 #endif
         fail(msg);
     }
@@ -143,7 +143,7 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     }
     if (dev_rel) {
         snprintf(c[2], sizeof c[2], "%s" SEP "%s", g_start, dev_rel);
-        snprintf(c[3], sizeof c[3], "%s" SEP ".." SEP "%s", g_exe_dir, dev_rel);  // build/primerecomp -> repo root
+        snprintf(c[3], sizeof c[3], "%s" SEP ".." SEP "%s", g_exe_dir, dev_rel);  // build/3dworldrecomp -> repo root
     }
     for (int i = 0; i < 4; i++)
         if (c[i][0] && exists(c[i])) return (size_t)snprintf(out, n, "%s", c[i]) < n;  // (as is: a venv python must stay a link)
@@ -231,7 +231,7 @@ static bool copies_file(char *out, size_t n) {  // false: none here (not Windows
     const char *la = getenv("LOCALAPPDATA"), *env = getenv("LARECOMP_DATA_ROOT");
     char exe[1100];
     if (!la || !*la || (env && *env) || !resolve(g_exe_dir, exe, sizeof exe) || !path_eq(exe, g_root)) return false;
-    snprintf(out, n, "%s\\PrimeRecomp\\copies.txt", la);
+    snprintf(out, n, "%s\\3DWorldRecomp\\copies.txt", la);
     return true;
 #else
     (void)out, (void)n;
@@ -367,7 +367,7 @@ void rt_copy_saves(const char *from, bool settings) {
         fprintf(stderr, "[paths] %s from %s: %s\n", caches[i], from, copy_plain(p, caches[i]) ? "copied" : "not all copied");
     }
     // (larecomp.ini: a copy from before 2026-10-25, renamed by settings_load)
-    const char *ini[] = {"primerecomp.ini", "larecomp.ini"};
+    const char *ini[] = {"3dworldrecomp.ini", "larecomp.ini"};
     if (!settings || getenv("LARECOMP_SETTINGS") || exists(ini[0]) || exists(ini[1])) return;
     for (int i = 0; i < 2; i++) {
         snprintf(p, sizeof p, "%s" SEP "%s", from, ini[i]);

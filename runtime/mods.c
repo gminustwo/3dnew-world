@@ -2,7 +2,7 @@
 // mods/ (where texture mods go too - those are image files, not parts: never listed here). A mod's parts are
 // found where such a mod has them, its archive unpacked into its folder as it comes:
 //   <mod>/romfs, <mod>/exefs, <mod>/cheats
-//   <mod>/atmosphere/contents/010012101468C000/... , <mod>/contents/<that>/... , <mod>/<that>/...
+//   <mod>/atmosphere/contents/010028600EBDA000/... , <mod>/contents/<that>/... , <mod>/<that>/...
 //   (and all that one folder further down, when the archive held a folder with the mod in it)
 // romfs/: game files - each served in place of the game's own file of that path, or added to the game's RomFS when
 // it has none (services/fs.c rom_index, as the game opens its RomFS). cheats/: Atmosphere cheat files
@@ -25,7 +25,7 @@
 #include "settings.h"
 
 #define MODS_DIR "mods"
-#define TITLE_ID "010012101468c000"
+#define TITLE_ID "010028600ebda000"
 
 static ModInfo g_mods[MODS_MAX];
 static int g_n;

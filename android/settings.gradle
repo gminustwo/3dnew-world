@@ -1,9 +1,9 @@
-// PrimeRecomp for Android (arm64-v8a): the APK around the runtime (libmain.so) - tools/android/apk.sh builds it
+// 3DWorldRecomp for Android (arm64-v8a): the APK around the runtime (libmain.so) - tools/android/apk.sh builds it
 pluginManagement {
     repositories { google(); mavenCentral(); gradlePluginPortal() }
 }
 dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
-rootProject.name = 'PrimeRecomp'
+rootProject.name = '3DWorldRecomp'
 include ':app'
