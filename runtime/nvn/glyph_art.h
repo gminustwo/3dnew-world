@@ -1,5 +1,5 @@
 // Button prompt icons redrawn for the controller in use (runtime/hle/glyphs.c decides what, this draws it): the
-// game's own icon decoded, its symbol taken out and another drawn in its colours, then encoded back to BC7.
+// game's own icon decoded, its symbol taken out and another drawn in its colors, then encoded back to BC7.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -26,3 +26,12 @@ typedef struct {
 // stores its UI images; redrawn in place. shape: GA_*; dot_lit: GA_DOTS, the dot the game's icon lights (GD_*).
 // ttf: a TrueType font for the labels (NULL: labels are left out). False: nothing changed.
 bool glyph_art_render(uint8_t *bc7, int w, int h, int shape, int dot_lit, const GaSpec *s, const uint8_t *ttf);
+
+// A font's button glyph (3D World's message font: one channel, the shape solid and its symbol cut out of it; the
+// text's color is the game's), redrawn in place: m is its cell as 8-bit coverage, w x h, rows top first. keep: the
+// game's shape kept (its holes filled) and the new symbol cut out of it; else a round button where the glyph's ink is
+// (four dots, a stick). Keyboard symbols draw a key instead. False: nothing changed.
+bool glyph_art_mask(uint8_t *m, int w, int h, int shape, bool keep, const GaSpec *s, const uint8_t *ttf);
+// one BC4 block <-> its 16 texels
+void glyph_bc4_decode(const uint8_t b[8], uint8_t px[16]);
+void glyph_bc4_encode(const uint8_t px[16], uint8_t out[8]);

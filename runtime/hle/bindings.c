@@ -15,22 +15,22 @@ _Static_assert(BIND_MOUSE_LEFT == SDL_SCANCODE_COUNT, "mouse buttons follow SDL'
 // Defaults: by position, as on a Switch controller (east = A, south = B, north = X, west = Y: the bottom button
 // jumps on every controller; the menus go by the labels, bind_face_label; Face buttons: Xbox swaps them), triggers =
 // ZL / ZR;
-// keyboard and mouse as a PC shooter, for the game's Dual Stick scheme: WASD move, the mouse aims (runtime/hle/game.c
-// mouse aim; the arrows turn), left click shoots (ZR), right click locks on / scans (ZL), Space jumps (B), F fires a
-// missile (R), Left Ctrl morphs (Y), Q / E / R / T the Combat / Scan / Thermal / X-Ray visors (d-pad up / right /
-// down / left), 1-4 the beams, Tab the map (Plus), Esc the pause menu (Minus), Enter = A, X = X (beam select),
-// Left Shift = L (jump). In menus Space accepts and Left Alt goes back (BIND_MENU_*: the user's choice, 2026-11-13).
+// keyboard as a PC platformer (3D World has no mouse control yet: the keyboard and mouse table and the keyboard-only
+// one start out the same): WASD move, the arrows turn the camera, Space jumps (B; Enter = A jumps too), Left Shift
+// dashes (Y, held), E is X, Left Ctrl crouches / ground pounds (ZL; C = ZR), Q / R are L / R, Esc pauses (Plus), Tab
+// the map (Minus), 1-4 the d-pad (up, down, left, right). In menus Space accepts and Left Alt goes back (BIND_MENU_*:
+// the user's choice, 2026-11-13). (PrimeRecomp's four beam keys, the slots after the right stick: unbound.)
 #define DEF_PAD { \
     SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST, \
     SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, \
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PADB_LTRIGGER, PADB_RTRIGGER, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK, \
     SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN}
 #define DEF_KEY { \
-    SDL_SCANCODE_RETURN, SDL_SCANCODE_SPACE, SDL_SCANCODE_X, SDL_SCANCODE_LCTRL, SDL_SCANCODE_H, 0, \
-    SDL_SCANCODE_LSHIFT, SDL_SCANCODE_F, BIND_MOUSE_RIGHT, BIND_MOUSE_LEFT, SDL_SCANCODE_TAB, SDL_SCANCODE_ESCAPE, \
-    SDL_SCANCODE_T, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_R, \
+    SDL_SCANCODE_RETURN, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, SDL_SCANCODE_LSHIFT, 0, 0, \
+    SDL_SCANCODE_Q, SDL_SCANCODE_R, SDL_SCANCODE_LCTRL, SDL_SCANCODE_C, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_TAB, \
+    SDL_SCANCODE_3, SDL_SCANCODE_1, SDL_SCANCODE_4, SDL_SCANCODE_2, \
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, \
-    SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, \
+    SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, 0, 0, 0, 0, \
     SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT}
 // GameCube layout (g_settings.gamecube; issue #62): a GameCube controller's buttons where the game's Classic scheme
 // (the GameCube's controls, on a Switch controller's buttons: Remastered's manual, pp. 10-11) has them, so each does
@@ -49,10 +49,11 @@ _Static_assert(BIND_MOUSE_LEFT == SDL_SCANCODE_COUNT, "mouse buttons follow SDL'
 // misc4 (on the Wii U adapter and Switch 2's GameCube controller; input.c makes them from a trigger pushed nearly all
 // the way on a controller without them); Switch 2's also has ZL (the left shoulder), Home, Capture and C (misc2).
 // (Switch input -> controller button, in BIND_* order: A B X Y LS RS L R ZL ZR + - Left Up Right Down; -1: none)
+// (3D World: Start pauses - Plus - and Z is the world map's Minus; Metroid's Classic had them the other way round)
 #define GC_DEFAULTS { \
     SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_EAST, -1, -1, \
     SDL_GAMEPAD_BUTTON_MISC3, PADB_RTRIGGER, SDL_GAMEPAD_BUTTON_MISC3, PADB_RTRIGGER, \
-    SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_START, \
+    SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, \
     SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN}
 static const int16_t k_def_pad[BIND_PAD_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY, k_def_gc[BIND_PAD_COUNT] = GC_DEFAULTS;
 int16_t g_bind_pad[BIND_PAD_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
@@ -64,23 +65,10 @@ static bool g_gc_on;  // g_bind_pad is the GameCube layout's
 static int16_t *std_table(void) { return g_gc_on ? g_bind_other : g_bind_pad; }
 static int16_t *gc_table(void) { return g_gc_on ? g_bind_pad : g_bind_other; }
 
-// Keyboard only (g_settings.keyboard_only): the keyboard's own table for play without a mouse. As DEF_KEY, but the
-// mouse buttons' jobs on keys: Left Shift locks on / scans (ZL, held: the left hand's little finger, with WASD; it was
-// L, a second Jump beside Space), Right Ctrl shoots (ZR, held: charge - the key beside the Left arrow, for the hand on
-// the arrows that turn and look; on a Mac's keyboard Right Option sits there). Enter still shoots too (A). Like the
-// GameCube layout's table: g_bind_key is the one in use, g_kbo_other the one waiting; bind_keyboard_only_set trades them.
-#ifdef __APPLE__
-#define KBO_SHOOT SDL_SCANCODE_RALT
-#else
-#define KBO_SHOOT SDL_SCANCODE_RCTRL
-#endif
-#define KBO_KEY { \
-    SDL_SCANCODE_RETURN, SDL_SCANCODE_SPACE, SDL_SCANCODE_X, SDL_SCANCODE_LCTRL, SDL_SCANCODE_H, 0, \
-    0, SDL_SCANCODE_F, SDL_SCANCODE_LSHIFT, KBO_SHOOT, SDL_SCANCODE_TAB, SDL_SCANCODE_ESCAPE, \
-    SDL_SCANCODE_T, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_R, \
-    SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, \
-    SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, \
-    SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT}
+// Keyboard only (g_settings.keyboard_only): the keyboard's own table for play without a mouse (PrimeRecomp moved the
+// mouse buttons' jobs onto keys there). Like the GameCube layout's table: g_bind_key is the one in use, g_kbo_other the
+// one waiting; bind_keyboard_only_set trades them.
+#define KBO_KEY DEF_KEY  // (3D World: no mouse in play yet, so both tables start the same)
 static const int16_t k_def_kbo[BIND_KEY_COUNT] = KBO_KEY;
 static int16_t g_kbo_other[BIND_KEY_COUNT] = KBO_KEY, g_kbo_other_mod[BIND_KEY_COUNT][BIND_MODS];
 static bool g_kbo_on;  // g_bind_key is the keyboard-only layout's
@@ -211,13 +199,13 @@ static const char *const k_names[BIND_KEY_COUNT] = {
     "Left stick Right", "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right",
     "X + D-pad Up", "X + D-pad Right", "X + D-pad Down", "X + D-pad Left", "Menus: accept", "Menus: back",
 };
-// What the game's Dual Stick scheme does with each (its Options -> Controls -> View Controls page; the game's "Swap
-// Beam and Visor" option trades the d-pad's visors for the beams)
+// What 3D World does with each, where it's sure (blank: depends on the course or the character - the game's own
+// Controls page shows them). The four X + d-pad slots are PrimeRecomp's beam keys: not shown (controls_ui.mm).
 static const char *const k_actions[BIND_KEY_COUNT] = {
-    "Shoot beam", "Jump", "Beam select (hold)", "Morph Ball", "Show a hint (Cheats tab)", "", "Jump", "Missile", "Lock on / scan (hold)",
-    "Shoot beam (hold: charge)", "Map", "Pause menu", "X-Ray Visor", "Combat Visor", "Scan Visor", "Thermal Visor",
-    "Move forward", "Move back", "Strafe left", "Strafe right", "Look up", "Look down", "Turn left", "Turn right",
-    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)",
+    "Jump", "Jump", "Dash / action (hold)", "Dash / action (hold)", "", "", "", "", "Crouch / ground pound",
+    "Crouch / ground pound", "Pause", "Map (world map)", "", "", "", "",
+    "Move", "Move", "Move", "Move", "Camera", "Camera", "Camera", "Camera",
+    "", "", "", "", "Confirm (A)", "Go back (B)",
 };
 // controller buttons by position (3dworldrecomp.ini)
 static const char *const k_pad_ini[PADB_HOST_COUNT] = {
@@ -240,19 +228,7 @@ const char *bind_input_name(int slot) {
     if (g_gc_on && slot >= BIND_BEAM_POWER && slot <= BIND_BEAM_PLASMA) return rs[slot - BIND_BEAM_POWER];  // (Classic's beams)
     return slot >= 0 && slot < BIND_KEY_COUNT ? k_names[slot] : "?";
 }
-// The same in the game's Classic scheme, which the GameCube layout plays it with (Remastered's manual, pp. 10-11): the
-// d-pad's visors as on the GameCube, the right stick the beams; the keyboard's beam keys are its right stick then
-// (runtime/hle/input.c)
-static const char *const k_actions_classic[BIND_KEY_COUNT] = {
-    "Shoot beam (hold: charge)", "Jump", "Missile", "Morph Ball", "Show a hint (Cheats tab)", "", "Lock on / scan (hold)",
-    "Free look (hold)", "Lock on / scan (hold)", "Free look (hold)", "Map", "Pause menu", "Scan Visor", "Combat Visor",
-    "X-Ray Visor", "Thermal Visor",
-    "Move forward", "Move back", "Turn left", "Turn right", "Power Beam", "Ice Beam", "Plasma Beam", "Wave Beam",
-    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)",
-};
-const char *bind_input_action(int slot) {
-    return slot >= 0 && slot < BIND_KEY_COUNT ? (g_gc_on ? k_actions_classic : k_actions)[slot] : "";
-}
+const char *bind_input_action(int slot) { return slot >= 0 && slot < BIND_KEY_COUNT ? k_actions[slot] : ""; }
 
 // fam: 0 Nintendo (and pads SDL doesn't name), 1 Xbox, 2 PlayStation
 const char *bind_pad_label(int host, int fam) {

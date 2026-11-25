@@ -586,3 +586,184 @@ bool glyph_redraw(int id, uint8_t *lin, uint32_t w, uint32_t h) {
                       s.sym, s.sym == GS_TEXT || s.sym == GS_KEY ? s.text : "");
     return done;
 }
+
+// ------------------------------------------------------------------ 3D World: the message font's button glyphs
+// 3D World's prompts are text. Its message font (nintendo_NTLG_DB_002_Switch_50px, the Switch's extended font
+// shipped with the game) has the buttons as private-use characters: U+E0E0 A, E0E1 B, E0E2 X, E0E3 Y, E0E4 L, E0E5 R,
+// E0E6 ZL, E0E7 ZR, E0EB - E0EE the d-pad's up / down / left / right, E0EF plus, E0F0 minus, E100 a stick, E101 /
+// E102 the left / right stick, and E0AB - E0AE the face buttons as four dots with one lit (right, down, up, left).
+// They're drawn white on its glyph sheets (BC4, one channel - the text's color is the game's) and set in its text.
+// A font's sheets are one texture over the font file in memory: as one is uploaded, glyph_font_match finds the file's
+// header before them, and the font's own character map says which cells are buttons (so any language's font, its
+// own cells, is read the same way); glyph_font_redraw draws those cells again (glyph_art_mask) in the game's own
+// shape, its letter swapped. SL / SR, Home, Capture and the console pictures are left as they are.
+typedef struct { uint16_t code; bool keep; GameIcon ic; } FontButton;
+static const FontButton k_font_buttons[] = {
+    {0xE0E0, true, {0, GA_CIRCLE, BIND_A, 0}},     {0xE0E1, true, {0, GA_CIRCLE, BIND_B, 0}},
+    {0xE0E2, true, {0, GA_CIRCLE, BIND_X, 0}},     {0xE0E3, true, {0, GA_CIRCLE, BIND_Y, 0}},
+    {0xE0E4, true, {0, GA_RECT, BIND_L, 0}},       {0xE0E5, true, {0, GA_RECT, BIND_R, 0}},
+    {0xE0E6, true, {0, GA_TRIGGER, BIND_ZL, 0}},   {0xE0E7, true, {0, GA_TRIGGER, BIND_ZR, 0}},
+    {0xE0EB, true, {0, GA_DOTS, BIND_UP, GD_UP}},  {0xE0EC, true, {0, GA_DOTS, BIND_DOWN, GD_DOWN}},
+    {0xE0ED, true, {0, GA_DOTS, BIND_LEFT, GD_LEFT}}, {0xE0EE, true, {0, GA_DOTS, BIND_RIGHT, GD_RIGHT}},
+    {0xE0EF, true, {0, GA_CIRCLE, BIND_PLUS, 0}},  {0xE0F0, true, {0, GA_CIRCLE, BIND_MINUS, 0}},
+    {0xE100, false, {0, GA_STICK, BIND_LSTICK, 0}}, {0xE101, false, {0, GA_STICK, BIND_LSTICK, 0}},
+    {0xE102, false, {0, GA_STICK, BIND_RSTICK, 0}},
+    {0xE0AB, false, {0, GA_CIRCLE, BIND_A, 0}},    {0xE0AC, false, {0, GA_CIRCLE, BIND_B, 0}},
+    {0xE0AD, false, {0, GA_CIRCLE, BIND_X, 0}},    {0xE0AE, false, {0, GA_CIRCLE, BIND_Y, 0}},
+};
+#define N_FONT_BUTTONS ((int)(sizeof k_font_buttons / sizeof *k_font_buttons))
+
+typedef struct {
+    uint64_t sheets;  // the glyph sheets' guest address
+    int cw, ch, cols, rows, nsheets, sw, sh;
+    int n;
+    struct { uint16_t glyph; uint8_t button; } cells[N_FONT_BUTTONS];
+} FontSheets;
+#define MAX_FONTS 8
+static FontSheets g_fonts[MAX_FONTS];
+static int g_nfonts;
+static SDL_SpinLock g_fonts_lock;
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static int font_button_of(uint32_t code) {
+    for (int i = 0; i < N_FONT_BUTTONS; i++)
+        if (k_font_buttons[i].code == code) return i;
+    return -1;
+}
+
+static void font_cell(FontSheets *f, uint32_t code, uint32_t glyph) {
+    int b = font_button_of(code);
+    if (b < 0 || glyph == 0xFFFF || f->n >= N_FONT_BUTTONS) return;
+    for (int i = 0; i < f->n; i++) if (f->cells[i].button == b) return;
+    f->cells[f->n].glyph = (uint16_t)glyph, f->cells[f->n].button = (uint8_t)b, f->n++;
+}
+
+// the font file (a little-endian FFNT) at `file`, whose sheets are at `sheets`: its sheets' layout and button cells
+static bool font_parse(const uint8_t *file, uint64_t sheets_addr, uint32_t w, uint32_t h, uint32_t layers, FontSheets *f) {
+    memset(f, 0, sizeof *f);
+    uint32_t hsize = rd16(file + 6), fsize = rd32(file + 0xC);
+    uint64_t at = sheets_addr - (uint64_t)(uintptr_t)file;
+    if (hsize < 0x10 || hsize > 0x40 || fsize <= at || fsize > (64u << 20)) return false;
+    bool tglp = false;
+    for (uint32_t off = hsize; off + 8 <= fsize;) {
+        const uint8_t *b = file + off;
+        uint32_t size = rd32(b + 4);
+        for (int i = 0; i < 4; i++) if (b[i] < 'A' || b[i] > 'Z') return tglp && f->n > 0;
+        if (size < 8 || size > fsize - off) break;
+        if (!memcmp(b, "TGLP", 4) && size >= 32) {
+            f->cw = b[8], f->ch = b[9], f->nsheets = b[10];
+            // (+12 sheet size, +16 baseline, +18 sheet format)
+            f->cols = rd16(b + 20), f->rows = rd16(b + 22), f->sw = rd16(b + 24), f->sh = rd16(b + 26);
+            uint32_t data = rd32(b + 28);
+            if ((uint32_t)f->sw != w || (uint32_t)f->sh != h || (uint32_t)f->nsheets != layers || data >= at ||
+                !f->cw || !f->ch || !f->cols || !f->rows)
+                return false;
+            tglp = true;
+        } else if (!memcmp(b, "CMAP", 4) && size >= 24) {
+            uint32_t first = rd32(b + 8), last = rd32(b + 12);
+            int method = rd16(b + 16);
+            const uint8_t *body = b + 24;
+            uint32_t room = size - 24;
+            if (last < first || last - first > 0x10000) { off += size; continue; }
+            bool ours = last >= 0xE000 && first <= 0xE1FF;  // (the buttons' range)
+            if (ours && method == 0 && room >= 2) {  // direct
+                uint32_t g0 = rd16(body);
+                for (uint32_t c = first; c <= last; c++) font_cell(f, c, g0 + (c - first));
+            } else if (ours && method == 1 && room >= 2 * (last - first + 1)) {  // table
+                for (uint32_t c = first; c <= last; c++) font_cell(f, c, rd16(body + 2 * (c - first)));
+            } else if (method == 2 && room >= 4) {  // scan
+                uint32_t n = rd32(body);
+                for (uint32_t i = 0; i < n && 4 + 8 * i + 6 <= room; i++)
+                    font_cell(f, rd32(body + 4 + 8 * i), rd16(body + 4 + 8 * i + 4));
+            }
+        }
+        off += size;
+    }
+    return tglp && f->n > 0;
+}
+
+int glyph_font_match(const uint8_t *base, uint32_t w, uint32_t h, uint32_t format, uint32_t layers) {
+    if (format != 0x49 || !base || w > 4096 || h > 4096 || !layers || layers > 64) return -1;  // (BC4: the sheets' format)
+    uint64_t a = (uint64_t)(uintptr_t)base;
+    SDL_LockSpinlock(&g_fonts_lock);
+    for (int i = 0; i < g_nfonts; i++)
+        if (g_fonts[i].sheets == a) { SDL_UnlockSpinlock(&g_fonts_lock); return i; }
+    SDL_UnlockSpinlock(&g_fonts_lock);
+    // the font file's header, before its sheets (in the game's: 0x2000 before them; the file and the sheets aligned
+    // to 0x100 at least) - guest memory, which reads safely anywhere in the window
+    for (uint64_t back = 0x100; back <= 0x10000 && back < a; back += 0x100) {
+        const uint8_t *file = base - back;
+        if (memcmp(file, "FFNT", 4) || file[4] != 0xFF || file[5] != 0xFE) continue;
+        FontSheets f;
+        if (!font_parse(file, a, w, h, layers, &f)) {
+            if (log_on())
+                LOG("[glyphs] %ux%u x%u BC4 at %llx: a font %#llx before it, not read (sheets %d of %dx%d, %d buttons)\n",
+                    w, h, layers, (unsigned long long)a, (unsigned long long)back, f.nsheets, f.sw, f.sh, f.n);
+            return -1;
+        }
+        f.sheets = a;
+        SDL_LockSpinlock(&g_fonts_lock);
+        int id = g_nfonts < MAX_FONTS ? g_nfonts++ : -1;
+        if (id >= 0) g_fonts[id] = f;
+        SDL_UnlockSpinlock(&g_fonts_lock);
+        LOG("[glyphs] a font's glyph sheets with %d button glyphs: %d sheets of %ux%u, cells %dx%d\n", f.n,
+            f.nsheets, w, h, f.cw, f.ch);
+        return id;
+    }
+    if (log_on() && w >= 128 && h >= 512) LOG("[glyphs] %ux%u x%u BC4 at %llx: no font header before it\n", w, h, layers,
+                                    (unsigned long long)a);
+    return -1;
+}
+
+void glyph_font_redraw(int id, uint32_t layer, uint8_t *lin, uint32_t w, uint32_t h) {
+    if (id < 0 || id >= g_nfonts || !g_now_set || (w & 3) || (h & 3)) return;
+    const FontSheets *f = &g_fonts[id];
+    if ((uint32_t)f->sw != w || (uint32_t)f->sh != h) return;
+    int per = f->cols * f->rows, set = g_set, wb = (int)w / 4, drawn = 0;
+    for (int c = 0; c < f->n; c++) {
+        int g = f->cells[c].glyph;
+        if (g / per != (int)layer) continue;
+        const FontButton *fb = &k_font_buttons[f->cells[c].button];
+        GaSpec s;
+        if (!icon_spec(&fb->ic, set, &s)) continue;
+        // the cell: in the sheet upright, x, y; the sheet is stored rows bottom first
+        int i = g % per, x = (i % f->cols) * (f->cw + 1) + 1, y = (i / f->cols) * (f->ch + 1) + 1;
+        if (x + f->cw > (int)w || y + f->ch > (int)h) continue;
+        int sy0 = (int)h - (y + f->ch), sy1 = (int)h - 1 - y;
+        int bx0 = x / 4, bx1 = (x + f->cw - 1) / 4, by0 = sy0 / 4, by1 = sy1 / 4;
+        int tw = (bx1 - bx0 + 1) * 4, th = (by1 - by0 + 1) * 4;
+        uint8_t *tex = malloc((size_t)tw * th), *was = malloc((size_t)tw * th), *m = malloc((size_t)f->cw * f->ch);
+        for (int by = by0; by <= by1; by++)
+            for (int bx = bx0; bx <= bx1; bx++) {
+                uint8_t px[16];
+                glyph_bc4_decode(lin + ((size_t)by * wb + bx) * 8, px);
+                for (int j = 0; j < 16; j++) tex[((by - by0) * 4 + j / 4) * tw + (bx - bx0) * 4 + j % 4] = px[j];
+            }
+        memcpy(was, tex, (size_t)tw * th);
+        for (int r = 0; r < f->ch; r++)
+            for (int q = 0; q < f->cw; q++) m[r * f->cw + q] = tex[(h - 1 - (y + r) - by0 * 4) * tw + x + q - bx0 * 4];
+        if (glyph_art_mask(m, f->cw, f->ch, fb->ic.shape, fb->keep, &s, font())) {
+            for (int r = 0; r < f->ch; r++)
+                for (int q = 0; q < f->cw; q++) tex[(h - 1 - (y + r) - by0 * 4) * tw + x + q - bx0 * 4] = m[r * f->cw + q];
+            for (int by = by0; by <= by1; by++)
+                for (int bx = bx0; bx <= bx1; bx++) {
+                    uint8_t px[16];
+                    bool changed = false;
+                    for (int j = 0; j < 16; j++) {
+                        size_t t = (size_t)((by - by0) * 4 + j / 4) * tw + (bx - bx0) * 4 + j % 4;
+                        px[j] = tex[t];
+                        changed |= tex[t] != was[t];
+                    }
+                    if (changed) glyph_bc4_encode(px, lin + ((size_t)by * wb + bx) * 8);
+                }
+            drawn++;
+            if (log_on()) LOG("[glyphs] font glyph U+%04X (%s) drawn for %s: symbol %d %s\n", fb->code,
+                              bind_input_name(fb->ic.input), k_set_names[set], s.sym,
+                              s.sym == GS_TEXT || s.sym == GS_KEY ? s.text : "");
+        }
+        free(tex), free(was), free(m);
+    }
+    if (drawn && log_on()) LOG("[glyphs] font sheet %u: %d button glyphs drawn for %s\n", layer, drawn, k_set_names[set]);
+}

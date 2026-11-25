@@ -23,3 +23,9 @@ int glyph_match(uint32_t w, uint32_t h, uint32_t format, uint32_t levels, const 
 bool glyph_redraw(int id, uint8_t *lin, uint32_t w, uint32_t h);
 // changes whenever the icons to show do: an icon uploaded at an older one is uploaded again
 uint32_t glyph_generation(void);
+
+// The game's fonts with button glyphs (3D World's message font): as a texture is uploaded (base: its texels in guest
+// memory), whether it's a font's glyph sheets -> an id (-1: not one) ...
+int glyph_font_match(const uint8_t *base, uint32_t w, uint32_t h, uint32_t format, uint32_t layers);
+// ... and a sheet of it (layer), as linear BC4 blocks: its button glyphs redrawn for the controller in use
+void glyph_font_redraw(int id, uint32_t layer, uint8_t *lin, uint32_t w, uint32_t h);

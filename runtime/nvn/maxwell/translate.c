@@ -332,7 +332,12 @@ static void attr_load(Ctx *c, int dst, uint32_t addr, const char *idx) {
                 // IPA "pass" yields attr/w (the shader multiplies by w itself); Metal gives attr. "multiply" is the
                 // pass value times a register - usually w (from the pass of position w: Metal's attr again), but a
                 // shader may pass its own (the Mysterious Woods mist: 1/(v4.w * pos.w), a projective screen lookup)
-                if (c->ipa_mode == 0) sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w)", a, comp);
+                if (c->noperspective_mask & (1u << a)) {  // screen linear (SPH): the attribute itself, times IPA's
+                    char mb[16];                           // multiplier in "multiply" mode
+                    if (c->ipa_mode == 1 && c->ipa_mul != RZ)
+                        sprintf(e, "as_type<uint>(in.v%d[%d] * as_type<float>(%s))", a, comp, reg(c, c->ipa_mul, mb));
+                    else sprintf(e, "as_type<uint>(in.v%d[%d])", a, comp);
+                } else if (c->ipa_mode == 0) sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w)", a, comp);
                 else if (c->ipa_mode == 1 && c->ipa_mul != RZ) {
                     char mb[16];
                     sprintf(e, "as_type<uint>(in.v%d[%d] * in.pos.w * as_type<float>(%s))", a, comp, reg(c, c->ipa_mul, mb));
@@ -2485,9 +2490,14 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     }
     free(body.buf);
     if (stage == STAGE_VERTEX && !(key && key->gs_follows)) {  // (before a geometry shader: it does this)
-        if (key && (key->x_mode & 2))  // ultrawide edge stretch (shader.h ShaderKey.x_mode)
+        // ultrawide edge stretch (shader.h ShaderKey.x_mode): vertices on the box's sides go to the window's, the rest
+        // into the box; past its sides (a piece parked off screen: Bowser's Fury's power-up stock, which slides in from
+        // the left) further out still, so it stays off the wider window too (a quad a little larger than the screen
+        // still covers it)
+        if (key && (key->x_mode & 2))
             sp(&s, "  { float ew_ = gl_Position.w, ex_ = ew_ != 0.0 ? gl_Position.x / ew_ : 0.0;\n"
-                   "    gl_Position.x = abs(ex_) > 0.995 ? sign(ex_) * abs(ew_) : gl_Position.x / rscale[0].x; }\n");
+                   "    gl_Position.x = abs(ex_) > 1.005 ? gl_Position.x * 2.0 : abs(ex_) > 0.995 ? sign(ex_) * abs(ew_)"
+                   " : gl_Position.x / rscale[0].x; }\n");
         if (key && key->flip_y) sp(&s, "  gl_Position.y = -gl_Position.y;\n");
         if (key && (key->x_mode & 1)) sp(&s, "  gl_Position.x = -gl_Position.x;\n");
         if (key && key->depth_minus_one) sp(&s, "  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5f;\n");
@@ -2704,6 +2714,20 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     if (stage == STAGE_FRAGMENT) {
         c->omap_target = *(const uint32_t *)(sph + 0x48);
         c->omap_depth = (*(const uint32_t *)(sph + 0x4C) >> 1) & 1;
+        // ImapGenericVector (SPH 0x18 + attribute, 2 bits a component: 0 unused, 1 constant, 2 perspective, 3 screen
+        // linear). A screen-linear input is interpolated without perspective, and IPA's "pass" gives it as it is
+        // (not attr/w). 3D World's glass (clear pipes, a spinning glass object on the World 1 map) passes its screen
+        // position that way, already divided by w in the vertex shader: read as perspective, it was divided by w
+        // again - every pixel of the glass looked up one spot near the middle of the screen's copy (flat white or
+        // green pipes that changed with the camera; a red blob on the map). Its drop shadows under blocks and the
+        // clouds' shadows on the ground find their screen position the same way: they were missing.
+        for (int a = 0; a < 32; a++) {
+            uint8_t m = sph[0x18 + a];
+            int lin = 0, persp = 0;
+            for (int k = 0; k < 4; k++) { int v = (m >> (2 * k)) & 3; lin += v == 3; persp += v == 2; }
+            if (lin && !persp) c->noperspective_mask |= 1u << a;
+            // (a vec4 mixing the two can't be declared both ways: it stays perspective)
+        }
     }
     if (stage == STAGE_GEOMETRY) {  // SPH words 2-4: invocations, output topology, max output vertices
         static const int nverts[] = {1, 2, 3, 4, 6};

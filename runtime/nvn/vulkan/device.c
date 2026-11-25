@@ -551,7 +551,7 @@ static void create_swapchain(void) {
             for (uint32_t i = 0; i < nf; i++)
                 snprintf(offered + strlen(offered), sizeof offered - strlen(offered), "%s%d/%d", i ? ", " : "",
                          fmts[i].format, fmts[i].colorSpace);
-            LOG("[vk] surface formats (format/colour space): %s; HDR: %s\n", offered,
+            LOG("[vk] surface formats (format/color space): %s; HDR: %s\n", offered,
                 hdr == HDR_OUT_SCRGB ? "scRGB" : hdr == HDR_OUT_PQ ? "HDR10" : hdr == HDR_OUT_TEST ? "test" : "none");
             logged = hdr;
         }
@@ -823,7 +823,7 @@ void backend_represent(void) {
 void backend_present(NvnTexture *t) {
     g_last_presented = t;
     TexBackend *b = vk_tex(t, true);
-    b->presented = true;
+    b->presented = b->shown = true;
     vk_end_pass();
     texmods_dump_frame();  // (no pass open here)
     static const float black[4] = {0, 0, 0, 1};

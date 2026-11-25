@@ -148,22 +148,18 @@ extern "C" void controls_bindings_draw(float scale) {
     } else {
         ImGui::TextDisabled("Button icons: the game's prompts show these buttons, as you've bound them.");
     }
-    ImGui::TextDisabled("GameCube layout%s: plays as Metroid Prime did on the GameCube. The game's Classic controls "
-                        "(the stick walks and turns, R held looks around, L pressed all the way locks on, A shoots, B "
-                        "jumps, X morphs, Y fires a missile, the C-stick picks beams, the d-pad visors, Z the map, Start "
-                        "pauses; Start + Z opens this menu), the GameCube's button icons, and bindings of its own below: "
-                        "the other controllers' stay as they are. Auto: when the controller is one SDL knows as a "
-                        "GameCube controller (most GameCube controller adapters, Switch 2's GameCube controller); On: "
-                        "whatever the controller - for an adapter that shows up as an ordinary controller. The game's "
-                        "control scheme goes back to what it was when the layout turns off. Left stick straight ahead "
-                        "(below) at 8 to 10 degrees suits a GameCube stick's notches.", bind_gamecube_active() ? " (on now)" : "");
+    ImGui::TextDisabled("GameCube layout%s: a GameCube controller's buttons where a Switch controller has them - A and "
+                        "B jump, X and Y dash, L and R crouch, Start pauses, Z is the world map's Minus; Start + Z opens "
+                        "this menu -, the GameCube's button icons, and bindings of its own below: the other controllers' "
+                        "stay as they are. Auto: when the controller is one SDL knows as a GameCube controller (most "
+                        "GameCube controller adapters, Switch 2's GameCube controller); On: whatever the controller - for "
+                        "an adapter that shows up as an ordinary controller.", bind_gamecube_active() ? " (on now)" : "");
     ImGui::TextDisabled("Face buttons: Labels (the default) - in menus the button marked A (Cross) confirms and B "
                         "(Circle) goes back, on any controller; in play they're the bindings below, by position as on "
-                        "a Switch controller: the bottom button jumps, the right one shoots. Nintendo - by position "
-                        "everywhere, as on a Switch: the right button is A in menus too, the bottom one B. Xbox - A is "
-                        "the bottom button everywhere: it confirms in menus and shoots in play.");
+                        "a Switch controller. Nintendo - by position everywhere, as on a Switch: the right button is A "
+                        "in menus too, the bottom one B. Xbox - A is the bottom button everywhere, in menus and in play.");
     ImGui::TextDisabled("Select a binding, then press the new button. For the keyboard, hold the new key, or up to three "
-                        "together (a combo, such as E + 1 for a visor while 1 alone selects a beam), until the 5-second "
+                        "together (a combo, such as Shift + 1 while 1 alone is another binding), until the 5-second "
                         "countdown ends; if you let go first, the last keys you held together count. Esc cancels. A "
                         "button or keys already in use swap with the old ones. Right-click a binding to put it back to "
                         "its default.");
@@ -194,7 +190,7 @@ extern "C" void controls_bindings_draw(float scale) {
         else if (kind == 2)
             snprintf(msg, sizeof msg, "%s is now %s; %s moved to %s (swapped).", bind_input_name(rslot), now,
                      bind_input_name(rother), other);
-        else if (kind == 3) snprintf(msg, sizeof msg, "Cancelled: %s unchanged.", bind_input_name(rslot));
+        else if (kind == 3) snprintf(msg, sizeof msg, "Canceled: %s unchanged.", bind_input_name(rslot));
         else if (kind == 4) snprintf(msg, sizeof msg, "Nothing pressed: %s unchanged.", bind_input_name(rslot));
         if ((kind == 1 || kind == 2) && rdev == BIND_DEV_KEY) {  // a combo's first keys bound by themselves too
             int k[BIND_COMBO], nk = bind_key_combo(rslot, k);
@@ -224,11 +220,11 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::TableSetupColumn(bind_keyboard_only_active() ? "Keyboard only" : "Keyboard / mouse", ImGuiTableColumnFlags_WidthStretch, 1.1f);
         ImGui::TableHeadersRow();
         // in the order a player thinks of them: face buttons, shoulders, Plus / Minus, d-pad, sticks, beams
+        // (PrimeRecomp's four beam keys, BIND_BEAM_*, aren't shown: nothing in 3D World)
         static const int order[] = {BIND_A, BIND_B, BIND_X, BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_PLUS,
                                     BIND_MINUS, BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK,
                                     BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
-                                    BIND_RS_LEFT, BIND_RS_RIGHT, BIND_BEAM_POWER, BIND_BEAM_WAVE, BIND_BEAM_ICE,
-                                    BIND_BEAM_PLASMA, BIND_MENU_ACCEPT, BIND_MENU_BACK};
+                                    BIND_RS_LEFT, BIND_RS_RIGHT, BIND_MENU_ACCEPT, BIND_MENU_BACK};
         for (int slot : order) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();

@@ -2,6 +2,7 @@
 // Super Mario 3D World + Bowser's Fury's main has no symbols of its own (24 exports): its hooks are found by address
 // in v1.2.2 (build id 635FE25C7CB69847) as they're worked out. Until then the answers here are the neutral ones -
 // no area name, never "in play", no widescreen projection - and nothing reads or writes the game's memory.
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,15 +19,17 @@ int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before 
 // Current area, for the logs ("-": not known)
 const char *game_level_name(void) { return "-"; }
 
-// Frame rate (Video tab "Frame rate", LARECOMP_FPS): the frames presented per second. 3D World runs its own
-// simulation at 60 (Bowser's Fury at 30 in its open field); other rates need the game's step found first.
+// Frame rate: the frames presented per second. 3D World steps its simulation once a frame (Bowser's Fury's open
+// field presents every other vsync: 30), so presenting at another rate runs the whole game that much faster or
+// slower. Until its step is found it stays 60 whatever 3dworldrecomp.ini says (the Video tab offers no choice);
+// LARECOMP_FPS=30/90/120 still sets it for tests.
 int game_frame_rate(void) {
     static int env = -2;
     if (env == -2) {
         int e = getenv("LARECOMP_FPS") ? atoi(getenv("LARECOMP_FPS")) : -1;
         env = e == 30 || e == 60 || e == 90 || e == 120 ? e : -1;
     }
-    return env > 0 ? env : g_settings.frame_rate;
+    return env > 0 ? env : 60;
 }
 
 // The simulation's stats (runtime/nvn/vulkan/exec.c renderer_stats): not hooked yet, so presented frames stand in
@@ -36,6 +39,97 @@ uint64_t game_sim_ns(void) { return g_sim_ns; }
 
 // The update thread's work per frame (the FPS overlay: runtime/nvn/vulkan/exec.c vk_pace_frame): not known yet
 uint64_t game_update_busy_ns(void) { return 0; }
+
+// (test) LARECOMP_TEST_ASPECT=<ratio> LARECOMP_TEST_ASPECT_AT=<frame>: at that presented frame, every 16:9 float
+// (0x3FE38E39) in the game's heap and main's data is noted and logged, and from then on each that still holds 16:9 is
+// set to <ratio> every frame. LARECOMP_TEST_ASPECT_ONLY=<i>[,<j>...]: only those of the noted ones (bisecting which
+// one is the camera's projection). LARECOMP_TEST_ASPECT_STEP=<frames>,<group>: instead, from that frame on, groups of
+// <group> of the noted ones in turn, each for <frames> frames (the others back at 16:9), logged as they change.
+static void aspect_test(void) {
+    static int on = -1;
+    static uint64_t at;
+    static float want;
+    static uint64_t addr[512];
+    static int n;
+    static int step_frames, step_group, cur_group = -1;
+    if (on < 0) {
+        on = getenv("LARECOMP_TEST_ASPECT") && getenv("LARECOMP_TEST_ASPECT_AT");
+        if (on) want = (float)atof(getenv("LARECOMP_TEST_ASPECT")), at = strtoull(getenv("LARECOMP_TEST_ASPECT_AT"), NULL, 10);
+        if (getenv("LARECOMP_TEST_ASPECT_STEP")) sscanf(getenv("LARECOMP_TEST_ASPECT_STEP"), "%d,%d", &step_frames, &step_group);
+    }
+    if (!on || g_ticks_total < at) return;
+    const uint32_t key = 0x3FE38E39u;
+    if (g_ticks_total == at && getenv("LARECOMP_TEST_DUMP")) {  // (test) <addr>:<bytes>,...: words as hex and float
+        for (const char *p = getenv("LARECOMP_TEST_DUMP"); p && *p;) {
+            uint64_t a = strtoull(p, (char **)&p, 16), len = *p == ':' ? strtoull(p + 1, (char **)&p, 16) : 0x100;
+            for (uint64_t o = 0; o < len; o += 16) {
+                const uint32_t *w = (const uint32_t *)(uintptr_t)(a + o);
+                float f[4];
+                memcpy(f, w, 16);
+                LOG("[aspect-test] %llx +%03llx: %08x %08x %08x %08x | %g %g %g %g\n", (unsigned long long)a,
+                    (unsigned long long)o, w[0], w[1], w[2], w[3], f[0], f[1], f[2], f[3]);
+            }
+            while (*p == ',') p++;
+        }
+    }
+    if (g_ticks_total == at && getenv("LARECOMP_TEST_PTR_TO")) {  // (test) who points just below an address: globals
+        uint64_t target = strtoull(getenv("LARECOMP_TEST_PTR_TO"), NULL, 16);  // in main's data, then heap words
+        extern uint64_t kernel_heap_size(void);
+        uint64_t ranges[2][2] = {{GUEST_WINDOW + 0x1400000, GUEST_WINDOW + 0x1b54000}, {HEAP_BASE, HEAP_BASE + kernel_heap_size()}};
+        int shown = 0;
+        for (int r = 0; r < 2; r++)
+            for (uint64_t a = ranges[r][0]; a + 8 <= ranges[r][1] && shown < 60; a += 8) {
+                uint64_t v = *(const uint64_t *)(uintptr_t)a;
+                if (v <= target && target - v < 0x4000) {
+                    LOG("[aspect-test] %s %llx -> %llx (+%#llx)\n", r ? "heap" : "main", (unsigned long long)a,
+                        (unsigned long long)v, (unsigned long long)(target - v));
+                    shown++;
+                }
+            }
+    }
+    if (step_frames > 0 && step_group > 0 && n > 0) {  // (groups in turn: the noted ones outside the group back at 16:9)
+        int g = (int)((g_ticks_total - at) / (uint64_t)step_frames);
+        if (g != cur_group) {
+            cur_group = g;
+            LOG("[aspect-test] frame %llu: group %d (%d..%d)\n", (unsigned long long)g_ticks_total, g, g * step_group,
+                g * step_group + step_group - 1);
+        }
+        uint32_t wbits;
+        memcpy(&wbits, &want, 4);
+        for (int i = 0; i < n; i++) {
+            uint32_t *p = (uint32_t *)(uintptr_t)addr[i];
+            bool in = i / step_group == g;
+            if (in && *p == key) *p = wbits;
+            else if (!in && *p == wbits) *p = key;
+        }
+        return;
+    }
+    if (g_ticks_total == at) {
+        extern uint64_t kernel_heap_size(void);
+        const char *only = getenv("LARECOMP_TEST_ASPECT_ONLY");
+        uint64_t ranges[2][2] = {{GUEST_WINDOW + 0x1400000, GUEST_WINDOW + 0x1b54000},  // (main's data and bss)
+                                 {HEAP_BASE, HEAP_BASE + kernel_heap_size()}};
+        int found = 0;
+        for (int r = 0; r < 2; r++)
+            for (uint64_t a = ranges[r][0]; a + 4 <= ranges[r][1]; a += 4) {
+                if (*(const uint32_t *)(uintptr_t)a != key) continue;
+                int i = found++;
+                bool pick = !only;
+                for (const char *p = only; p && *p;) {
+                    if (atoi(p) == i) pick = true;
+                    p = strchr(p, ',');
+                    if (p) p++;
+                }
+                LOG("[aspect-test] %d: %llx%s\n", i, (unsigned long long)a, pick ? " (set)" : "");
+                if (pick && n < 512) addr[n++] = a;
+            }
+        LOG("[aspect-test] frame %llu: %d floats of 16:9, %d set to %g\n", (unsigned long long)at, found, n, want);
+    }
+    for (int i = 0; i < n; i++) {
+        uint32_t *p = (uint32_t *)(uintptr_t)addr[i];
+        if (*p == key) memcpy(p, &want, 4);
+    }
+}
 
 // The Switch presents at the display's vsync times the window's present interval and blocks until then; the host
 // waits for the frame's deadline the same way (runtime/nvn/objects.c nvnQueuePresentTexture). A frame later than a
@@ -49,6 +143,8 @@ void game_pace_present(int interval) {
         LOG("[pace] frames presented by thread %x\n", t ? t->handle : 0);
     }
     atmo_cheats_frame();
+    aspect_test();
+    rt_heap_check("present", NULL, (unsigned)g_ticks_total);
     int fps = game_frame_rate();
     static uint64_t next;
     uint64_t period = (uint64_t)(1e9 * (interval > 0 ? interval : 1) / fps), now = plat_now_ns();
@@ -85,9 +181,57 @@ float rt_gun_view_scale(void) { return 1.0f; }
 // The player object, for debug tools: not known yet
 uint64_t game_player(void) { return 0; }
 
-// Ultrawide: the render targets widen only once the game's projection follows (not found yet), else the picture
-// would be stretched. LARECOMP_NO_WIDE=1 keeps 16:9 then too.
-bool widescreen_allowed(void) { return false; }
+// Ultrawide (Video tab "Aspect ratio"): with a window wider than 16:9 the renderer makes the game's screen-shaped
+// targets that much wider (runtime/nvn/output_scale.c reshape) and the game's cameras see that much more to the sides.
+// Every perspective projection the game sets up goes through its set, 0x7000738630 (near s0, far s1, vertical field of
+// view s2, aspect s3; sead's PerspectiveProjection: the aspect at +0xb0), or its constructor with the same four,
+// 0x7000738550: 3D World's cameras hand theirs to it each frame (the camera class at vtable 0x7001404090 keeps them at
+// +0x124 / +0x128, its "CameraAspect" parameter - found by setting every 16:9 float in memory to 21:9 and narrowing
+// down the one that widened the view), Bowser's Fury's camera too (vtable 0x7001405ee0: near, far, aspect, field of
+// view at +0xc8). Before both (their first instruction calls rt_projection_aspect: tools/patches.py) a 16:9 aspect
+// becomes 16:9 times the window's extra width (output_scale_shape: 1 at 16:9 or with Original 16:9); the vertical field
+// of view stays, so the view widens. Other aspect ratios (cameras for pictures of their own) are left alone.
+// LARECOMP_NO_WIDE=1: 16:9 always.
+bool widescreen_allowed(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_NO_WIDE") != NULL;
+    return g_settings.aspect == ASPECT_UNLOCKED && !off;
+}
+
+void rt_projection_aspect(Cpu *c) {
+    extern double output_scale_shape(void);
+    float a;
+    uint32_t bits = (uint32_t)c->v[3];
+    memcpy(&a, &bits, 4);
+    const float base = 16.0f / 9.0f;
+    {   // (test) LARECOMP_LOG_PROJ=1: each caller's first projection (its return address, near, far, fov, aspect)
+        static int on = -1;
+        static uint64_t seen[64];
+        static int nseen;
+        if (on < 0) on = getenv("LARECOMP_LOG_PROJ") != NULL;
+        bool known = false;
+        for (int i = 0; i < nseen; i++) known |= seen[i] == c->x[30];
+        if (on && !known && nseen < 64) {
+            seen[nseen++] = c->x[30];
+            float f[3];
+            for (int k = 0; k < 3; k++) { uint32_t b = (uint32_t)c->v[k]; memcpy(&f[k], &b, 4); }
+            LOG("[wide] projection set from lr %llx: near %g far %g fov %g aspect %g (frame %llu)\n",
+                (unsigned long long)c->x[30], f[0], f[1], f[2], a, (unsigned long long)g_ticks_total);
+        }
+    }
+    // Not the HUD's: the layouts are drawn through a 16:9 perspective camera of their own (15 degrees, near 1, far
+    // 10000), set from 0x70009701f0 - widened, Bowser's Fury's HUD filled the window and its power-up stock, parked
+    // off the 16:9 screen's left edge, came into view. (LARECOMP_LOG_PROJ=1 logged every caller: 3D World's camera at
+    // 0x70009022e0 / 0x70009023b4, Bowser's Fury's at 0x700099e98c; the others pass 1:1 views or what's already wide.)
+    if (c->x[30] == 0x70009701f0ull) return;
+    if (fabsf(a - base) > 1e-4f || !widescreen_allowed()) return;
+    float want = base * (float)output_scale_shape();
+    if (want == a) return;
+    memcpy(&bits, &want, 4);
+    c->v[3] = bits;  // (a scalar write: the rest of the register cleared, as the game's own fmov would)
+    static float logged;
+    if (want != logged) LOG("[wide] projections 16:9 -> %.3f:1\n", want), logged = want;
+}
 
 void game_hooks_init(void) {  // (each boot, after dispatch_init)
     extern void motion_hooks_init(void);  // runtime/hle/motion.c

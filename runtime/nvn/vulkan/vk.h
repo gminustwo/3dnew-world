@@ -115,6 +115,8 @@ typedef struct TexBackend {
     bool scalable, presented;
     bool ui_layer;  // a full-size layer a mesh lays over a presented image (the HUD's minimap): that mesh is boxed
                     // like UI, not filled like the scene's composite (exec.c ui_boxed)
+    bool shown;     // given to the window (backend_present); the image its full-screen copy reads is presented too
+                    // (exec.c ui_boxed: 3D World draws its HUD into that one)
     uint64_t touched_frame, frame_cleared;
     uint32_t level_gen;
     float sx, sy;
@@ -139,6 +141,7 @@ typedef struct TexBackend {
     bool hdr;             // one of the game's sRGB targets, made RGBA16F for HDR output (textures.c hdr_target)
     bool movie;           // a movie's frames are decoded into it (runtime/hle/movie.c: renderer_upload_rgba)
     int16_t glyph;        // one of the game's button prompt icons (runtime/hle/glyphs.c): its id + 1, else 0
+    int8_t glyph_font;    // a font's glyph sheets with button glyphs (glyphs.c glyph_font_match): its id + 1, else 0
     uint32_t glyph_gen;   // the icons' generation it was drawn for (a newer one: uploaded again)
     // texture mods (texmods.c): the image is a replacement (mod: its size over the game's in mod_sx / mod_sy, for the
     // shaders' texel lookups), or one is loading (mod_img); mod_key: the name of the data last uploaded

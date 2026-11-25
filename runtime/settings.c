@@ -88,8 +88,8 @@ int settings_hint_wait_index(int seconds) {
     return best;
 }
 
-const int g_res_lines[N_RES_LINES] = {900, 1080, 1440, 2160, 4320};
-const char *const g_res_names[N_RES_LINES] = {"900p (Switch)", "1080p", "1440p", "4K", "8K"};
+const int g_res_lines[N_RES_LINES] = {720, 1080, 1440, 2160, 4320};
+const char *const g_res_names[N_RES_LINES] = {"720p", "1080p (Switch)", "1440p", "4K", "8K"};
 
 // the offered height nearest to `lines` (a hand-edited larecomp.ini, LAS's "2x")
 static int res_snap(int lines) {

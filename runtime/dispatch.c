@@ -98,7 +98,9 @@ void *hle_alloc(uint64_t size) {
     pthread_mutex_lock(&m);
     uint64_t a = hle_next;
     hle_next += (size + 63) & ~63ull;
-    if (hle_next > HLE_HEAP + HLE_HEAP_SIZE) FATAL("HLE heap exhausted\n");
+    if (hle_next > HLE_HEAP + HLE_HEAP_SIZE)
+        FATAL("HLE heap exhausted (asked for %llu bytes, %llu in use)\n", (unsigned long long)size,
+              (unsigned long long)(a - HLE_HEAP));
     pthread_mutex_unlock(&m);
     plat_commit(a, size);
     memset((void *)a, 0, size);
@@ -132,12 +134,23 @@ GuestFn dispatch_lookup(uint64_t addr) {
 #define DCACHE 4096
 static __thread struct { uint64_t addr; GuestFn fn; } dcache[DCACHE];
 
+// (debug) LARECOMP_HEAP_CHECK=2: every HLE call too (slow) - each runs through hle_checked, which names it
+static int heap_check_hle = -1;
+static __thread int checked_slot;
+static void hle_checked(Cpu *c) {
+    int i = checked_slot;  // (kept: the call may run guest code that makes HLE calls of its own)
+    hle_slots[i].fn(c);
+    rt_heap_check("hle", hle_slots[i].name, 0);
+}
+
 static GuestFn dispatch_slow(Cpu *c) {
     uint64_t pc = c->pc;
+    if (heap_check_hle < 0) heap_check_hle = getenv("LARECOMP_HEAP_CHECK") && atoi(getenv("LARECOMP_HEAP_CHECK")) >= 2;
     if (pc >= HLE_BASE && pc < HLE_BASE + HLE_SIZE) {
         rt_unwind_point();  // (HLE calls aren't cached below, so every one passes here: a reboot's safe point)
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
+            if (hle_slots[i].fn && heap_check_hle) { checked_slot = i; return hle_checked; }
             if (hle_slots[i].fn) return hle_slots[i].fn;
             unimpl_pc = pc;
             return hle_unimplemented;
@@ -317,3 +330,30 @@ void rt_fault_report(const char *what, uint64_t fa, uint64_t pc, uint64_t lr) {
 }
 
 void crash_handler_install(void) { plat_crash_handler_install(); }
+
+// (debug) LARECOMP_HEAP_CHECK=1 (rt.h): a host heap corruption (Windows: 0xc0000374, the process gone without a crash
+// report) is found where it happens, not at the next free that trips over it
+#ifdef _WIN32
+#include <windows.h>
+#endif
+void rt_heap_check(const char *what, const char *detail, unsigned n) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_HEAP_CHECK") && atoi(getenv("LARECOMP_HEAP_CHECK")) > 0;
+    if (!on) return;
+#ifdef _WIN32
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    static __thread const char *last_what, *last_detail;
+    static __thread unsigned last_n;
+    pthread_mutex_lock(&m);
+    bool ok = HeapValidate(GetProcessHeap(), 0, NULL);
+    pthread_mutex_unlock(&m);
+    if (!ok) {
+        fprintf(stderr, "[heap] CORRUPT after %s %s %u (this thread's check before: %s %s %u)\n", what,
+                detail ? detail : "", n, last_what ? last_what : "-", last_detail ? last_detail : "", last_n);
+        FATAL("host heap corrupt\n");
+    }
+    last_what = what, last_detail = detail, last_n = n;
+#else
+    (void)what, (void)detail, (void)n;
+#endif
+}

@@ -46,3 +46,29 @@ SERVICE("aoc:u", aoc_u) {
     default: ok_logger(s, req, resp);
     }
 }
+
+// ------------------------------------------------------------------ nfp:user (amiibo: no reader)
+// 3D World + Bowser's Fury reads amiibo. No NFC reader here: the service starts, lists no devices and never sees a
+// tag, so the game's amiibo features find nothing to scan. IUser commands (switchbrew): 0 Initialize, 1 Finalize,
+// 2 ListDevices, 17 / 18 AttachActivateEvent / AttachDeactivateEvent, 19 GetState, 20 GetDeviceState, 21 GetNpadId,
+// 23 AttachAvailabilityChangeEvent; the rest (detection, mounting, the application area) answer ok with no data.
+static int g_nfp_state;  // 0 not initialized, 1 initialized
+RT_ON_RESET(nfp_reset) { g_nfp_state = 0; }
+
+static void nfp_user(Service *s, IpcReq *req, IpcResp *resp) {
+    switch (req->cmd) {
+    case 0: g_nfp_state = 1; LOG("[nfp] amiibo: initialized (no NFC reader: no devices)\n"); break;
+    case 1: g_nfp_state = 0; break;
+    case 2: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;  // ListDevices: none
+    case 17: case 18: case 23: resp->copy_handles[resp->ncopy++] = new_event_handle(); break;
+    case 19: OUT(uint32_t, 0) = (uint32_t)g_nfp_state; resp_size(resp, 4); break;
+    case 20: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;  // GetDeviceState: initialized, not searching
+    case 21: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;
+    default: ok_logger(s, req, resp);
+    }
+}
+
+SERVICE("nfp:user", nfp_user_manager) {
+    if (req->cmd == 0) ipc_return_object(resp, service_new("nfp::IUser", nfp_user, NULL));  // CreateUserInterface
+    else ok_logger(s, req, resp);
+}

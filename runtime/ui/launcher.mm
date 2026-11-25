@@ -92,7 +92,7 @@ static std::string check_copied_files(const std::string &root) {
     size_t n = fread(id, 1, 8, f);
     fclose(f);
     if (n != 8 || memcmp(id, BUILD_ID, 8)) return "Wrong game version (needs v1.2.2)";
-    if (!file_exists(root + "/romfs/Worlds")) return "Game data missing";
+    if (!file_exists(root + "/romfs/StageData")) return "Game data missing";
     return "";
 }
 
@@ -199,7 +199,7 @@ static void set_failure(int k, const std::string &detail = "") {
         "The game's code is in its exefs folder (main, main.npdm), extracted apart from the romfs: in Ryujinx, "
         "right-click the game, Extract Data -> ExeFS. Put the exefs and romfs folders side by side and choose either "
         "one, or the folder holding both.",
-        "The game's data is in its romfs folder (with Worlds inside), extracted apart from the exefs: in Ryujinx, "
+        "The game's data is in its romfs folder (with StageData inside), extracted apart from the exefs: in Ryujinx, "
         "right-click the game, Extract Data -> RomFS. Put the exefs and romfs folders side by side and choose either "
         "one, or the folder holding both."};
     static_assert(sizeof head / sizeof *head == FAIL_COUNT && sizeof hint / sizeof *hint == FAIL_COUNT, "a line each");
@@ -217,7 +217,7 @@ static bool is_dir(const std::string &p) {
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable) {
     if (depth > 4 || (!exefs.empty() && !romfs.empty())) return;
     if (exefs.empty() && file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) exefs = dir;
-    if (romfs.empty() && is_dir(dir + "/Worlds")) romfs = dir;
+    if (romfs.empty() && is_dir(dir + "/StageData")) romfs = dir;
     DIR *d = opendir(dir.c_str());
     if (!d) return;
     std::vector<std::string> sub;
@@ -227,7 +227,7 @@ static void find_game(const std::string &dir, int depth, std::string &exefs, std
         std::string ext = n.size() > 4 ? n.substr(n.size() - 4) : "";
         for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
         if (ext == ".xci" || ext == ".nsp" || ext == ".nca" || ext == ".nsz" || ext == ".xcz") unusable = true;
-        if (n != "Worlds" && is_dir(dir + "/" + n)) sub.push_back(dir + "/" + n);
+        if (n != "StageData" && is_dir(dir + "/" + n)) sub.push_back(dir + "/" + n);
     }
     closedir(d);
     std::sort(sub.begin(), sub.end());
@@ -1028,7 +1028,7 @@ static void saves_section(float sc) {
         pthread_mutex_unlock(&g_lock);
         if (!pick.empty()) {
             if (saves_from_folder(pick.c_str(), &chosen)) ask = true, has_own = own_save();
-            else result = "No Metroid Prime Remastered save in " + pick + " (its save.bin).", result_failed = true;
+            else result = "No Super Mario 3D World + Bowser's Fury save in " + pick + " (its GameData.bin).", result_failed = true;
         }
     }
     if (!result.empty()) {
@@ -1044,10 +1044,10 @@ static void saves_section(float sc) {
         ImGui::PopFont();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + fminf(760 * sc, vs.x * 0.85f));
         if (!nfound)
-            ImGui::TextDisabled("No Metroid Prime Remastered saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
+            ImGui::TextDisabled("No Super Mario 3D World + Bowser's Fury saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
                                 "torzu.");
         else
-            ImGui::TextDisabled("Metroid Prime Remastered saves found on this computer, latest first:");
+            ImGui::TextDisabled("Super Mario 3D World + Bowser's Fury saves found on this computer, latest first:");
         ImGui::Spacing();
         for (int i = 0; i < nfound; i++) {
             ImGui::PushID(i);
@@ -1187,7 +1187,7 @@ static void prelaunch_tab(float sc) {
     ImGui::Spacing();
     heading("About");
     ImGui::PushTextWrapPos(0);
-    ImGui::Text("3DWorldRecomp %s - Metroid Prime Remastered, recompiled to run natively on this computer.",
+    ImGui::Text("3DWorldRecomp %s - Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.",
                 tag_label(LARECOMP_VERSION).c_str());
     ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.2.2); nothing of the game is included.");
     ImGui::PopTextWrapPos();
@@ -1664,8 +1664,8 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
                 };
-                std::string src_d = "The folder with your own game folders (exefs/romfs) of Metroid Prime Remastered for "
-                                    "Nintendo Switch, version 1.0.0. The game isn't included with 3DWorldRecomp.";
+                std::string src_d = "The folder with your own game folders (exefs/romfs) of Super Mario 3D World + Bowser's "
+                                    "Fury for Nintendo Switch, updated to version 1.2.2. The game isn't included with 3DWorldRecomp.";
                 if (!src.empty()) src_d += "\n\nChosen: " + src;
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;
