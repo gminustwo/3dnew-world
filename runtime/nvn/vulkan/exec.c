@@ -1308,8 +1308,10 @@ static void begin_pass(void) {
         uint32_t lv = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 1) ? st.rt.cview[i].base_level : 0;
         uint32_t ew = level_extent(b->width, lv), eh = level_extent(b->height, lv);
         if (g_debug_frame)
-            LOG("[pass] color%d %p @%llx %ux%u f%#x: image %ux%u lv %u -> %ux%u, %s\n", i, (void *)t,
-                (unsigned long long)t->addr, t->width, t->height, t->format, b->width, b->height, lv, ew, eh, ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "load");
+            LOG("[pass] color%d %p @%llx %ux%u f%#x flags %#x levels %u stride %llu target %u%s: image %ux%u lv %u -> %ux%u, %s\n",
+                i, (void *)t, (unsigned long long)t->addr, t->width, t->height, t->format, t->flags, t->levels,
+                (unsigned long long)t->stride, t->target, b->scalable ? " scalable" : "", b->width, b->height, lv, ew, eh,
+                ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "load");
         if (!w) { renderer_texture_scale(t, &pass_sx, &pass_sy); w = ew; }
         if (ew < minw) minw = ew;
         if (eh < minh) minh = eh;
@@ -1954,6 +1956,7 @@ static void translate_program(void *arg) {
         p->fi = maxwell_translate((const uint8_t *)(uintptr_t)p->code[1], p->cmax[1], STAGE_FRAGMENT, &p->fkey);
     }
     pthread_mutex_unlock(&translate_lock);
+    rt_heap_check("shader translate (fragment code)", NULL, (unsigned)p->code[1]);
     if (p->gs_emul && p->vi->msl) gs_emul_sources(p);
     if (!p->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", p->vi->error, (unsigned long long)p->code[0]);
@@ -2334,7 +2337,7 @@ static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey, int g
             gs ? "translated" : "run by the vertex shader (no geometry shaders here)");
     }
     if (fkey->rt_kind[1] == RT_KIND_DUAL)
-        LOG("[vk] program vs %llx fs %llx: dual-source blending (its RT1 output the second colour)\n",
+        LOG("[vk] program vs %llx fs %llx: dual-source blending (its RT1 output the second color)\n",
             (unsigned long long)p->code[0], (unsigned long long)p->code[1]);
     if (vkey->layer_attr)
         LOG("[vk] program vs %llx fs %llx: passthrough geometry shader %llx, the layer from vertex output %#x\n",
@@ -4737,6 +4740,23 @@ static bool pause_fill(void) {
 // the X-ray view sat in the 16:9 middle and the scene without it showed at the sides.
 static bool spans_screen(Prog *pr, CmdRec *r, bool indexed);
 static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
+    // 3D World draws its HUD into an image of its own (the tone-mapped scene's), then copies that to the image it shows
+    // with a full-screen quad: the quad's same-size scaled source is presented too, so the HUD drawn into it is boxed
+    // and its composites fill. One step only - from the image given to the window (TexBackend.shown): the scene that
+    // source is made from must not count, or every 3D draw into it would be taken for UI.
+    if (st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->backend && ((TexBackend *)st.rt.color[0]->backend)->shown &&
+        r->x[2] <= 6) {
+        const NvnTexture *rt = st.rt.color[0];
+        int ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
+        for (int i = 0; i < ntex; i++) {
+            NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+            TexBackend *tb = t ? (TexBackend *)t->backend : NULL;
+            if (!tb || tb->presented || !tb->scalable || t->width != rt->width || t->height != rt->height) continue;
+            tb->presented = true;
+            LOG("[wide] %ux%u target @%llx is copied to the window's image: presented (its UI boxed)\n", t->width,
+                t->height, (unsigned long long)t->addr);
+        }
+    }
     if (!(fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && st.rt.color[0] &&
           renderer_texture_presented(st.rt.color[0])))
         return false;
@@ -4850,10 +4870,19 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
 // stretch moves only the vertices on the box's sides, so an effect that covers the 16:9 screen covers the window and
 // anything narrower stays where it is. (Every boxed draw: HUD pieces drawn up to the box's side smear out to the
 // window's as the visor powers on.) LARECOMP_EDGE_QUADS=<vertices>: up to that many instead (0: none).
-static bool edge_quad(CmdRec *r) {
+// Not pictures: 3D World's layouts are quads too, and its title screen's art (a full-screen pane) came out 1.33 times
+// too wide at 21:9. A quad stretched samples no texture, or only small ones (up to 64 x 64: a fade's or a gradient's
+// solid color); one showing a bigger image stays boxed, its shape kept.
+static bool edge_quad(Prog *pr, CmdRec *r) {
     static long most = -1;
     if (most < 0) most = getenv("LARECOMP_NO_EDGE_STRETCH") ? 0 : getenv("LARECOMP_EDGE_QUADS") ? atol(getenv("LARECOMP_EDGE_QUADS")) : 24;
-    return r->x[2] <= (uint64_t)most;
+    if (r->x[2] > (uint64_t)most) return false;
+    int ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
+    for (int i = 0; i < ntex; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        if (t && (t->width > 64 || t->height > 64)) return false;
+    }
+    return true;
 }
 
 // A draw showing a movie - the title screen's Tallon IV, the pre-rendered clips. The game gets runtime/hle/movie.c's
@@ -5436,7 +5465,7 @@ static void draw_(CmdRec *r, bool indexed) {
     float edge_k = 1;
     if (boxed && !hud && hud_k == 1 && !pr->has_gs && !pr->gs_emul && pass_sx > pass_sy && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
         st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height &&
-        ((edge_overlay(g_cur_fs_hash) && !on_glass()) || edge_quad(r)) && !shows_movie(pr)) {
+        ((edge_overlay(g_cur_fs_hash) && !on_glass()) || edge_quad(pr, r)) && !shows_movie(pr)) {
         ShaderKey vk2 = vkey;
         vk2.x_mode |= 2;
         Prog *p2 = get_program(st.program, &vk2, &fkey, cls0);
@@ -5857,6 +5886,33 @@ static void dump_gpu_layers(const TexBackend *b, uint32_t bpp, const char *path)
 }
 
 static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
+    {   // (debug) LARECOMP_DEBUG_CB=<shader cbuf, 3..20>: its first 4 vec4s as the fragment shader reads them (cb N is the
+        // game's uniform buffer N - 3: bindless_handle)
+        // LARECOMP_DEBUG_CB=v<N> / f<N>: the vertex / fragment stage's (a bare number: fragment); 40 floats.
+        // A comma list (f4,f5,f9) logs each; LARECOMP_DEBUG_CB_BYTES=<n>: that many bytes of each instead of 160.
+        static int ncb = -1, dcb[8], dstage[8];
+        static uint64_t dbytes = 160;
+        if (ncb < 0) {
+            const char *e = getenv("LARECOMP_DEBUG_CB");
+            ncb = 0;
+            for (const char *p = e; p && *p && ncb < 8;) {
+                dstage[ncb] = *p == 'v' ? 0 : 1;
+                dcb[ncb] = atoi(*p == 'v' || *p == 'f' ? p + 1 : p);
+                ncb++;
+                p = strchr(p, ',');
+                if (p) p++;
+            }
+            if (getenv("LARECOMP_DEBUG_CB_BYTES")) dbytes = strtoull(getenv("LARECOMP_DEBUG_CB_BYTES"), NULL, 10);
+        }
+        for (int k = 0; k < ncb; k++) {
+            if (dcb[k] < 3 || dcb[k] - 3 >= 18) continue;
+            Range u = st.ubuf[dstage[k]][dcb[k] - 3];
+            LOG("[draw]   %s cb%d at %llx +%llu:", dstage[k] ? "fs" : "vs", dcb[k], (unsigned long long)u.addr, (unsigned long long)u.size);
+            for (uint64_t o = 0; u.addr && o + 4 <= u.size && o < dbytes; o += 4)
+                LOG(" %g", (double)*(const float *)(uintptr_t)(u.addr + o));
+            LOG("\n");
+        }
+    }
     LOG("[draw] %s inst %llu mode %llu count %llu prog vs=%llx fs=%llx | vs cb %#x fs cb %#x | rt %d", indexed ? "e" : "a",
         (unsigned long long)(indexed ? r->x[6] : r->x[4]), (unsigned long long)r->x[0], (unsigned long long)r->x[2],
         (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)st.program->stages[1].code_addr,
@@ -6013,11 +6069,25 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
                     (unsigned long long)t->addr, t->format, (unsigned long long)tegra_total_size(&t->layout));
             }
         }
-        if (b && getenv("LARECOMP_DEBUG_SAMPLED")) {  // (debug) each sampled texture as the draw sees it
+        if (b && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && getenv("LARECOMP_DUMP_DEPTH")) {  // (debug) save_depth
+            static const void *saved[32];
+            static int nsaved;
+            bool seen = false;
+            for (int k = 0; k < nsaved; k++) seen |= saved[k] == b;
+            if (!seen && nsaved < 32) {
+                saved[nsaved++] = b;
+                char path[128];
+                snprintf(path, sizeof path, "build/depth_%02d_%ux%u.png", nsaved, b->width, b->height);
+                void save_depth(TexBackend *b, const char *path);
+                save_depth((TexBackend *)b, path);
+            }
+        }
+        if (b && getenv("LARECOMP_DEBUG_SAMPLED")) {  // (debug) each sampled texture as the draw sees it (=2: with alpha)
             static int nsaved;
             char path[128];
             snprintf(path, sizeof path, "build/sampled_%03d_tex%d.png", nsaved++, i);
-            renderer_save_texture_tex((TexBackend *)b, path);
+            if (atoi(getenv("LARECOMP_DEBUG_SAMPLED")) == 2) renderer_save_texture_alpha((TexBackend *)b, path);
+            else renderer_save_texture_tex((TexBackend *)b, path);
         }
         {   // its sampler (the handle's upper bits index the sampler pool) and the pool entry's view
             ShaderTexture *stx = &pr->fi->tex[i];
@@ -6889,6 +6959,38 @@ static void save_texture(TexBackend *b, const char *path, bool raw, bool alpha) 
     vkDestroyImageView(g_vk.dev, tv, NULL);
     vmaDestroyImage(g_vk.vma, img, mem);
 }
+// (debug) A depth texture's level 0 as a grey picture (LARECOMP_DUMP_DEPTH in the debug frame: shadow maps): its
+// depth values (D16 / D32, the depth of D32S8) stretched from their nearest to their farthest below the clear value,
+// so geometry shows however close together its depths are. Logs the range.
+void save_depth(TexBackend *b, const char *path) {
+    if (!b || !b->image || !(b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) return;
+    bool d16 = b->format == VK_FORMAT_D16_UNORM;
+    if (!d16 && b->format != VK_FORMAT_D32_SFLOAT && b->format != VK_FORMAT_D32_SFLOAT_S8_UINT) return;
+    uint32_t w = b->width, h = b->height, bpp = d16 ? 2 : 4;
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkSpan out = vk_readback((uint64_t)w * h * bpp);
+    VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
+    vkCmdCopyImageToBuffer(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    renderer_flush();
+    float lo = 1e30f, hi = -1e30f;
+    uint64_t n = (uint64_t)w * h, covered = 0;
+    float *d = malloc(n * sizeof *d);
+    for (uint64_t i = 0; i < n; i++) {
+        d[i] = d16 ? ((const uint16_t *)out.ptr)[i] / 65535.0f : ((const float *)out.ptr)[i];
+        if (d[i] < 0.99999f) { covered++; if (d[i] < lo) lo = d[i]; if (d[i] > hi) hi = d[i]; }
+    }
+    uint8_t *px = malloc(n * 4);
+    for (uint64_t i = 0; i < n; i++) {
+        uint8_t v = d[i] >= 0.99999f ? 255 : (uint8_t)(hi > lo ? 200.0f * (d[i] - lo) / (hi - lo) : 0);
+        px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = v, px[4 * i + 3] = 255;
+    }
+    vk_save_png(path, px, w, h);
+    LOG("[draw]     depth saved %s: %ux%u, %.1f%% covered, depths %.6f..%.6f\n", path, w, h, 100.0 * covered / n,
+        covered ? lo : 1.0, covered ? hi : 1.0);
+    free(px), free(d);
+}
 void renderer_save_texture_tex(TexBackend *b, const char *path) { save_texture(b, path, false, false); }
 void renderer_save_texture_raw(TexBackend *b, const char *path) { save_texture(b, path, true, false); }
 static void renderer_save_texture_alpha(TexBackend *b, const char *path) { save_texture(b, path, false, true); }
@@ -6900,6 +7002,12 @@ static void exec_list(uint64_t handle, int depth) {
         CmdRec *r = (CmdRec *)(uintptr_t)p;
         void *x = r->extra;
         if (r->op < CMD_COUNT) op_counts[r->op]++;
+        if (g_debug_frame) {  // (debug) LARECOMP_DEBUG_CMDS=1: every command of the debug frame, in order
+            static int on = -1;
+            if (on < 0) on = getenv("LARECOMP_DEBUG_CMDS") != NULL;
+            if (on) LOG("[cmd] %llx op %u x %llx %llx %llx %llx\n", (unsigned long long)p, r->op, (unsigned long long)r->x[0],
+                        (unsigned long long)r->x[1], (unsigned long long)r->x[2], (unsigned long long)r->x[3]);
+        }
         switch (r->op) {
         case CMD_END: return;
         case CMD_JUMP: p = r->x[0]; continue;
@@ -7179,6 +7287,7 @@ void backend_execute(uint64_t handle) {
     gmem_grow();  // (macOS: the heap window grown before this list records anything)
     PROF_T0();
     exec_list(handle, 0);
+    rt_heap_check("command list", NULL, (unsigned)handle);
     PROF_ADD(prof_exec);
     if (prof) cum_exec += SDL_GetTicksNS() - prof_t0_;
     static int sync_submit = -1;

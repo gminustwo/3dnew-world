@@ -190,12 +190,30 @@ uint64_t renderer_present_count(void);
 // of the game's size at a time. Scaled, each step skipped texels, so a small bright light's glow broke into a grid
 // of copies (a player's report, 2026-11-13: the frigate's strings of lights at 2160p); at the game's size they're
 // what the Switch draws. (test) LARECOMP_SCALE_SMALL=1: scaled as before.
+// A 2D array of one layer (NVN target 4) counts as 2D, here and in the image sharing (share_find): 3D World renders
+// its G-buffer's fourth target through a one-layer array object and samples the same memory as a 2D one. Left at the
+// game's size, that attachment shrank the whole pass to its 1920 x 1080 corner of the scaled targets (the scene in
+// the top-left quarter, magnified after), and the 2D object never saw what was drawn.
+static bool tex_2d_like(const NvnTexture *t) { return t->target == 1 || (t->target == 4 && t->depth <= 1); }
 static bool tex_scalable(const NvnTexture *t) {
     if (getenv("LARECOMP_NO_SCALE")) return false;
-    if (t->target != 1 || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
+    if (!tex_2d_like(t) || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     static int small = -1;
     if (small < 0) small = getenv("LARECOMP_SCALE_SMALL") != NULL;
     if (t->width < 480 && !small) return false;
+    float a = (float)t->width / (float)t->height;
+    return a > 1.74f && a < 1.81f;
+}
+// 3D World's last targets aren't compressible (flags 0, or 0x1 for the presented one): the tone-mapped scene, its
+// anti-aliasing luma, the HUD's canvas and the image shown are 1920 x 1080 images of their own. Left at the game's size
+// the 4K scene was squeezed into them - a 1080p picture scaled up to the window, HUD and all. So a screen-sized (1280
+// and wider) 16:9 image is scaled too when its first use draws into it (gpu_write: a render target, a copy's
+// destination); images the game fills from memory aren't. LARECOMP_NO_SCALE_SCREEN=1: as before.
+static bool tex_screen_target(const NvnTexture *t, bool gpu_write) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_NO_SCALE_SCREEN") != NULL;
+    if (off || !gpu_write || getenv("LARECOMP_NO_SCALE")) return false;
+    if (!tex_2d_like(t) || t->samples > 1 || t->width < 1280 || t->height < 720 || (t->flags & 0x10)) return false;
     float a = (float)t->width / (float)t->height;
     return a > 1.74f && a < 1.81f;
 }
@@ -347,6 +365,19 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkFormat vf = mf.vf;
     b->hdr = hdr_target(t, b);
     if (b->hdr) vf = VK_FORMAT_R16G16B16A16_SFLOAT;
+    {   // RG16F screen targets are RG32F: 3D World keeps its G-buffer's linear depth in one (0..1 over 100..100000
+        // units). The drop shadows under blocks rebuild each pixel's position from it, and at half precision a steep
+        // shadow (the brick block's: falloff exponents 300 / 6) came out in horizontal stripes - steps of ~0.75
+        // units at 1600 units away. (Views that reinterpret the format keep the image's own: vk_view, as for HDR.)
+        // LARECOMP_RG16F_NATIVE=1: as the Switch has it.
+        static int native = -1;
+        if (native < 0) native = getenv("LARECOMP_RG16F_NATIVE") != NULL;
+        static int ok = -1;  // (a GPU that can't blend into it keeps RG16F)
+        if (ok < 0)
+            ok = format_supports(VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+                                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
+        if (!native && ok && t->format == 0x11 && b->scalable) vf = VK_FORMAT_R32G32_SFLOAT;
+    }
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
     if (!format_supports(vf, need)) {
@@ -371,6 +402,8 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkImageCreateFlags flags = 0;
     if (!depthfmt) flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // format views (NVN texture views, raw sRGB views)
     if (type == VK_IMAGE_TYPE_2D && layers >= 6 && tw == th && samples == 1) flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    // 3D render targets (vk_view): their depth slices drawn into through 2D / 2D-array views
+    if (type == VK_IMAGE_TYPE_3D && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = flags, .imageType = type, .format = vf,
                             .extent = {tw, th, depth}, .mipLevels = levels, .arrayLayers = layers,
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
@@ -491,11 +524,11 @@ static TexBackend *share_find(const NvnTexture *t, TexBackend *key_out, bool gpu
     if (!fi || fi->bw > 1 || fi->bh > 1) return NULL;
     key_out->key.addr = t->addr;
     key_out->key.stride = t->stride;
-    key_out->key.target = t->target;
+    key_out->key.target = tex_2d_like(t) ? 1 : t->target;  // (a one-layer 2D array shares a 2D image: tex_2d_like)
     key_out->key.scalable = tex_scalable(t);  // (flags differ between the objects; only this depends on them)
     key_out->key.width = t->width;
     key_out->key.height = t->height;
-    key_out->key.depth = t->depth;
+    key_out->key.depth = tex_2d_like(t) ? 1 : t->depth;
     key_out->key.levels = t->levels;
     key_out->key.format = t->format;
     key_out->key.samples = t->samples;
@@ -545,7 +578,7 @@ static TexBackend *tex_backend_for(NvnTexture *t, bool gpu_write) {
         b->refs++;
     } else {
         b = calloc(1, sizeof *b);
-        b->scalable = tex_scalable(t);
+        b->scalable = tex_scalable(t) || tex_screen_target(t, gpu_write);
         extern uint64_t prof_up_ns, prof_img_ns;
         uint64_t pt0 = prof_up_ns != ~0ull ? SDL_GetTicksNS() : 0;
         create_image(t, b, gpu_write || b->scalable);
@@ -1209,7 +1242,7 @@ static bool mod_upload(NvnTexture *t, TexBackend *b, const uint8_t *base, bool s
 static void upload_texture_(NvnTexture *t, TexBackend *b);
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (slow_ms < 0) slow_ms = getenv("LARECOMP_LOG_SLOW_UPLOADS") ? atof(getenv("LARECOMP_LOG_SLOW_UPLOADS")) : 0;
-    if (!slow_ms) { upload_texture_(t, b); return; }
+    if (!slow_ms) { upload_texture_(t, b); rt_heap_check("texture upload (format)", NULL, t->format); return; }
     ut0 = SDL_GetTicksNS(), ut_hash = ut_swz = ut_astc = 0;
     upload_texture_(t, b);
     uint64_t dt = SDL_GetTicksNS() - ut0;
@@ -1224,7 +1257,7 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
     bool sparse = t->pool && (t->pool->flags & NVN_POOL_VIRTUAL);
     if ((!t->addr && !sparse) || t->target == 10) return;
     if (b->mod_img) mod_poll(t, b);
-    if (b->glyph && b->glyph_gen != glyph_generation()) b->uploaded = false;  // (a button icon to draw another way)
+    if ((b->glyph || b->glyph_font) && b->glyph_gen != glyph_generation()) b->uploaded = false;  // (a button icon to draw another way)
     if (b->suit && b->suit_gen != suitmods_generation()) b->uploaded = false;  // (a suit in other colors: made again)
     // (Suit colors turned on: a suit texture loaded before then is named and made at its next check)
     if (!b->suit && !b->mod && b->uploaded && suitmods_candidate(t->width, t->height, t->format) &&
@@ -1356,6 +1389,8 @@ upload:
     if (dump_small < 0) dump_small = getenv("LARECOMP_DUMP_SMALL_TEX") ? atoi(getenv("LARECOMP_DUMP_SMALL_TEX")) : 0;
     bool dumping = dump_small && (int)t->width <= dump_small && (int)t->height <= dump_small;
     if (b->astc_bw && !dumping && upload_astc_gpu(t, b, base, layers, levels, layer_size, linear)) return;
+    // a font's glyph sheets with button glyphs (3D World's message font: runtime/hle/glyphs.c), redrawn below
+    b->glyph_font = (int8_t)(glyph_font_match(base, t->width, t->height, t->format, layers) + 1);
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
@@ -1390,10 +1425,14 @@ upload:
             {
                 Fill f = {.src = src, .dst = lin, .stride = t->stride, .wb = l.wb, .hb = l.hb, .d = l.d, .bpb = fi->bpb,
                           .bhl = l.block_height_log2, .bdl = l.block_depth_log2, .row = row, .linear = linear};
-                if (expand || dumping) fill_run(&f);  // (read below: RGB expanded, dumped)
+                if (expand || dumping || (b->glyph_font && lv == 0)) fill_run(&f);  // (read below: RGB expanded, dumped, a font's buttons)
                 else tex_fill(&f, sz);                // (the button icons' check reads only 36 x 36: filled inline)
             }
             if (slow_ms) ut_swz += SDL_GetTicksNS() - q0;
+            if (b->glyph_font && lv == 0 && !linear && l.d == 1) {
+                glyph_font_redraw(b->glyph_font - 1, layer, lin, l.w, l.h);
+                b->glyph_gen = glyph_generation();
+            }
             if (dumping && lv == 0 && layer == 0) dump_small_tex(b->data_hash, l.w, l.h, t->format, lin, sz);
             // the game's button prompt icons, drawn for the controller in use (runtime/hle/glyphs.c)
             if (lv == 0 && layer == 0 && !expand) {
@@ -1538,10 +1577,25 @@ static const VkComponentMapping IDENTITY = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_CO
 // with the NVN component swizzle, converting between compatible types.
 // Layers a render target binds: all of an array / cube image unless its view picks some (a draw without a layer
 // output writes layer 0; with one, the passthrough geometry shader emulation picks the face).
+// A 3D render target's slices at the view's level: the view's layers (the console's: a 3D texture's layers are its
+// depth slices), else all of them
+static void slices_3d(const TexBackend *b, const NvnTextureView *v, uint32_t lv0, uint32_t *z0, uint32_t *nz) {
+    uint32_t d = b->depth >> lv0 ? b->depth >> lv0 : 1;
+    *z0 = v && (v->setmask & 2) ? v->min_layer : 0;
+    if (*z0 >= d) *z0 = d - 1;
+    *nz = v && (v->setmask & 2) && v->num_layers ? v->num_layers : d - *z0;
+    if (*z0 + *nz > d) *nz = d - *z0;
+}
+
 uint32_t vk_render_layers(NvnTexture *t, const NvnTextureView *v, bool has_view) {
     TexBackend *b = t ? t->backend : NULL;
-    if (!b || b->base_type == VK_IMAGE_VIEW_TYPE_3D || b->layers <= 1) return 1;
     if (!has_view) v = NULL;
+    if (b && b->base_type == VK_IMAGE_VIEW_TYPE_3D) {  // (its slices: layered drawing writes gl_Layer)
+        uint32_t z0, nz, lv0 = v && (v->setmask & 1) ? v->base_level : 0;
+        slices_3d(b, v, lv0, &z0, &nz);
+        return nz;
+    }
+    if (!b || b->layers <= 1) return 1;
     uint32_t ly0 = v && (v->setmask & 2) ? v->min_layer : 0;
     if (ly0 >= b->layers) return 1;
     uint32_t nly = v && (v->setmask & 2) && v->num_layers ? v->num_layers : b->layers - ly0;
@@ -1569,10 +1623,16 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         // 3D: storage images only (exec.c image_view asks with the shader's type) - the volumetric fog volume. It got
         // no view before, so its descriptor was never written and the writer stored through whatever a recycled set
         // held: the fog worked by luck, and in the intro's first shot every froxel stayed zero (a black screen).
-        // (3D render targets: not used by the game)
-        if (b->base_type == VK_IMAGE_VIEW_TYPE_3D)
-            return want_textype == TEXTYPE_3D ? vk_image_view(b, VK_IMAGE_VIEW_TYPE_3D, fmt, lv0, 1, 0, 1, IDENTITY, b->aspect)
-                                              : VK_NULL_HANDLE;
+        // 3D render targets (Bowser's Fury renders its 8x8x8 color grading table into one; with no view it stayed
+        // zero and every color graded to black - a black world under the HUD): 2D views of its depth slices, a
+        // 2D array of them for a layered draw (the image is 2D-array compatible: create_image)
+        if (b->base_type == VK_IMAGE_VIEW_TYPE_3D) {
+            if (want_textype == TEXTYPE_3D) return vk_image_view(b, VK_IMAGE_VIEW_TYPE_3D, fmt, lv0, 1, 0, 1, IDENTITY, b->aspect);
+            uint32_t z0, nz;
+            slices_3d(b, v, lv0, &z0, &nz);
+            return vk_image_view(b, nz > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, fmt, lv0, 1, z0, nz,
+                                 IDENTITY, b->aspect);
+        }
         uint32_t rl = vk_render_layers(t, v, v != NULL);
         if (rl > 1) return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D_ARRAY, fmt, lv0, 1, ly0, rl, IDENTITY, b->aspect);
         return vk_image_view(b, type, fmt, lv0, 1, ly0, 1, IDENTITY, b->aspect);

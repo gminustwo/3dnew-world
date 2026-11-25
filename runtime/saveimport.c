@@ -7,7 +7,7 @@
 //    user id at 8, type at 0x20 (1 account, 3 device) - in its ExtraData1 / ExtraData0 beside (LibHac's directory
 //    saves), or else in the save index (bis/system/save/8000000000000000/0/imkvdb.arc: "IMKV", count at 8, then
 //    "IMEN" key-size value-size key value: the attribute, then the save id). Names: system/Profiles.json.
-// Metroid Prime Remastered's save is one file, save.bin: a checksum, its size, then 1C 00 00 00 "5ESU" - how a folder
+// 3D World + Bowser's Fury's save is one file, GameData.bin: a checksum, then its own size at 8 - how a folder
 // the player picks is checked.
 #include "saveimport.h"
 
@@ -246,18 +246,18 @@ static void find_ryujinx(const char *root, const char *name, FoundSave *out, int
     closedir(d);
 }
 
-// ---- the game's save.bin
+// ---- the game's GameData.bin: a checksum, 4 zero bytes, then the file's own size (65548 in v1.2.2) and 0x15
 static bool game_save_in(const char *dir) {
     char p[1300];
-    if (!find_ci(dir, "save.bin", p, sizeof p)) return false;
+    if (!find_ci(dir, "GameData.bin", p, sizeof p)) return false;
     FILE *f = fopen(p, "rb");
     uint8_t h[16];
     bool ok = f && fread(h, 1, 16, f) == 16;
     long size = ok && !fseek(f, 0, SEEK_END) ? ftell(f) : -1;
     if (f) fclose(f);
     uint32_t len;
-    memcpy(&len, h + 4, 4);
-    return ok && (long)len == size && !memcmp(h + 8, "\x1c\0\0\0" "5ESU", 8);
+    memcpy(&len, h + 8, 4);
+    return ok && size >= 4096 && (long)len == size && !memcmp(h + 4, "\0\0\0\0", 4);
 }
 
 static int newest_first(const void *a, const void *b) {

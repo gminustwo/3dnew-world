@@ -269,8 +269,8 @@ static bool send_status(const char *details, const char *state, long long start_
     json_escape(v, sizeof v, rt_version());
     snprintf(j, sizeof j,
              "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%d,\"activity\":{\"details\":\"%s\",%s%s%s"
-             "\"timestamps\":{\"start\":%lld},\"assets\":{\"large_image\":\"icon\",\"large_text\":\"Metroid Prime "
-             "Remastered - 3DWorldRecomp %s\"}}},\"nonce\":\"%d\"}",
+             "\"timestamps\":{\"start\":%lld},\"assets\":{\"large_image\":\"icon\",\"large_text\":\"Super Mario 3D World + "
+             "Bowser's Fury - 3DWorldRecomp %s\"}}},\"nonce\":\"%d\"}",
              self_pid(), d, *s ? "\"state\":\"" : "", s, *s ? "\"," : "", start_ms, v, nonce);
     return send_frame(OP_FRAME, j);
 }

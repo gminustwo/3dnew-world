@@ -1,3 +1,4 @@
+#include <pthread.h>
 // NVN objects, builders, and state objects (everything except command recording).
 #include <stdlib.h>
 #include <string.h>
@@ -10,11 +11,55 @@ void renderer_sync(void);
 
 static uint64_t next_debug_id = 1;
 
+// ================================================================== live host objects (nvn.h)
+static pthread_mutex_t live_lock = PTHREAD_MUTEX_INITIALIZER;
+static void **live_set;
+static size_t live_cap, live_n;  // (open addressing; NULL = empty, (void *)1 = removed)
+#define LIVE_GONE ((void *)1)
+static size_t live_hash(void *p, size_t cap) { return (size_t)(((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull) & (cap - 1); }
+static void live_put(void *p) {
+    size_t i = live_hash(p, live_cap);
+    while (live_set[i] && live_set[i] != LIVE_GONE) i = (i + 1) & (live_cap - 1);
+    live_set[i] = p;
+}
+void nvn_live_add(void *p) {
+    if (!p) return;
+    pthread_mutex_lock(&live_lock);
+    if ((live_n + 1) * 2 > live_cap) {  // (grown and rehashed: the removed slots go)
+        size_t old = live_cap;
+        void **o = live_set;
+        live_cap = live_cap ? live_cap * 2 : 4096;
+        live_set = calloc(live_cap, sizeof *live_set);
+        live_n = 0;
+        for (size_t i = 0; i < old; i++)
+            if (o[i] && o[i] != LIVE_GONE) live_put(o[i]), live_n++;
+        free(o);
+    }
+    live_put(p), live_n++;
+    pthread_mutex_unlock(&live_lock);
+}
+bool nvn_live_take(void *p, const char *what, uint64_t guest) {
+    if (!p) return false;
+    bool found = false;
+    pthread_mutex_lock(&live_lock);
+    for (size_t i = live_cap ? live_hash(p, live_cap) : 0, n = 0; live_cap && live_set[i] && n < live_cap;
+         i = (i + 1) & (live_cap - 1), n++)
+        if (live_set[i] == p) { live_set[i] = LIVE_GONE, found = true; break; }
+    pthread_mutex_unlock(&live_lock);
+    if (!found) {
+        static _Atomic int nlog;
+        if (nlog++ < 20)
+            LOG("[nvn] %s finalize at %llx: its host object %p isn't live (finalized before, or never initialized) - "
+                "not freed\n", what, (unsigned long long)guest, p);
+    }
+    return found;
+}
+
 // ================================================================== device
 // NVNdeviceInfo -> value
 static uint32_t device_integer(uint32_t which) {
     static const uint32_t v[] = {
-        [0] = 55, [1] = 12,            // API version: Metroid Prime Remastered needs 55.x with x > 7
+        [0] = 53, [1] = 313,           // API version: 3D World (SDK 10.4) needs exactly 53, minor 313 or more
         [2] = 14, [3] = 65536, [4] = 256, [5] = 8, [6] = 16, [7] = 4, [8] = 16, [9] = 32,
         [10] = 16, [11] = 4, [12] = 4, [13] = 4, [14] = 16, [15] = 32, [16] = 32,
         [17] = 256, [18] = 256,        // reserved texture / sampler descriptors
@@ -133,8 +178,8 @@ void nvn_sync_set_seq(uint64_t guest, uint64_t seq) { NvnSync *s = sync_of(guest
 NVN(nvnQueueWaitSync) { RET(1); }
 
 // ================================================================== sync / event
-NVN(nvnSyncInitialize) { SET_HOST(A(0), calloc(1, sizeof(NvnSync))); RET(1); }
-NVN(nvnSyncFinalize) { free(HOST(NvnSync, A(0))); SET_HOST(A(0), 0); }
+NVN(nvnSyncInitialize) { void *s = calloc(1, sizeof(NvnSync)); nvn_live_add(s); SET_HOST(A(0), s); RET(1); }
+NVN(nvnSyncFinalize) { NvnSync *s = HOST(NvnSync, A(0)); if (nvn_live_take(s, "sync", A(0))) free(s); SET_HOST(A(0), 0); }
 NVN(nvnSyncSetDebugLabel) { (void)c; }
 void renderer_flush(void);
 int renderer_poll_seq(uint64_t seq);
@@ -144,7 +189,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED (0), or TIMEOUT_EXP
     static uint64_t n;
     if (flush < 0) flush = getenv("LARECOMP_SYNC_FLUSH") ? 1 : 0;
     if (getenv("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, c->x[30]);
-    static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behaviour, wait for all submitted work
+    static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behavior, wait for all submitted work
     if (whole < 0) whole = getenv("LARECOMP_SYNC_ALL") ? 1 : 0;
     // A poll (no timeout: the game's NVNUtil::is_sync_complete, each frame for its frame fences and staging buffers)
     // gets the GPU's answer now instead of a wait for it (runtime/nvn/vulkan/exec.c renderer_poll_seq): waiting held
@@ -217,14 +262,19 @@ NVN(nvnMemoryPoolInitialize) {
     p->flags = G(uint32_t, A(1), 8);
     backend_pool_created(p->storage, p->size, p->flags);
     if (pool_log()) LOG("[pool] init %llx +%llx flags %x\n", (unsigned long long)p->storage, (unsigned long long)p->size, p->flags);
+    nvn_live_add(p);
     SET_HOST(A(0), p);
     RET(1);
 }
 NVN(nvnMemoryPoolFinalize) {
     NvnPool *p = HOST(NvnPool, A(0));
-    if (p && pool_log()) LOG("[pool] finalize %llx +%llx\n", (unsigned long long)p->storage, (unsigned long long)p->size);
-    if (p) free(p->pages);
-    free(p);
+    if (nvn_live_take(p, "memory pool", A(0))) {
+        if (pool_log()) LOG("[pool] finalize %llx +%llx\n", (unsigned long long)p->storage, (unsigned long long)p->size);
+        extern void nvn_texture_release_pool(NvnPool *p);  // (its textures go with it: below)
+        nvn_texture_release_pool(p);
+        free(p->pages);
+        free(p);
+    }
     SET_HOST(A(0), 0);
 }
 NVN(nvnMemoryPoolSetDebugLabel) { (void)c; }
@@ -430,12 +480,98 @@ static NvnTexture *texture_from_builder(uint64_t b) {
     return t;
 }
 
+// (debug) LARECOMP_LOG_TEXOBJ=1: each texture object initialized / finalized, by guest address and host object
+static bool texobj_log(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_LOG_TEXOBJ") != NULL;
+    return on;
+}
+// ---- Textures are values. An NVN texture is a plain description of memory: a game may initialize one in a temporary,
+// copy it where it keeps it, finalize copies (3D World does all three), and on a Switch Finalize frees nothing. So the
+// host object behind a texture is shared by every texture with the same description (looked up here), and Finalize
+// leaves it - a copy may still be drawn. Textures go with their memory: the pool's Finalize releases the ones in it
+// (texture_release_pool: their GPU images; the objects stay until the reboot, in case a stale copy is still used).
+// (Freeing the host object at each Finalize - one owner per texture - freed it under the copies: a heap corrupted by
+// the second free, uploads of garbage sizes.)
+#define INTERN_BUCKETS 4096
+static NvnTexture *g_intern[INTERN_BUCKETS];
+static NvnTexture *g_tex_released;  // released with their pool (intern_next links them): freed at the reboot
+static pthread_mutex_t intern_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_intern_count;
+
+static bool texture_same(const NvnTexture *a, const NvnTexture *b) {
+    return !memcmp(&a->layout, &b->layout, sizeof a->layout) && a->target == b->target && a->format == b->format &&
+           a->flags == b->flags && a->width == b->width && a->height == b->height && a->depth == b->depth &&
+           a->levels == b->levels && a->samples == b->samples && a->ds_mode == b->ds_mode &&
+           !memcmp(a->swizzle, b->swizzle, 4) && a->stride == b->stride && a->addr == b->addr && a->pool == b->pool &&
+           a->pool_offset == b->pool_offset;
+}
+static uint64_t texture_key(const NvnTexture *t) {
+    uint64_t h = 1469598103934665603ull;
+    const uint64_t v[] = {t->addr, t->pool_offset, (uint64_t)(uintptr_t)t->pool, t->stride,
+                          (uint64_t)t->width << 32 | t->height, (uint64_t)t->depth << 32 | t->levels,
+                          (uint64_t)t->format << 32 | t->target, (uint64_t)t->flags << 32 | t->samples};
+    for (size_t i = 0; i < sizeof v / sizeof *v; i++) h = (h ^ v[i]) * 1099511628211ull;
+    return h;
+}
+// The texture with t's description: one made before (t is freed), or t itself, now known
+static NvnTexture *texture_intern(NvnTexture *t) {
+    uint64_t k = texture_key(t);
+    pthread_mutex_lock(&intern_lock);
+    NvnTexture **head = &g_intern[k % INTERN_BUCKETS];
+    for (NvnTexture *e = *head; e; e = e->intern_next)
+        if (e->intern_key == k && texture_same(e, t)) {
+            pthread_mutex_unlock(&intern_lock);
+            free(t);
+            return e;
+        }
+    t->intern_key = k;
+    t->intern_next = *head;
+    *head = t;
+    g_intern_count++;
+    pthread_mutex_unlock(&intern_lock);
+    return t;
+}
+static void texture_unregister(NvnTexture *t);
+// A memory pool going: its textures' GPU images released, the textures kept aside (stale copies stay readable)
+void nvn_texture_release_pool(NvnPool *p) {
+    int n = 0;
+    pthread_mutex_lock(&intern_lock);
+    for (int i = 0; i < INTERN_BUCKETS; i++)
+        for (NvnTexture **pp = &g_intern[i]; *pp;) {
+            NvnTexture *t = *pp;
+            if (t->pool != p) { pp = &t->intern_next; continue; }
+            *pp = t->intern_next;
+            texture_unregister(t);
+            backend_texture_destroyed(t);
+            t->pool = NULL;
+            t->intern_next = g_tex_released;
+            g_tex_released = t;
+            g_intern_count--, n++;
+        }
+    pthread_mutex_unlock(&intern_lock);
+    if (n && texobj_log())
+        LOG("[texobj] pool %llx gone: %d textures released, %d left\n", (unsigned long long)p->storage, n, g_intern_count);
+}
+RT_ON_RESET(texture_intern_reset) {  // (after the renderer's reset: no GPU images left)
+    for (int i = 0; i < INTERN_BUCKETS; i++)
+        for (NvnTexture *t = g_intern[i], *next; t; t = next) next = t->intern_next, free(t);
+    for (NvnTexture *t = g_tex_released, *next; t; t = next) next = t->intern_next, free(t);
+    memset(g_intern, 0, sizeof g_intern);
+    g_tex_released = NULL;
+    g_intern_count = 0;
+}
+
 NVN(nvnTextureInitialize) {
-    NvnTexture *t = texture_from_builder(A(1));
+    NvnTexture *t = texture_intern(texture_from_builder(A(1)));
     if (t->flags & 2)
         LOG("[nvn] video texture %p: %ux%u fmt %#x flags %#x target %u addr %llx stride %llu\n", t, t->width, t->height,
             t->format, t->flags, t->target, t->addr, t->stride);
     SET_HOST(A(0), t);
+    if (texobj_log())
+        LOG("[texobj] init %llx -> %p %ux%u fmt %#x flags %#x pool offset %llx addr %llx lr %llx\n", (unsigned long long)A(0),
+            t, t->width, t->height, t->format, t->flags, (unsigned long long)t->pool_offset, (unsigned long long)t->addr,
+            (unsigned long long)c->x[30]);
     RET(1);
 }
 extern NvnDescPool *g_texture_pools[64];
@@ -456,7 +592,8 @@ static void texture_unregister(NvnTexture *t) {
 }
 NVN(nvnTextureFinalize) {
     NvnTexture *t = HOST(NvnTexture, A(0));
-    if (t) { texture_unregister(t); backend_texture_destroyed(t); free(t); }
+    if (texobj_log()) LOG("[texobj] finalize %llx (%p) lr %llx\n", (unsigned long long)A(0), t, (unsigned long long)c->x[30]);
+    (void)t;  // (kept: other copies of it may still be in use - texture_intern above)
     SET_HOST(A(0), 0);
 }
 NVN(nvnTextureSetDebugLabel) {
@@ -485,7 +622,15 @@ NVN(nvnTextureGetStorageClass) { RET(0); }
 NVN(nvnTextureGetRawStorageClass) { RET(0); }
 NVN(nvnTextureGetSparseTileLayout) { RET(0); }
 NVN(nvnTextureGetZCullStorageSize) { RET(0); }
-NVN(nvnTextureCompare) { RET(A(0) == A(1)); }
+// Two texture objects describing the same texture (texture_intern: they share one host object). Comparing the objects'
+// addresses said a copy was another texture: 3D World keeps a copy of each texture it registers in its descriptor
+// pool and registers it again only when the texture differs - so it freed and re-took a descriptor every time, and the
+// command lists it records once (its materials') kept handles to descriptors the pool's ring had handed to other
+// textures: the clear pipes' glass sampled a render target for its 1D color ramp (milky white / flat green).
+NVN(nvnTextureCompare) {
+    const NvnTexture *a = HOST(NvnTexture, A(0)), *b = HOST(NvnTexture, A(1));
+    RET(a == b || (a && b && texture_same(a, b)));
+}
 NVN(nvnTextureFlushTexels) { (void)c; }
 NVN(nvnTextureInvalidateTexels) { (void)c; }
 
@@ -582,13 +727,61 @@ NVN(nvnSamplerBuilderGetMaxAnisotropy) { RETF(SB->max_aniso); }
 NVN(nvnSamplerBuilderGetReductionFilter) { RET(SB->reduction); }
 NVN(nvnSamplerBuilderGetLodSnap) { RETF(0); }
 
+// Samplers are values as textures are (texture_intern): 3D World copies sampler objects and finalizes copies, and a
+// copy compared after the first Finalize freed its descriptor read freed memory (a crash in nvnSamplerCompare). So
+// samplers of the same description share one descriptor, kept until the reboot; Finalize frees nothing.
+#define SAMPLER_DESC_BYTES offsetof(NvnSamplerDesc, backend)  // (the description: what the builder set)
+static struct { uint64_t key; NvnSamplerDesc *d; } *g_sint;
+static size_t g_sint_cap, g_sint_n;
+static pthread_mutex_t sint_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t sampler_key(const NvnSamplerDesc *d) {
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t *p = (const uint8_t *)d;
+    for (size_t i = 0; i < SAMPLER_DESC_BYTES; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h | 1;  // (0: an empty slot)
+}
+static NvnSamplerDesc *sampler_intern(NvnSamplerDesc *d) {
+    uint64_t k = sampler_key(d);
+    pthread_mutex_lock(&sint_lock);
+    if ((g_sint_n + 1) * 2 > g_sint_cap) {  // (grown and rehashed)
+        size_t old = g_sint_cap;
+        void *o = g_sint;
+        g_sint_cap = g_sint_cap ? g_sint_cap * 2 : 1024;
+        g_sint = calloc(g_sint_cap, sizeof *g_sint);
+        for (size_t i = 0; i < old; i++) {
+            uint64_t ok = ((typeof(g_sint))o)[i].key;
+            if (!ok) continue;
+            size_t j = ok & (g_sint_cap - 1);
+            while (g_sint[j].key) j = (j + 1) & (g_sint_cap - 1);
+            g_sint[j] = ((typeof(g_sint))o)[i];
+        }
+        free(o);
+    }
+    size_t j = k & (g_sint_cap - 1);
+    for (; g_sint[j].key; j = (j + 1) & (g_sint_cap - 1))
+        if (g_sint[j].key == k && !memcmp(g_sint[j].d, d, SAMPLER_DESC_BYTES)) {
+            NvnSamplerDesc *e = g_sint[j].d;
+            pthread_mutex_unlock(&sint_lock);
+            free(d);
+            return e;
+        }
+    g_sint[j].key = k, g_sint[j].d = d, g_sint_n++;
+    pthread_mutex_unlock(&sint_lock);
+    return d;
+}
+RT_ON_RESET(sampler_intern_reset) {  // (after the renderer's reset)
+    for (size_t i = 0; i < g_sint_cap; i++) free(g_sint[i].d);
+    free(g_sint);
+    g_sint = NULL, g_sint_cap = g_sint_n = 0;
+}
+
 NVN(nvnSamplerInitialize) {
-    NvnSamplerDesc *d = malloc(sizeof *d);
+    NvnSamplerDesc *d = calloc(1, sizeof *d);  // (zeroed: the description is compared byte for byte)
     sampler_desc((const SamplerBuilder *)AP(1), d);
-    SET_HOST(A(0), d);
+    SET_HOST(A(0), sampler_intern(d));
     RET(1);
 }
-NVN(nvnSamplerFinalize) { free(HOST(NvnSamplerDesc, A(0))); SET_HOST(A(0), 0); }
+NVN(nvnSamplerFinalize) { SET_HOST(A(0), 0); }  // (the descriptor stays: copies of this sampler may be in use)
 NVN(nvnSamplerSetDebugLabel) { (void)c; }
 #define SMP HOST(NvnSamplerDesc, A(0))
 NVN(nvnSamplerGetMinMagFilter) { *(uint32_t *)AP(1) = SMP->min_filter; *(uint32_t *)AP(2) = SMP->mag_filter; }
@@ -601,7 +794,10 @@ NVN(nvnSamplerGetBorderColori) { memcpy(AP(1), SMP->border, 16); }
 NVN(nvnSamplerGetBorderColorui) { memcpy(AP(1), SMP->border, 16); }
 NVN(nvnSamplerGetMaxAnisotropy) { RETF(SMP->max_aniso); }
 NVN(nvnSamplerGetReductionFilter) { RET(SMP->reduction); }
-NVN(nvnSamplerCompare) { RET(memcmp(HOST(NvnSamplerDesc, A(0)), HOST(NvnSamplerDesc, A(1)), sizeof(NvnSamplerDesc)) == 0); }
+NVN(nvnSamplerCompare) {  // (the descriptions: two equal samplers may have been made apart, before sampler_intern)
+    const NvnSamplerDesc *a = HOST(NvnSamplerDesc, A(0)), *b = HOST(NvnSamplerDesc, A(1));
+    RET(a == b || (a && b && memcmp(a, b, SAMPLER_DESC_BYTES) == 0));
+}
 NVN(nvnSamplerGetDebugID) { RET(A(0)); }
 
 // ================================================================== descriptor pools
@@ -647,6 +843,23 @@ static void register_texture(Cpu *c) {
     }
     e->has_view = A(3) != 0;
     if (e->has_view) memcpy(&e->view, AP(3), sizeof e->view);
+    static long watch = -2;  // (debug) LARECOMP_LOG_TEXPOOL=<id>: every texture registered at that pool entry
+    if (watch == -2) watch = getenv("LARECOMP_LOG_TEXPOOL") ? strtol(getenv("LARECOMP_LOG_TEXPOOL"), NULL, 0) : -1;
+    if (id == watch) {
+        const NvnTexture *t = e->tex;
+        extern uint64_t vk_frame_counter(void);
+        LOG("[texpool] frame %llu pool %llx (%p, %d entries) id %d <- %p %ux%u fmt %#x target %u flags %#x addr %llx view %d (lr %llx)\n",
+            (unsigned long long)vk_frame_counter(), (unsigned long long)A(0), (void *)d, d->count, id, (void *)t,
+            t ? t->width : 0, t ? t->height : 0, t ? t->format : 0, t ? t->target : 0, t ? t->flags : 0,
+            t ? (unsigned long long)t->addr : 0, e->has_view, (unsigned long long)c->x[30]);
+        uint64_t fp = c->x[29];  // (its callers: the frame pointer chain)
+        for (int i = 0; i < 6 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7); i++) {
+            LOG("[texpool]   #%d %llx\n", i, (unsigned long long)*(uint64_t *)(uintptr_t)(fp + 8));
+            uint64_t next = *(uint64_t *)(uintptr_t)fp;
+            if (next <= fp) break;
+            fp = next;
+        }
+    }
 }
 NVN(nvnTexturePoolRegisterTexture) { register_texture(c); }
 NVN(nvnTexturePoolRegisterImage) { register_texture(c); }
@@ -672,8 +885,8 @@ NVN(nvnSamplerPoolRegisterSamplerBuilder) {
 }
 
 // ================================================================== programs
-NVN(nvnProgramInitialize) { SET_HOST(A(0), calloc(1, sizeof(NvnProgram))); RET(1); }
-NVN(nvnProgramFinalize) { free(HOST(NvnProgram, A(0))); SET_HOST(A(0), 0); }
+NVN(nvnProgramInitialize) { void *p = calloc(1, sizeof(NvnProgram)); nvn_live_add(p); SET_HOST(A(0), p); RET(1); }
+NVN(nvnProgramFinalize) { NvnProgram *p = HOST(NvnProgram, A(0)); if (nvn_live_take(p, "program", A(0))) free(p); SET_HOST(A(0), 0); }
 NVN(nvnProgramSetDebugLabel) { (void)c; }
 NVN(nvnProgramSetSampleShading) { (void)c; }
 NVN(nvnProgramSetSubroutineLinkage) { RET(1); }

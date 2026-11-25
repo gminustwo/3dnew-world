@@ -493,7 +493,8 @@ void report_setup_text(char *buf, size_t n) {
                        w && (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) ? ", fullscreen" : ", windowed");
     static const char *const ups[] = {"bilinear", "?", "FSR 1", "FSR 3", "FSR 4"};
     int u = g_settings.upscaler >= 0 && g_settings.upscaler <= 4 ? g_settings.upscaler : 1;
-    str_printf(&b, "; %d FPS, V-Sync %s, HDR %s, upscaler %s", g_settings.frame_rate, g_settings.vsync ? "on" : "off",
+    extern int game_frame_rate(void);
+    str_printf(&b, "; %d FPS, V-Sync %s, HDR %s, upscaler %s", game_frame_rate(), g_settings.vsync ? "on" : "off",
                g_settings.hdr ? "on" : "off", ups[u]);
     int mods = mods_count(), tex = texmods_count();
     if (mods || tex) str_printf(&b, "; %d mods, %d replacement textures", mods, tex);
@@ -627,7 +628,7 @@ static void *send_thread(void *arg) {
                (double)((sent_bytes + 1023) / 1024), gist_url);
     str_cat(&body, f->setup[0] ? f->setup : "_No response_");
     str_printf(&body, "\n\n### Screenshots, video or a capture\n\n_No response_\n\n### Before you send it\n\n"
-               "- [X] I'm playing my own copy of Metroid Prime Remastered for Nintendo Switch, version 1.0.0 (no updates)\n"
+               "- [X] I'm playing my own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch, updated to version 1.2.2\n"
                "- [X] The log I attached is from the run where the problem happened, not from a later start of "
                "3DWorldRecomp (if I started it again since, I attached 3dworldrecomp.previous.log)\n"
                "- [%c] I looked at the open issues, and this one isn't there yet\n\n"

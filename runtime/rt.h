@@ -69,6 +69,9 @@ uint64_t hle_register(const char *name, HostFn fn);  // returns fake guest addre
 HostFn hle_lookup_impl(const char *name);
 void hle_override(uint64_t guest_addr, HostFn fn, const char *name);
 void rt_fatal_trace(void) __attribute__((noreturn));
+// (debug) LARECOMP_HEAP_CHECK=1: the host heap validated after each service call, audio frame and present; the first
+// corrupt check names what just ran (Windows: HeapValidate; elsewhere nothing). what / detail / n: the code that ran.
+void rt_heap_check(const char *what, const char *detail, unsigned n);
 void crash_handler_install(void);  // per thread (alternate signal stack)
 
 // ---- kernel.c

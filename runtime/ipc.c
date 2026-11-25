@@ -154,6 +154,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
         req.data = (const uint8_t *)raw;
         req.data_size = raw_words * 4;
         sess->svc->handler(sess->svc, &req, &resp);
+        rt_heap_check("ipc", sess->svc->name, req.cmd);
         for (int i = 0; i < resp.nobjects; i++) resp.move_handles[resp.nmove++] = session_new(resp.objects[i]);
         memset(msg, 0, 0x100);
         uint32_t *w = msg;
@@ -205,6 +206,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
             if (!target) { LOG("[ipc] domain object %u missing\n", req.domain_obj); return 0xE401; }
         }
         target->handler(target, &req, &resp);
+        rt_heap_check("ipc", target->name, req.cmd);
     } else if (req.type == 5 || req.type == 7) {  // control
         req.cmd = *(uint32_t *)(payload + 8);
         LOG("[ipc] control %u on %s (handle %x)\n", req.cmd, sess->svc->name, handle);
