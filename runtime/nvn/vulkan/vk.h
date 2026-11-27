@@ -118,6 +118,8 @@ typedef struct TexBackend {
     bool shown;     // given to the window (backend_present); the image its full-screen copy reads is presented too
                     // (exec.c ui_boxed: 3D World draws its HUD into that one)
     uint64_t touched_frame, frame_cleared;
+    uint64_t scene_frame;  // a presented image: the frame (+1) a full-screen pass last drew the scene into it (exec.c
+                           // ui_boxed; textures.c keeps its contents into the next frame then)
     uint32_t level_gen;
     float sx, sy;
     void *pending_rgba;  // host-produced pixels (video) waiting to be uploaded on the render thread
