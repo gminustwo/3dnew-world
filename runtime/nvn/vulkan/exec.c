@@ -4815,15 +4815,35 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
     }
     bool fullscreen_quad = r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
                            st.viewport[0][2] >= rt->width && st.viewport[0][3] >= rt->height;
+    // The scene at a lower resolution: 3D World renders it smaller when it's busy (dynamic resolution - 1824x1016 of
+    // 1920x1080 coming out of the map's pipes) and its last full-screen pass (fs 43c2a0042594386a, a triangle) scales
+    // it up with its bloom; not the target's size, it was taken for UI and boxed - the picture jumped to 16:9 for
+    // those frames (the user's report, 2026-11-27). A scaled picture of the screen's shape, half its size or more.
+    for (int i = 0; i < ntex && fullscreen_quad && !reads_scene; i++) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+        float sx = 1, sy = 1;
+        if (t) renderer_texture_scale(t, &sx, &sy);
+        if (!t || (sx == 1 && sy == 1) || t->width > rt->width || t->height > rt->height || t->width * 2 < rt->width ||
+            t->height * 2 < rt->height)
+            continue;
+        TexBackend *tb = (TexBackend *)t->backend;
+        if (tb && tb->ui_layer) continue;
+        if (fabsf((float)t->width * rt->height - (float)t->height * rt->width) <= 0.03f * rt->width * t->height)
+            reads_scene = true;
+    }
     bool fullscreen_fill = ntex == 0 && fullscreen_quad;
     if (fullscreen_quad && !reads_scene && ntex == 1 && tex0_scaled) reads_scene = true;
-    // A full-screen quad showing one small picture the screen's shape is a copy of the screen, made from the whole
-    // wider image: 3D World's pause screen backdrop and its blurred title behind the curtain draw a 320x180 blur
-    // (fs 90b79e85a3d120e3) over the 1920x1080 image - boxed, the HUD in it was squeezed back into the 16:9 middle
-    // (the user's report, 2026-11-26). (Not a movie's frames: shows_movie keeps those 16:9.)
+    // A full-screen quad showing one picture the screen's shape (its size or smaller) is a copy of the screen, made
+    // from the whole wider image: 3D World's pause screen backdrop and its blurred title behind the curtain draw a
+    // 320x180 blur (fs 90b79e85a3d120e3) over the 1920x1080 image - boxed, the HUD in it was squeezed back into the
+    // 16:9 middle (the user's report, 2026-11-26) -, and the map's pipes between worlds show a frozen copy of the
+    // screen as they fade (boxed, the picture jumped to 16:9 for those frames). (Not a movie's frames: shows_movie
+    // keeps those 16:9.) (test) LARECOMP_SCREEN_COPY_SAME=0: only smaller pictures, as before.
+    static int same_size = -1;
+    if (same_size < 0) same_size = !getenv("LARECOMP_SCREEN_COPY_SAME") || atoi(getenv("LARECOMP_SCREEN_COPY_SAME")) != 0;
     if (fullscreen_quad && !reads_scene && ntex == 1) {
         NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
-        if (t && t->width < rt->width && t->height < rt->height &&
+        if (t && (same_size ? t->width <= rt->width && t->height <= rt->height : t->width < rt->width && t->height < rt->height) &&
             fabsf((float)t->width * rt->height - (float)t->height * rt->width) <= 0.01f * rt->width * t->height &&
             !shows_movie(pr))
             reads_scene = true;
