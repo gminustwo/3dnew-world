@@ -223,7 +223,8 @@ void rt_projection_aspect(Cpu *c) {
     // 10000), set from 0x70009701f0 - widened, Bowser's Fury's HUD filled the window and its power-up stock, parked
     // off the 16:9 screen's left edge, came into view. (LARECOMP_LOG_PROJ=1 logged every caller: 3D World's camera at
     // 0x70009022e0 / 0x70009023b4, Bowser's Fury's at 0x700099e98c; the others pass 1:1 views or what's already wide.)
-    if (c->x[30] == 0x70009701f0ull) return;
+    // (It's made once, at boot, before the window's shape is known: runtime/hle/layout.c widens it where it's kept.)
+    if (c->x[30] == MAIN_BASE + 0x9701f0) return;
     if (fabsf(a - base) > 1e-4f || !widescreen_allowed()) return;
     float want = base * (float)output_scale_shape();
     if (want == a) return;

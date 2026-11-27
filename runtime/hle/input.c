@@ -49,7 +49,7 @@ static int held_key(int sc) { return sc > 0 && sc < BIND_KEY_HOST_COUNT && (keys
 
 // Menu keys: a key pressed while the game isn't in play (its menus, the map, the title screen, cutscenes;
 // game_in_play) means what it would in a PC game's menus - the keyboard's Menus: accept / back bindings (Space and
-// Left Alt by default; Enter and Esc / Backspace too, not shown) confirm (A) and go back (B), Q / E switch the pause
+// Left Alt by default; Enter and Backspace too, not shown) confirm (A) and go back (B), Esc is Plus, Q / E switch the pause
 // menu's pages (L / R), the arrows move (d-pad), Delete is Minus (the save slots' Erase, the pause screen's Exit: Esc,
 // Minus in play, is Back there, so nothing pressed Minus in menus and its prompts kept the Switch's icon) - instead of
 // its binding. A key keeps the meaning it was pressed with until it's let go (Esc opening the pause menu isn't also
@@ -63,7 +63,11 @@ static int menu_key(int sc) {
     if (sc > 0 && sc == g_bind_key[BIND_MENU_BACK]) return BTN_B;
     switch (sc) {
     case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return BTN_A;
-    case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: return BTN_B;
+    // Esc is Plus: 3D World's menu (the map's and the pause screen's) opens and closes with it, and with nothing
+    // knowing yet when the game is in play, every key is a menu key - as B, Esc left nothing to press Plus with and
+    // the map's "Menu" prompt kept the Switch's + (Backspace and Left Alt go back)
+    case SDL_SCANCODE_ESCAPE: return BTN_PLUS;
+    case SDL_SCANCODE_BACKSPACE: return BTN_B;
     case SDL_SCANCODE_DELETE: return BTN_MINUS;
     case SDL_SCANCODE_Q: return BTN_L;
     case SDL_SCANCODE_E: return BTN_R;
