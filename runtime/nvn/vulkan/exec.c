@@ -4739,6 +4739,7 @@ static bool pause_fill(void) {
 // back over the window as 84 triangles from edge to edge (with a 1120x630 depth image of its own) - taken for a layer,
 // the X-ray view sat in the 16:9 middle and the scene without it showed at the sides.
 static bool spans_screen(Prog *pr, CmdRec *r, bool indexed);
+static bool shows_movie(Prog *pr);
 static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
     // 3D World draws its HUD into an image of its own (the tone-mapped scene's), then copies that to the image it shows
     // with a full-screen quad: the quad's same-size scaled source is presented too, so the HUD drawn into it is boxed
@@ -4816,6 +4817,17 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
                            st.viewport[0][2] >= rt->width && st.viewport[0][3] >= rt->height;
     bool fullscreen_fill = ntex == 0 && fullscreen_quad;
     if (fullscreen_quad && !reads_scene && ntex == 1 && tex0_scaled) reads_scene = true;
+    // A full-screen quad showing one small picture the screen's shape is a copy of the screen, made from the whole
+    // wider image: 3D World's pause screen backdrop and its blurred title behind the curtain draw a 320x180 blur
+    // (fs 90b79e85a3d120e3) over the 1920x1080 image - boxed, the HUD in it was squeezed back into the 16:9 middle
+    // (the user's report, 2026-11-26). (Not a movie's frames: shows_movie keeps those 16:9.)
+    if (fullscreen_quad && !reads_scene && ntex == 1) {
+        NvnTexture *t = shader_texture_object(1, &pr->fi->tex[0]);
+        if (t && t->width < rt->width && t->height < rt->height &&
+            fabsf((float)t->width * rt->height - (float)t->height * rt->width) <= 0.01f * rt->width * t->height &&
+            !shows_movie(pr))
+            reads_scene = true;
+    }
     static uint64_t wide_frame = ~0ull;
     if (reads_scene) wide_frame = renderer_present_count();
     bool fade_fill = false;
