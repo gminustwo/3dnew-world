@@ -296,7 +296,11 @@ static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, 
             for (int j = 0; j < n; j++)
                 if (grp[j] == grp[i] && ex[j].any) ext_rect(&g, ex[j].x0, ex[j].x1, ex[j].y0, ex[j].y1), members++;
             int k = pane_kind(c);
-            if (g.x1 - g.x0 >= SPAN) cls = has_kids(c) ? C_DESCEND : (k == K_PIC || k == K_WND) ? C_WIDEN : C_MIDDLE;
+            // (stretched: a picture or window made screen-wide - its own width, not one an animation scales up for a
+            // moment: the map's X speech bubble pops in from big, and stretched for those frames it came out an oval
+            // that snapped round, its X beside it)
+            if (g.x1 - g.x0 >= SPAN)
+                cls = has_kids(c) ? C_DESCEND : (k == K_PIC || k == K_WND) && rdf(c + P_SIZE) >= SPAN ? C_WIDEN : C_MIDDLE;
             else if (g.x1 < 0 && g.x0 < -0.6f * W2) cls = C_LEFT;
             else if (g.x0 > 0 && g.x1 > 0.6f * W2) cls = C_RIGHT;
             // (alone and reaching a side of the screen: what it holds is judged - the title selection's footer holds
