@@ -218,12 +218,24 @@ static bool tex_screen_target(const NvnTexture *t, bool gpu_write) {
     return a > 1.74f && a < 1.81f;
 }
 
+// A presented image the scene was drawn into last frame keeps it (not cleared at its first use this frame): 3D World
+// skips the scene on the frame it pauses and copies that image, last frame's scene and this frame's HUD, into the
+// picture it blurs behind the pause menu - cleared, the backdrop was the HUD on black (the user's report, 2026-11-27).
+// The Switch keeps a target's contents from frame to frame. (Images no scene pass filled - 2D screens, movies - are
+// still cleared: at a wider window the sides they leave undrawn would hold old pictures.)
+// LARECOMP_FRAME_CLEAR_ALL=1: cleared regardless, as before.
+static bool keeps_last_scene(TexBackend *b, uint64_t total_frames) {
+    static int all = -1;
+    if (all < 0) all = getenv("LARECOMP_FRAME_CLEAR_ALL") != NULL;
+    return !all && b->presented && b->scene_frame && b->scene_frame == total_frames;
+}
+
 bool renderer_texture_first_write(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     uint64_t total_frames = renderer_present_count();
     if (!b || !b->presented || (b->sx == b->sy) || b->touched_frame == total_frames + 1) return false;
     b->touched_frame = total_frames + 1;
-    return true;
+    return !keeps_last_scene(b, total_frames);
 }
 
 static uint32_t g_level_gen = 1;
@@ -244,7 +256,7 @@ bool renderer_texture_frame_fresh(NvnTexture *t) {
     uint64_t total_frames = renderer_present_count();
     if (!on || !b || !b->scalable || b->frame_cleared == total_frames + 1) return false;
     b->frame_cleared = total_frames + 1;
-    return true;
+    return !keeps_last_scene(b, total_frames);
 }
 
 bool renderer_texture_level_fresh(NvnTexture *t) {
