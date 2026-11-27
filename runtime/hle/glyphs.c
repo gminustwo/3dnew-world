@@ -7,7 +7,7 @@
 // the player presses for that Switch button - through their bindings (runtime/hle/bindings.c): an Xbox controller's
 // button, a PlayStation controller's, a Switch controller's (the game's own icon unless rebound), the key or mouse
 // button, or the Wii Remote's (runtime/hle/input.c's layout for it). In the game's menus (not in play) A / B / X / Y
-// are the face buttons labelled so (Face buttons: Labels), and Esc is B - as input.c takes them there. Auto follows whatever was used last.
+// are the face buttons labelled so (Face buttons: Labels), and Esc is Plus - as input.c takes them there. Auto follows whatever was used last.
 // Nothing of the game's is changed: only the images it uploads.
 #include <SDL3/SDL.h>
 #include <stdatomic.h>
@@ -195,7 +195,7 @@ uint32_t glyph_generation(void) { return g_gen; }
 // What each Switch button is pressed with now (glyphs_frame), on a controller and with keys: its binding - but in
 // the game's menus (game_in_play false: runtime/hle/input.c's menu face buttons and menu keys) A / B / X / Y are the
 // controller's face buttons labelled so (bind_label_host; Face buttons: Labels), and a button a menu key means shows
-// that key (Enter A, Esc B, Delete Minus, Q / E the pause screen's pages - L / R -, the arrows the d-pad: issue #32, Shift / F were
+// that key (Enter A, Esc Plus, Delete Minus, Q / E the pause screen's pages - L / R -, the arrows the d-pad: issue #32, Shift / F were
 // shown for the pages); of the rest, one whose key means another button there (Space: A) shows none (the game's own).
 // The game's paused messages (an item's "acquired" text: game_message_screen) count as play: their text says what
 // to press in play ("Press [Y] to activate Morph Ball mode" showed the button labelled Y - a PlayStation controller's
