@@ -13,9 +13,13 @@
 //     room's broadcast) travels to the host, which hands it to its own game or passes it on; one that arrives is
 //     queued on the socket bound to its port. Other addresses and TCP: unreachable.
 //
+// The log names no one: players are "player 2".. (their node + 1), and no real address is written (the room's own
+// 169.254.X.Y addresses are made up here).
 // Between the copies (all through the host: a star): TCP frames [u32 length][u8 type][payload] for joining and the
 // room's state, and UDP datagrams for play once a member's UDP got through (until then its packets go by TCP too).
 // LARECOMP_NET_JOIN=<host[:port]> / LARECOMP_NET_PORT=<port>: the settings, for tests (two copies on one PC).
+// LARECOMP_NET_DELAY=<ms>[:<jitter ms>] / LARECOMP_NET_LOSS=<percent>: (tests) the other copies' packets reach this
+// copy's game that much later, or not at all - an internet link between two copies on one PC.
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -147,6 +151,8 @@ static const char *ip_str(uint32_t ip, char *b) {
 static uint32_t subnet_bcast(void) { return (L.my_ip & 0xFFFFFF00u) | 0xFF; }
 
 static int log_net(void);
+void upnp_host(int port);  // runtime/hle/upnp.c: the router opens the hosting port (0: closes it)
+void upnp_status(char *line, size_t n, char *addr, size_t an);
 // The game's state change event: signaled (under g_net) when the room changes
 static void signal_state(void) {
     if (log_net()) LOG("[net] (state change signaled%s)\n", L.ev ? "" : ": no event attached");
@@ -232,7 +238,8 @@ static void send_frame(Peer *p, int type, const void *a, int an, const void *b, 
         int k = (int)send(p->tcp, (const char *)buf + off, n - off, 0);
         if (k > 0) { off += k; continue; }
         if (k < 0 && SOCK_WOULDBLOCK(sock_err()) && now_ms() - t0 < 2000) { plat_sleep_until_ns(plat_now_ns() + 1000000); continue; }
-        LOG("[net] send to %s failed: dropped\n", p->node >= 0 ? p->name : "a peer");
+        if (p->node >= 0) LOG("[net] send to player %d failed: dropped\n", p->node + 1);
+        else LOG("[net] send to %s failed: dropped\n", g_hosting ? "a player" : "the host");
         sock_close(p->tcp), p->tcp = BAD_SOCK;
         return;
     }
@@ -252,7 +259,13 @@ static void peers_init(void) {
 }
 
 // ---- virtual sockets (the game's, on the room's subnet)
-typedef struct Packet { struct Packet *next; uint32_t src_ip; uint16_t src_port; uint16_t len; uint8_t data[]; } Packet;
+typedef struct Packet {
+    struct Packet *next;
+    uint64_t due_ms;           // (LARECOMP_NET_DELAY: not the game's before then)
+    uint32_t src_ip;
+    uint16_t src_port, len;
+    uint8_t data[];
+} Packet;
 typedef struct {
     bool used, dgram, nonblock, bcast;
     uint32_t bind_ip;          // host order
@@ -274,6 +287,24 @@ static int log_net(void) {
     return n;
 }
 
+// (tests) LARECOMP_NET_DELAY / LARECOMP_NET_LOSS: a slow, lossy link
+static struct { int delay, jitter, loss; bool read; } g_sim;
+static void sim_read(void) {
+    if (g_sim.read) return;
+    g_sim.read = true;
+    const char *e = getenv("LARECOMP_NET_DELAY");
+    if (e) {
+        g_sim.delay = atoi(e);
+        const char *j = strchr(e, ':');
+        if (j) g_sim.jitter = atoi(j + 1);
+    }
+    if (getenv("LARECOMP_NET_LOSS")) g_sim.loss = atoi(getenv("LARECOMP_NET_LOSS"));
+    if (g_sim.delay || g_sim.jitter || g_sim.loss)
+        LOG("[net] (test) a simulated link: %d ms + up to %d ms on the way in, %d%% of packets lost\n", g_sim.delay,
+            g_sim.jitter, g_sim.loss);
+}
+static bool pkt_ready(const Packet *p) { return p && (!p->due_ms || p->due_ms <= now_ms()); }
+
 // A packet for this copy's game: onto the socket bound to its port
 static void deliver_local(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, uint16_t dst_port, const uint8_t *d, int n) {
     static int nlog;
@@ -281,6 +312,13 @@ static void deliver_local(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, u
         nlog++;
         char a[16], b[16];
         LOG("[net] in: %d bytes %s:%u -> %s:%u\n", n, ip_str(src_ip, a), src_port, ip_str(dst_ip, b), dst_port);
+    }
+    sim_read();
+    bool remote = src_ip != L.my_ip;
+    if (remote && g_sim.loss) {
+        uint8_t r;
+        rnd_bytes(&r, 1);
+        if (r * 100 < g_sim.loss * 256) return;
     }
     for (int i = 0; i < MAX_VSOCK; i++) {
         VSock *v = &g_vs[i];
@@ -290,6 +328,13 @@ static void deliver_local(uint32_t src_ip, uint16_t src_port, uint32_t dst_ip, u
         Packet *p = malloc(sizeof *p + (size_t)n);
         if (!p) return;
         p->next = NULL, p->src_ip = src_ip, p->src_port = src_port, p->len = (uint16_t)n;
+        p->due_ms = 0;
+        if (remote && (g_sim.delay || g_sim.jitter)) {  // (in order: never before the one ahead of it)
+            uint8_t r;
+            rnd_bytes(&r, 1);
+            p->due_ms = now_ms() + (uint64_t)g_sim.delay + (uint64_t)(g_sim.jitter * r / 255);
+            if (v->tail && v->tail->due_ms > p->due_ms) p->due_ms = v->tail->due_ms;
+        }
         memcpy(p->data, d, (size_t)n);
         if (v->tail) v->tail->next = p; else v->head = p;
         v->tail = p;
@@ -362,7 +407,7 @@ static void broadcast_info(void) {
 static void host_drop_member(Peer *p, const char *why) {
     if (p->node > 0 && p->node < 8) {
         NodeInfo *ni = &L.info.ldn.nodes[p->node];
-        LOG("[net] player %s (node %d) left: %s\n", p->name[0] ? p->name : "?", p->node, why);
+        LOG("[net] player %d left: %s\n", p->node + 1, why);
         memset(ni, 0, sizeof *ni);
         if (L.info.ldn.node_count > 1) L.info.ldn.node_count--;
         peer_reset(p);
@@ -399,7 +444,7 @@ static void host_join(Peer *p, const uint8_t *d, int n) {
     uc.name[32] = 0;
     if (reason) {
         static const char *const why[] = {"", "no room open", "the room is closed", "a different game version or passphrase", "the room is full"};
-        LOG("[net] %s's join refused: %s\n", uc.name, why[reason]);
+        LOG("[net] a player's join refused: %s\n", why[reason]);
         send_frame(p, F_REJECT, &reason, 1, NULL, 0);
         return;
     }
@@ -414,7 +459,7 @@ static void host_join(Peer *p, const uint8_t *d, int n) {
     memcpy(p->name, uc.name, 33);
     rnd_bytes((uint8_t *)&p->token, 4);
     char b[16];
-    LOG("[net] %s joined as node %d (%s)\n", uc.name, slot, ip_str(ni->ip, b));
+    LOG("[net] player %d joined (node %d, %s in the room)\n", slot + 1, slot, ip_str(ni->ip, b));
     uint8_t acc[9];
     acc[0] = (uint8_t)slot;
     memcpy(acc + 1, &ni->ip, 4), memcpy(acc + 5, &p->token, 4);
@@ -541,7 +586,7 @@ static void udp_read(void) {
                 if (p->tcp == BAD_SOCK || p->node < 1 || p->token != tok) continue;
                 if (!p->udp_ok || memcmp(&p->udp, &from, sizeof from)) {
                     p->udp = from, p->udp_ok = true;
-                    LOG("[net] %s's UDP got through: play by UDP\n", p->name);
+                    LOG("[net] player %d's UDP got through: play by UDP\n", p->node + 1);
                 }
                 if (k == 12) {  // (a hello: answered, so it knows)
                     sendto(g_udp, (const char *)buf, 12, 0, (struct sockaddr *)&from, sizeof from);
@@ -636,7 +681,10 @@ static void *net_thread(void *arg) {
                 Peer *p = &g_peers[i];
                 if (p->tcp == BAD_SOCK) continue;
                 n++;
-                o += snprintf(line + o, sizeof line - (size_t)o, " %s %d ms %s;", g_hosting ? p->name : "host", p->ping_ms,
+                char who[16];
+                if (g_hosting) snprintf(who, sizeof who, "player %d", p->node + 1);
+                else snprintf(who, sizeof who, "host");
+                o += snprintf(line + o, sizeof line - (size_t)o, " %s %d ms %s;", who, p->ping_ms,
                               (g_hosting ? p->udp_ok : g_udp_ok) ? "UDP" : "TCP");
                 if (o > (int)sizeof line - 64) break;
             }
@@ -682,6 +730,7 @@ static bool host_open(void) {
     }
     g_hosting = true;
     LOG("[net] hosting on port %d (TCP and UDP): the others join this PC's address\n", g_port);
+    upnp_host(g_port);
     return true;
 }
 static void host_close(void) {
@@ -690,7 +739,7 @@ static void host_close(void) {
         if (g_peers[i].tcp != BAD_SOCK) send_frame(&g_peers[i], F_CLOSED, NULL, 0, NULL, 0), peer_reset(&g_peers[i]);
     if (g_listen != BAD_SOCK) sock_close(g_listen), g_listen = BAD_SOCK;
     if (g_udp != BAD_SOCK) sock_close(g_udp), g_udp = BAD_SOCK;
-    if (g_hosting) LOG("[net] stopped hosting\n");
+    if (g_hosting) LOG("[net] stopped hosting\n"), upnp_host(0);
     g_hosting = false;
 }
 
@@ -778,7 +827,8 @@ static bool wait_until(bool (*cond)(void), int ms) {
     while (!cond()) {
         uint64_t now = plat_now_ns();
         if (now >= end) return false;
-        uint64_t step = end - now < 20000000ull ? end - now : 20000000ull;  // (a short step: a missed wake costs little)
+        uint64_t cap = g_sim.delay || g_sim.jitter ? 2000000ull : 20000000ull;  // (finer for a simulated link's due times)
+        uint64_t step = end - now < cap ? end - now : cap;  // (a short step: a missed wake costs little)
         struct timespec rt, ts;
         clock_gettime(CLOCK_REALTIME, &rt);
         uint64_t w = (uint64_t)rt.tv_sec * 1000000000ull + (uint64_t)rt.tv_nsec + step;
@@ -882,9 +932,9 @@ static uint32_t create_network(const NetworkConfig *nc, const SecurityConfig *sc
     L.sec = *sc;
     L.have_info = true;
     char b[16];
-    LOG("[net] room created: up to %d players, game id %02x%02x%02x%02x%02x%02x%02x%02x scene %u, host %s (%s)\n",
+    LOG("[net] room created: up to %d players, game id %02x%02x%02x%02x%02x%02x%02x%02x scene %u, the room's address here %s\n",
         in->ldn.node_max, nc->intent.lcid[0], nc->intent.lcid[1], nc->intent.lcid[2], nc->intent.lcid[3],
-        nc->intent.lcid[4], nc->intent.lcid[5], nc->intent.lcid[6], nc->intent.lcid[7], nc->intent.scene, h->name,
+        nc->intent.lcid[4], nc->intent.lcid[5], nc->intent.lcid[6], nc->intent.lcid[7], nc->intent.scene,
         ip_str(L.my_ip, b));
     set_state(ST_AP_CREATED);
     return 0;
@@ -1242,7 +1292,7 @@ static int s_sendto(int fd, uint64_t buf, uint64_t len, uint32_t ip, uint16_t po
 static __thread int g_wait_fd;
 static bool fd_ready_cond(void) {
     VSock *v = vs_get(g_wait_fd);
-    return !v || v->head;
+    return !v || pkt_ready(v->head);
 }
 static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t addr, uint64_t alen) {
     static int ncall;
@@ -1251,10 +1301,10 @@ static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t ad
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
     bool nb = v->nonblock || (flags & 0x80) || (flags & 0x40);
-    if (!v->head && !nb) {
+    if (!pkt_ready(v->head) && !nb) {
         int ms = v->rcv_timeout_us > 0 ? (int)(v->rcv_timeout_us / 1000) : 100000000;
         uint64_t end = now_ms() + (uint64_t)ms;
-        while (vs_get(fd) && !vs_get(fd)->head && now_ms() < end) {
+        while (vs_get(fd) && !pkt_ready(vs_get(fd)->head) && now_ms() < end) {
             g_wait_fd = fd;
             wait_until(fd_ready_cond, 50);
         }
@@ -1262,7 +1312,7 @@ static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t ad
         if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
     }
     Packet *p = v->head;
-    if (!p) { pthread_mutex_unlock(&g_net); return fail(nb ? E_AGAIN : E_TIMEDOUT); }
+    if (!pkt_ready(p)) { pthread_mutex_unlock(&g_net); return fail(nb ? E_AGAIN : E_TIMEDOUT); }
     static int ngot;
     if (ngot < log_net()) { ngot++; LOG("[net] the game got %d bytes on socket %d\n", p->len, fd); }
     int n = p->len < len ? p->len : (int)len;
@@ -1300,7 +1350,7 @@ static int poll_count(void) {
         VSock *v = vs_get(fd);
         if (!v) rev = 0x20;  // POLLNVAL
         else {
-            if ((ev & 0x1) && v->head) rev |= 0x1;
+            if ((ev & 0x1) && pkt_ready(v->head)) rev |= 0x1;
             if ((ev & 0x4) && v->dgram) rev |= 0x4;
         }
         memcpy(e + 6, &rev, 2);
@@ -1456,9 +1506,12 @@ void netplay_status(char *out, size_t n) {
     int ping = -1, members = L.info.ldn.node_count;
     for (int i = 0; i < MAX_PEERS; i++)
         if (g_peers[i].tcp != BAD_SOCK && g_peers[i].ping_ms > ping) ping = g_peers[i].ping_ms;
-    if (g_hosting && L.state == ST_AP_CREATED)
-        snprintf(out, n, "Hosting a room on port %d: %d player%s here%s", g_port, members, members == 1 ? "" : "s",
-                 ping >= 0 ? "" : " (waiting for the others)");
+    if (g_hosting && L.state == ST_AP_CREATED) {
+        char router[256], addr[32];
+        upnp_status(router, sizeof router, addr, sizeof addr);
+        snprintf(out, n, "Hosting a room on port %d: %d player%s here%s%s%s", g_port, members, members == 1 ? "" : "s",
+                 ping >= 0 ? "" : " (waiting for the others)", router[0] ? "; " : "", router);
+    }
     else if (L.state == ST_STATION_CONNECTED)
         snprintf(out, n, "In the host's room: %d players, %d ms to the host", members, ping < 0 ? 0 : ping);
     else if (L.state == ST_STATION) snprintf(out, n, "Looking for the host's room");

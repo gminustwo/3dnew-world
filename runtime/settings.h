@@ -131,6 +131,8 @@ typedef struct {
     bool stick_pointer;  // R held: the left stick moves the touch cursor (turns the controller: runtime/hle/motion.c)
     char net_join[128];  // online co-op: the host to join, "address" or "address:port" (runtime/hle/netplay.c)
     int net_port;        // online co-op: the port a host listens on (TCP and UDP)
+    bool net_upnp;       // online co-op: a host asks the router to open net_port (UPnP: runtime/hle/upnp.c)
+    char net_name[33];   // online co-op: the name the other players see (the account's nickname: services/acc.c)
     float stick_pointer_speed;  // degrees a second at full tilt (STICK_POINTER_MIN..MAX)
     bool mouse_aim;      // the mouse turns and tilts the view itself (runtime/hle/game.c), captured while playing
     float mouse_sens;    // mouse aim: 1 = 0.044 degrees per mouse count (MOUSE_SENS_MIN..MAX)

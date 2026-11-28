@@ -3,6 +3,7 @@
 
 #include "../hle.h"
 #include "../ipc.h"
+#include "../settings.h"
 
 const uint8_t g_user_id[16] = {0x4c, 0x41, 0x52, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0x01, 0, 0, 0, 0, 0, 0, 0x01};
 
@@ -13,6 +14,23 @@ static void write_uid_list(IpcReq *req) {
     if (c->size >= 16) memcpy((void *)(uintptr_t)c->addr, g_user_id, 16);
 }
 
+// The user's nickname: the online co-op name (Settings > Gameplay > Online co-op: what the other players see in the
+// room list and over the character), at most 10 characters as on a Switch; "Player" when empty
+static void nickname(char *out) {
+    const char *n = g_settings.net_name;
+    while (*n == ' ') n++;
+    int chars = 0, i = 0;
+    for (; n[i] && i < 32; i++) {
+        if (((unsigned char)n[i] & 0xC0) != 0x80 && chars++ == 10) break;  // (UTF-8: count lead bytes)
+    }
+    while (i > 0 && n[i - 1] == ' ') i--;
+    if (!i) n = "Player", i = 6;
+    memcpy(out, n, (size_t)i);
+    out[i] = 0;
+    static int nlog;
+    if (nlog++ < 3) LOG("[acc] the game reads the player's name\n");
+}
+
 static void profile(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
@@ -20,7 +38,7 @@ static void profile(Service *s, IpcReq *req, IpcResp *resp) {
         memset(resp->data, 0, 0x38);
         memcpy(resp->data, g_user_id, 16);
         *(uint64_t *)(resp->data + 16) = 1600000000;
-        strcpy((char *)resp->data + 24, "Player");
+        nickname((char *)resp->data + 24);
         resp_size(resp, 0x38);
         if (req->cmd == 0 && out_buf(req, 0)) memset((void *)(uintptr_t)out_buf(req, 0)->addr, 0, out_buf(req, 0)->size);
         break;
