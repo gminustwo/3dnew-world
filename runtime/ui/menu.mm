@@ -895,6 +895,30 @@ static void cheat_files_section(void) {
     }
 }
 
+// Cheats: virtual amiibo (runtime/hle/amiibo.c) - a figure touched to player 1's controller for the game to read
+extern "C" int amiibo_count(void);
+extern "C" const char *amiibo_name(int i);
+extern "C" const char *amiibo_what(int i);
+extern "C" void amiibo_touch(int i);
+extern "C" void amiibo_status(char *out, size_t n);
+static void tab_cheats(void) {
+    opt_begin("##cheats", ImGui::GetFontSize() / 34);
+    opt_section("amiibo");
+    char st[128];
+    amiibo_status(st, sizeof st);
+    for (int i = 0; i < amiibo_count(); i++) {
+        char d[900];
+        snprintf(d, sizeof d,
+                 "%s\n\nPuts a %s amiibo on player 1's controller, as on the Switch: no figure needed. Then, in a "
+                 "course or in Bowser's Fury, hold Left on the d-pad (the game's amiibo button): the game reads it as "
+                 "you do. Not in local wireless or online play.\n\nNow: %s.", amiibo_what(i), amiibo_name(i), st);
+        char label[64];
+        snprintf(label, sizeof label, "Scan %s", amiibo_name(i));
+        if (opt_button(label, d)) amiibo_touch(i);
+    }
+    opt_end();
+}
+
 extern "C" const char *rumble_output_name(void);  // runtime/hle/rumble.c
 extern "C" int audio_output_channels(int *device_ch);  // runtime/services/audio.c
 
@@ -1384,10 +1408,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (Achievements, id 11: runtime/ui/achievements_ui.mm)
     static const char *names[] = {"Video", "Audio", "Mods", "", "", "Cheats", "Gameplay", "", "Controls", "Quit",
                                   "Report a bug", "Achievements"};
-    // Gameplay, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats, id 5, and Achievements, id 11, aren't shown:
-    // theirs are Metroid Prime's - Samus' upgrades, energy and hints - until 3D World's own are made. Atmosphere cheat
+    // Gameplay, Cheats, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats is 3D World's own: its amiibo.
+    // Achievements, id 11, isn't shown: its list is Metroid Prime's until 3D World's own is made. Atmosphere cheat
     // files are on the Mods tab.)
-    static const int order[] = {6, 0, 1, 8, 2, 10, 9};
+    static const int order[] = {6, 5, 0, 1, 8, 2, 10, 9};
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
         if (i != 9 || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
@@ -1490,6 +1514,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 0: tab_display(); break;
                 case 1: tab_audio(); break;
                 case 2: tab_mods(); break;
+                case 5: tab_cheats(); break;
                 case 6: tab_gameplay(); break;
                 case 8: tab_about(); break;
                 case 9: tab_quit(scale, in_game); break;
