@@ -122,6 +122,12 @@ static uint32_t norm_target(int64_t t) {
     if (t >= 0 && ((t / 8) % 4) == 0) t += 8;
     return (uint32_t)t;
 }
+// a flow stack entry's target (20 bits, below the depths kept with it): one out of range is a case no switch has (it
+// exits, as a wild target did before)
+static uint32_t flow_target(int64_t t) {
+    uint32_t n = norm_target(t);
+    return n < 0xfffffu ? n : 0xfffffu;
+}
 
 // ------------------------------------------------------------------ operands
 static const char *reg(Ctx *c, int r, char *buf) {
@@ -1225,21 +1231,33 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         } else {
             sp(&c->body, "    pc = %uu; continue;\n", target);
         }
+    // The GPU keeps SSY, PBK and PCNT entries on one stack, and BRK / CONT / SYNC go back to their own kind's entry,
+    // dropping what was pushed after it: a loop's break from inside an SSY region leaves that region's join behind.
+    // Kept as three stacks here, each entry also holds the other two stacks' depths when it was pushed (target: bits
+    // 0-19, depths: 20-24 and 25-29), and popping it restores them. (Without that, Bowser's Fury's water - a ray march
+    // whose loop breaks inside an SSY region - jumped back into the loop at its next SYNC, again and again until the
+    // 100000-step guard: black water at 5-20 FPS, the user's report of 2026-11-27.)
     } else if (OPM(0xe290000000000000ull, 0xfff0000000000020ull)) {  // SSY
         c->uses_branches = true;
-        sp(&c->body, "    ssy[ssy_n++] = %uu;\n", norm_target((int64_t)pc + 8 + sbits(w, 20, 24)));
+        sp(&c->body, "    ssy[ssy_n++] = %uu | (pbk_n << 20u) | (pcnt_n << 25u);\n",
+           flow_target((int64_t)pc + 8 + sbits(w, 20, 24)));
     } else if (OPM(0xe2a0000000000000ull, 0xfff0000000000020ull)) {  // PBK
         c->uses_branches = true;
-        sp(&c->body, "    pbk[pbk_n++] = %uu;\n", norm_target((int64_t)pc + 8 + sbits(w, 20, 24)));
+        sp(&c->body, "    pbk[pbk_n++] = %uu | (ssy_n << 20u) | (pcnt_n << 25u);\n",
+           flow_target((int64_t)pc + 8 + sbits(w, 20, 24)));
     } else if (OPM(0xe2b0000000000000ull, 0xfff0000000000020ull)) {  // PCNT
         c->uses_branches = true;
-        sp(&c->body, "    pcnt[pcnt_n++] = %uu;\n", norm_target((int64_t)pc + 8 + sbits(w, 20, 24)));
+        sp(&c->body, "    pcnt[pcnt_n++] = %uu | (ssy_n << 20u) | (pbk_n << 25u);\n",
+           flow_target((int64_t)pc + 8 + sbits(w, 20, 24)));
     } else if (OPM(0xf0f8000000000000ull, 0xfff8000000000000ull)) {  // SYNC
-        sp(&c->body, "    pc = ssy[--ssy_n]; continue;\n");
+        sp(&c->body, "    { uint e_ = ssy[--ssy_n]; pbk_n = (e_ >> 20u) & 31u; pcnt_n = e_ >> 25u; pc = e_ & 0xfffffu; }"
+                     " continue;\n");
     } else if (OPM(0xe340000000000000ull, 0xfff0000000000000ull)) {  // BRK
-        sp(&c->body, "    pc = pbk[--pbk_n]; continue;\n");
-    } else if (OPM(0xe350000000000000ull, 0xfff0000000000000ull)) {  // CONT
-        sp(&c->body, "    pc = pcnt[pcnt_n - 1]; continue;\n");
+        sp(&c->body, "    { uint e_ = pbk[--pbk_n]; ssy_n = (e_ >> 20u) & 31u; pcnt_n = e_ >> 25u; pc = e_ & 0xfffffu; }"
+                     " continue;\n");
+    } else if (OPM(0xe350000000000000ull, 0xfff0000000000000ull)) {  // CONT (the loop's entry stays)
+        sp(&c->body, "    { uint e_ = pcnt[pcnt_n - 1u]; ssy_n = (e_ >> 20u) & 31u; pbk_n = e_ >> 25u; pc = e_ & 0xfffffu; }"
+                     " continue;\n");
     } else if (OPM(0xf0f0000000000000ull, 0xfff8000000000000ull) || OPM(0x50b0000000000000ull, 0xfff8000000000000ull) ||
                OPM(0xef98000000000000ull, 0xfff8000000000000ull)) {
         // DEPBAR / NOP / MEMBAR
