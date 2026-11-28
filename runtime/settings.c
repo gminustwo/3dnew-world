@@ -50,6 +50,8 @@ Settings g_settings = {
     .gyro = true,
     .stick_pointer = true,
     .net_port = 41500,
+    .net_upnp = true,
+    .net_name = "Player",
     .stick_pointer_speed = 60.0f,
     .aniso = 16,
     .mouse_aim = true,
@@ -263,6 +265,8 @@ void settings_load(void) {
         else if (!strcmp(key, "stick_pointer")) g_settings.stick_pointer = atoi(val) != 0;
         else if (!strcmp(key, "net_join")) snprintf(g_settings.net_join, sizeof g_settings.net_join, "%s", val);
         else if (!strcmp(key, "net_port")) g_settings.net_port = atoi(val);
+        else if (!strcmp(key, "net_upnp")) g_settings.net_upnp = atoi(val) != 0;
+        else if (!strcmp(key, "net_name")) snprintf(g_settings.net_name, sizeof g_settings.net_name, "%s", val);
         else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
@@ -409,7 +413,8 @@ static void write_settings(void *o) {
     put(o, "fov = %d\nweapon_fov = %d\nskippable_cutscenes = %d\ngyro = %d\n", g_settings.fov, g_settings.weapon_fov,
             g_settings.skippable_cutscenes, g_settings.gyro);
     put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
-    put(o, "net_join = %s\nnet_port = %d\n", g_settings.net_join, g_settings.net_port);
+    put(o, "net_join = %s\nnet_port = %d\nnet_upnp = %d\n", g_settings.net_join, g_settings.net_port, g_settings.net_upnp);
+    put(o, "net_name = %s\n", g_settings.net_name);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
@@ -463,13 +468,20 @@ static void write_settings(void *o) {
 
 // The settings in the log (bug reports: what the player had set): all of them once, as "key value" pairs, then each
 // change as it's saved ("[settings] changed: fov 55 -> 90"). Not the window's own bookkeeping (the Wii Remote's
-// calibrated middle, the one-time tip).
+// calibrated middle, the one-time tip). Personal values only as "(set)" / "(empty)": the host to join (a friend's
+// internet address) and the player's name - players attach logs to public bug reports.
 static char g_logged[16384];  // the ini text last logged
 static bool logged_key(const char *key, size_t klen) {
     static const char *const skip[] = {"wiimote_mid", "menu_tip_seen", "bind_keys"};
     for (size_t i = 0; i < sizeof skip / sizeof *skip; i++)
         if (strlen(skip[i]) == klen && !strncmp(key, skip[i], klen)) return false;
     return true;
+}
+static bool private_key(const char *key, size_t klen) {
+    static const char *const hide[] = {"net_join", "net_name"};
+    for (size_t i = 0; i < sizeof hide / sizeof *hide; i++)
+        if (strlen(hide[i]) == klen && !strncmp(key, hide[i], klen)) return true;
+    return false;
 }
 static void settings_text(char *buf, size_t cap) {
     Out o = {NULL, buf, 0, cap};
@@ -511,6 +523,15 @@ static void log_settings(bool all) {
             if (!logged_key(k, kl)) continue;
             size_t ol = 0;
             const char *ov = all ? NULL : ini_value(other, k, kl, &ol);
+            if (private_key(k, kl)) {  // (never the value: whether it's set, or that it changed)
+                int w = 0;
+                const char *sep = n ? ", " : "";
+                if (all) w = snprintf(out + n, sizeof out - n, "%s%.*s %s", sep, (int)kl, k, vl ? "(set)" : "(empty)");
+                else if (pass == 0 && (!ov || ol != vl || memcmp(ov, v, vl)))
+                    w = snprintf(out + n, sizeof out - n, "%s%.*s changed (now %s)", sep, (int)kl, k, vl ? "set" : "empty");
+                if (w > 0) n = n + (size_t)w < sizeof out ? n + (size_t)w : sizeof out - 1;
+                continue;
+            }
             int w = 0;
             const char *sep = n ? ", " : "";
             if (all) w = snprintf(out + n, sizeof out - n, "%s%.*s %.*s", sep, (int)kl, k, (int)vl, v);

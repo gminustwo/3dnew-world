@@ -718,6 +718,7 @@ static void tab_display(void) {
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
 extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
+extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
 // Gameplay (runtime/hle/motion.c), live. (PrimeRecomp's field of view, cutscene skipping, Discord status and suit
 // colors aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
@@ -749,17 +750,29 @@ static void tab_gameplay(void) {
     opt_section("Online co-op");
     {
         // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts)
-        char st[160], d[1400];
+        char st[400], d[1800], addr[32], rl[8];
         netplay_status(st, sizeof st);
+        upnp_status(rl, sizeof rl, addr, sizeof addr);
         snprintf(d, sizeof d,
                  "Play the game's Local Wireless Play with friends over the internet. One of you hosts: no server.\n\n"
-                 "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your friends need your "
-                 "internet address (search \"what is my IP\"), and port %d (TCP and UDP) forwarded to this PC on your "
-                 "router - or play on the same home network, with this PC's local address.\n\n"
+                 "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your router is asked to open "
+                 "port %d (TCP and UDP) to this PC while the room is open; then \"Copy my address\" here gives you what "
+                 "your friends enter. If the router won't, forward that port to this PC by hand - or play on one home "
+                 "network, with this PC's local address.\n\n"
                  "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
                  "Now: %s.", g_settings.net_port, st);
+        opt_text("Your name", g_settings.net_name, sizeof g_settings.net_name, "Player",
+                 "The name the other players see: in the room list and over your character. Up to 10 characters. "
+                 "The game reads it when you go into Local Wireless Play.");
         opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
         opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
+        opt_toggle("Open the port on the router", &g_settings.net_upnp, true,
+                   "When you host a room, ask your router (UPnP) to forward the port to this PC, for as long as the "
+                   "room is open. Off: forward it on the router yourself.");
+        if (addr[0] && opt_button("Copy my address",
+                                  "Copies your internet address and port - what your friends enter as \"Host to join\" "
+                                  "- to the clipboard. It isn't shown here, so it stays out of screenshots and videos."))
+            SDL_SetClipboardText(addr);
     }
     opt_end();
 }
