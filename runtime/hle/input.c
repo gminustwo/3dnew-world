@@ -24,6 +24,7 @@ void motion_init(bool deck);
 void motion_pad(SDL_Gamepad *pad);
 void motion_event(const SDL_Event *e);
 void motion_frame(uint64_t frame);
+void motion_stick(float x, float y);
 
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
@@ -38,6 +39,39 @@ static _Atomic bool key_rs_beam;  // the keyboard's right stick is a beam key's 
 static uint8_t keys_down[BIND_KEY_HOST_COUNT];  // keys, then mouse buttons and the wheel (BIND_MOUSE_*)
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
+
+// Local co-op: each controller after player 1's is the next player's (2 to 4: NpadId No2..No4, FullKey), with the
+// same bindings and dead zones; player 1 keeps the keyboard, the mouse, the gyro and the first controller. The game
+// is told when one comes or goes (its style set update event) - on the character select its player joins. In test
+// runs the real ones stay out; LARECOMP_INPUT_P2 is a scripted player 2.
+enum { EXTRA = 3 };
+typedef struct {
+    SDL_Gamepad *gp;
+    _Atomic uint64_t buttons;
+    _Atomic int32_t lx, ly, rx, ry;
+    uint8_t menu[4];         // the face buttons pressed in a menu (their labels count there, as player 1's)
+    uint32_t was;
+    _Atomic float rumble[2]; // the game's vibration for it: low, high (left and right side together)
+    uint16_t sent[2];
+    uint64_t sent_ns;
+} Extra;
+static Extra extra[EXTRA];
+static bool p2_scripted(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_INPUT_P2") != NULL;
+    return on;
+}
+// player 2..4 (id 1..3: NpadId No2..No4) has a controller
+bool input_player_present(int id) {
+    if (id < 1 || id > EXTRA) return false;
+    return extra[id - 1].gp != NULL || (id == 1 && p2_scripted());
+}
+int input_player_count(void) {
+    int n = 1;
+    for (int id = 1; id <= EXTRA; id++) n += input_player_present(id);
+    return n;
+}
+static void style_changed(int id);  // (below: the game's style set update event for that player)
 
 // Host keys / buttons held by a test script (LARECOMP_HOST_INPUT, input_frame): they go through the bindings
 static uint8_t test_keys[BIND_KEY_HOST_COUNT];
@@ -388,6 +422,102 @@ static void recompute_pad(void) {
     dead_zone(&pad_rx, &pad_ry, raw_rx, raw_ry, g_settings.deadzone[1]);
 }
 
+// A further player's controller: its buttons through the bindings (the face buttons by label in menus, as player 1's),
+// its sticks through the dead zones
+static void recompute_extra(int i) {
+    Extra *x = &extra[i];
+    uint32_t host = 0;
+    if (x->gp) {
+        for (int k = 0; k < SDL_GAMEPAD_BUTTON_COUNT; k++)
+            if (SDL_GetGamepadButton(x->gp, (SDL_GamepadButton)k)) host |= 1u << k;
+        if (SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
+        if (SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
+    }
+    uint32_t pressed = host & ~x->was, menu_held = 0;
+    x->was = host;
+    for (int f = 0; f < 4; f++) {
+        if (pressed >> f & 1) x->menu[f] = g_settings.face_buttons == FACE_LABELS && !game_in_play();
+        if ((host >> f & 1) && x->menu[f]) menu_held |= 1u << f;
+    }
+    uint64_t b = 0;
+    for (int k = 0; k < BIND_PAD_COUNT; k++)
+        if (g_bind_pad[k] >= 0 && g_bind_pad[k] < PADB_HOST_COUNT && ((host & ~menu_held) >> g_bind_pad[k] & 1)) b |= 1ull << k;
+    for (int f = 0; f < 4; f++)
+        if (menu_held >> f & 1) b |= 1ull << bind_face_label(0, f);
+    x->buttons = b;
+    if (!x->gp) { x->lx = x->ly = x->rx = x->ry = 0; return; }
+    dead_zone(&x->lx, &x->ly, SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_LEFTX),
+              -SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_LEFTY), g_settings.deadzone[0]);
+    dead_zone(&x->rx, &x->ry, SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_RIGHTX),
+              -SDL_GetGamepadAxis(x->gp, SDL_GAMEPAD_AXIS_RIGHTY), g_settings.deadzone[1]);
+}
+
+static void log_extra(int i) {
+    SDL_Gamepad *g = extra[i].gp;
+    SDL_Joystick *j = g ? SDL_GetGamepadJoystick(g) : NULL;
+    const char *conn = "";
+    if (j) {
+        SDL_JoystickConnectionState cs = SDL_GetJoystickConnectionState(j);
+        conn = cs == SDL_JOYSTICK_CONNECTION_WIRED ? ", wired" : cs == SDL_JOYSTICK_CONNECTION_WIRELESS ? ", wireless" : "";
+    }
+    LOG("[input] player %d: %s (%04x:%04x%s)\n", i + 2, g ? SDL_GetGamepadName(g) : "-",
+        g ? SDL_GetGamepadVendor(g) : 0, g ? SDL_GetGamepadProduct(g) : 0, conn);
+}
+
+// A controller connected while player 1 has one: the first free player after them
+static void extra_add(SDL_JoystickID which) {
+    if (scripted_run()) return;  // (tests: the user's own controllers stay out)
+    for (int i = 0; i < EXTRA; i++)
+        if (extra[i].gp && SDL_GetGamepadID(extra[i].gp) == which) return;
+    for (int i = 0; i < EXTRA; i++) {
+        if (extra[i].gp) continue;
+        extra[i].gp = SDL_OpenGamepad(which);
+        if (!extra[i].gp) return;
+        memset(extra[i].menu, 0, sizeof extra[i].menu), extra[i].was = 0;
+        log_extra(i);
+        recompute_extra(i);
+        style_changed(i + 1);
+        return;
+    }
+    LOG("[input] a fifth controller: four players already (%s)\n", SDL_GetGamepadNameForID(which));
+}
+static bool extra_remove(SDL_JoystickID which) {
+    for (int i = 0; i < EXTRA; i++) {
+        if (!extra[i].gp || SDL_GetGamepadID(extra[i].gp) != which) continue;
+        SDL_CloseGamepad(extra[i].gp);
+        extra[i].gp = NULL;
+        recompute_extra(i);
+        LOG("[input] player %d: controller removed\n", i + 2);
+        style_changed(i + 1);
+        return true;
+    }
+    return false;
+}
+static void extra_event(SDL_JoystickID which) {
+    for (int i = 0; i < EXTRA; i++)
+        if (extra[i].gp && SDL_GetGamepadID(extra[i].gp) == which) recompute_extra(i);
+}
+
+// The game's vibration for player 2..4 (runtime/hle/rumble.c): their controller's two motors, low and high
+void input_extra_vibration(int id, float low, float high) {
+    if (id < 1 || id > EXTRA) return;
+    extra[id - 1].rumble[0] = low < 0 ? 0 : low > 1 ? 1 : low;
+    extra[id - 1].rumble[1] = high < 0 ? 0 : high > 1 ? 1 : high;
+}
+static void extra_rumble_pump(bool off) {
+    uint64_t now = SDL_GetTicksNS();
+    for (int i = 0; i < EXTRA; i++) {
+        Extra *x = &extra[i];
+        if (!x->gp) continue;
+        float s = g_settings.rumble_strength;
+        uint16_t l = off ? 0 : (uint16_t)lroundf(fminf(x->rumble[0] * s, 1) * 65535);
+        uint16_t r = off ? 0 : (uint16_t)lroundf(fminf(x->rumble[1] * s, 1) * 65535);
+        if (l == x->sent[0] && r == x->sent[1] && (!(l | r) || now - x->sent_ns < 100000000ull)) continue;
+        SDL_RumbleGamepad(x->gp, l, r, 200);
+        x->sent[0] = l, x->sent[1] = r, x->sent_ns = now;
+    }
+}
+
 // Forget held keys (the menu took focus); the gamepad is re-read on its next event.
 void input_reset(void) {
     memset(keys_down, 0, sizeof keys_down);
@@ -404,11 +534,13 @@ void input_rumble_pump(void) {
     static int off = -1;
     if (off < 0) off = (getenv("LARECOMP_NO_RUMBLE") && atoi(getenv("LARECOMP_NO_RUMBLE"))) || scripted_run();
     rumble_pump(pad, off);
+    extra_rumble_pump(off);
     gamecube_update();  // (the Controls tab's GameCube layout changed: at once, not at the next event)
     static float dz_was[2] = {-1, -1};  // (a dead zone changed in the menu: the sticks again, resting or not)
     if (g_settings.deadzone[0] != dz_was[0] || g_settings.deadzone[1] != dz_was[1]) {
         dz_was[0] = g_settings.deadzone[0], dz_was[1] = g_settings.deadzone[1];
         recompute_pad();
+        for (int i = 0; i < EXTRA; i++) recompute_extra(i);
     }
 }
 
@@ -579,6 +711,7 @@ void input_handle_event(const SDL_Event *e) {
         int n = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         if (n > 0 && !pad) { pad = SDL_OpenGamepad(ids[0]); log_pad(); note_family(); motion_pad(pad); }
+        for (int i = 1; i < n; i++) extra_add(ids[i]);  // (the rest: players 2..4)
         SDL_free(ids);
     }
     gamecube_update();
@@ -632,10 +765,13 @@ void input_handle_event(const SDL_Event *e) {
         }
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
+        if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) break;
         if (!pad) { pad = SDL_OpenGamepad(e->gdevice.which); log_pad(); note_family(); motion_pad(pad); }
+        else extra_add(e->gdevice.which);
         gamecube_update();
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
+        if (extra_remove(e->gdevice.which)) break;
         if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) { motion_pad(NULL); SDL_CloseGamepad(pad); pad = NULL; note_family(); }
         gamecube_update();
         recompute_pad();
@@ -644,6 +780,7 @@ void input_handle_event(const SDL_Event *e) {
         if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 20000))
             glyphs_note_device(GLYPH_DEV_PAD);
         recompute_pad();
+        extra_event(e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? e->gaxis.which : e->gbutton.which);
         break;
     case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
         motion_event(e);  // (runtime/hle/motion.c: the gyro for the game's motion controls)
@@ -657,6 +794,42 @@ void input_handle_event(const SDL_Event *e) {
 // that angle, 0 = right, 90 = up).
 static _Atomic uint64_t script_buttons;
 static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
+static _Atomic uint64_t p2_buttons;  // (LARECOMP_INPUT_P2: a scripted player 2)
+static _Atomic int32_t p2_lx, p2_ly, p2_rx, p2_ry;
+// One scripted controller at this frame: its buttons and sticks (lx, ly, rx, ry)
+static void script_eval(const char *spec, uint64_t frame, uint64_t *bo, int32_t *ao) {
+    static const char *const names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
+                                        "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
+    uint64_t b = 0;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    *bo = 0;
+    char *buf = malloc(16384);  // (long scripted sessions: the perf walk is ~4 KB)
+    if (!buf) return;
+    snprintf(buf, 16384, "%s", spec);
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+        unsigned long start = 0, len = 10;
+        char name[32] = "";
+        if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
+        if (frame < start || frame >= start + len) continue;
+        if (!strcmp(name, "STICK_UP")) ly = 32767;
+        else if (!strcmp(name, "STICK_DOWN")) ly = -32767;
+        else if (!strcmp(name, "STICK_LEFT")) lx = -32767;
+        else if (!strcmp(name, "STICK_RIGHT")) lx = 32767;
+        else if (!strcmp(name, "RSTICK_UP")) ry = 32767;
+        else if (!strcmp(name, "RSTICK_DOWN")) ry = -32767;
+        else if (!strcmp(name, "RSTICK_LEFT")) rx = -32767;
+        else if (!strcmp(name, "RSTICK_RIGHT")) rx = 32767;
+        else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
+            double r = atoi(name + 6) * 3.14159265358979 / 180;
+            lx = (int32_t)lround(cos(r) * 32767), ly = (int32_t)lround(sin(r) * 32767);
+        }
+        for (int i = 0; i < 16; i++) if (!strcmp(name, names[i])) b |= 1ull << i;
+    }
+    free(buf);
+    *bo = b;
+    ao[0] = lx, ao[1] = ly, ao[2] = rx, ao[3] = ry;
+}
+
 
 // Tests of the bindings, through them like a real player:
 // LARECOMP_HOST_INPUT="frame:key:<SDL key name>:frames,frame:pad:<button>:frames,..." holds a host key / controller
@@ -890,36 +1063,18 @@ void input_frame(uint64_t frame) {
             frame = (plat_now_ns() - t0) * hz / 1000000000ull;
         }
     }
-    static const char *const names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
-                                        "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
-    uint64_t b = 0;
-    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
-    static char buf[16384];  // (long scripted sessions: the perf walk is ~4 KB)
-    snprintf(buf, sizeof buf, "%s", spec);
-    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
-        unsigned long start = 0, len = 10;
-        char name[32] = "";
-        if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
-        if (frame < start || frame >= start + len) continue;
-        if (!strcmp(name, "STICK_UP")) ly = 32767;
-        else if (!strcmp(name, "STICK_DOWN")) ly = -32767;
-        else if (!strcmp(name, "STICK_LEFT")) lx = -32767;
-        else if (!strcmp(name, "STICK_RIGHT")) lx = 32767;
-        else if (!strcmp(name, "RSTICK_UP")) ry = 32767;
-        else if (!strcmp(name, "RSTICK_DOWN")) ry = -32767;
-        else if (!strcmp(name, "RSTICK_LEFT")) rx = -32767;
-        else if (!strcmp(name, "RSTICK_RIGHT")) rx = 32767;
-        else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
-            double r = atoi(name + 6) * 3.14159265358979 / 180;
-            lx = (int32_t)lround(cos(r) * 32767), ly = (int32_t)lround(sin(r) * 32767);
-        }
-        for (int i = 0; i < 16; i++) if (!strcmp(name, names[i])) b |= 1ull << i;
-    }
+    uint64_t b;
+    int32_t a[4];
+    script_eval(spec, frame, &b, a);
     script_buttons = b;
-    script_lx = lx;
-    script_ly = ly;
-    script_rx = rx;
-    script_ry = ry;
+    script_lx = a[0], script_ly = a[1], script_rx = a[2], script_ry = a[3];
+    // (local co-op tests) LARECOMP_INPUT_P2: player 2's controller, the same way
+    const char *spec2 = getenv("LARECOMP_INPUT_P2");
+    if (spec2) {
+        script_eval(spec2, frame, &b, a);
+        p2_buttons = b;
+        p2_lx = a[0], p2_ly = a[1], p2_rx = a[2], p2_ry = a[3];
+    }
 }
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
@@ -967,6 +1122,35 @@ static uint64_t wiimote_buttons(int32_t *lx, int32_t *ly, int32_t *rx, int32_t *
     return b;
 }
 
+// Player 2..4's state (s: sampling already written): their controller (or LARECOMP_INPUT_P2's script), connected
+static void fill_extra(uint8_t *s, int id) {
+    Extra *x = &extra[id - 1];
+    bool menu = menu_input_captured();
+    uint64_t b = menu ? 0 : x->buttons;
+    int32_t lx = menu ? 0 : x->lx, ly = menu ? 0 : x->ly, rx = menu ? 0 : x->rx, ry = menu ? 0 : x->ry;
+    if (id == 1 && p2_scripted()) {
+        b |= p2_buttons;
+        lx = clamp_axis(lx + p2_lx), ly = clamp_axis(ly + p2_ly), rx = clamp_axis(rx + p2_rx), ry = clamp_axis(ry + p2_ry);
+    }
+    if (lx < -16000) b |= 1ull << 16;
+    if (ly > 16000) b |= 1ull << 17;
+    if (lx > 16000) b |= 1ull << 18;
+    if (ly < -16000) b |= 1ull << 19;
+    if (rx < -16000) b |= 1ull << 20;
+    if (ry > 16000) b |= 1ull << 21;
+    if (rx > 16000) b |= 1ull << 22;
+    if (ry < -16000) b |= 1ull << 23;
+    *(uint64_t *)(s + 8) = b;
+    *(int32_t *)(s + 16) = lx;
+    *(int32_t *)(s + 20) = ly;
+    *(int32_t *)(s + 24) = rx;
+    *(int32_t *)(s + 28) = ry;
+    *(uint32_t *)(s + 32) = 1;  // IsConnected
+    static uint64_t last[EXTRA];
+    if (b != last[id - 1] && getenv("LARECOMP_INPUT")) LOG("[input] player %d buttons %#llx\n", id + 1, (unsigned long long)b);
+    last[id - 1] = b;
+}
+
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static void fill_state(Cpu *c) {
@@ -977,7 +1161,10 @@ static void fill_state(Cpu *c) {
     *(int64_t *)s = ++sampling;
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
-    if (id != 0) return;  // docked: only player 1 (FullKey); Handheld stays disconnected
+    if (id != 0) {  // docked: players 2..4 (FullKey) with a controller; Handheld stays disconnected
+        if (id >= 1 && id <= EXTRA && input_player_present((int)id)) fill_extra(s, (int)id);
+        return;
+    }
     extern uint64_t g_watch_lo, g_watch_hi;
     if (id == 0 && !g_pad_obj) g_pad_obj = c->x[1] - 8;
     if (id == 0 && !g_watch_lo && getenv("LARECOMP_WATCH_PAD")) {
@@ -1014,6 +1201,17 @@ static void fill_state(Cpu *c) {
     int32_t krx = key_ease(key_rx, 0), kry = key_ease(key_ry, 1);  // (keyboard only: the turning keys ease in)
     int32_t rx = clamp_axis((menu ? 0 : krx + prx + mouse_rx + wm_rx) + script_rx);
     int32_t ry = clamp_axis((menu ? 0 : kry + pry + mouse_ry + wm_ry) + script_ry);
+    // Stick pointer: R held, the left stick turns the controller - the game's touch cursor follows (runtime/hle/
+    // motion.c) - and the player stands still
+    bool pointer = !menu && g_settings.gyro && g_settings.stick_pointer && (b & 1ull << BTN_R);
+    motion_stick(pointer ? lx / 32767.0f : 0, pointer ? ly / 32767.0f : 0);
+    static bool pointer_was;
+    if (pointer != pointer_was) {
+        static int nlog;
+        if (nlog++ < 6) LOG("[input] stick pointer %s\n", pointer ? "on (R held)" : "off");
+        pointer_was = pointer;
+    }
+    if (pointer) lx = ly = 0;
     static long stick_log = -2;  // (debug) LARECOMP_LOG_STICKS=<n>: the sticks the game gets, every n-th read
     if (stick_log == -2) stick_log = getenv("LARECOMP_LOG_STICKS") ? atol(getenv("LARECOMP_LOG_STICKS")) : 0;
     if (stick_log > 0 && sampling % stick_log == 0) LOG("[input] sticks %d %d  %d %d\n", lx, ly, rx, ry);
@@ -1068,15 +1266,24 @@ HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[0];
     static int nlog;
     if (nlog++ < 4) LOG("[input] GetNpadStyleSet id %#x\n", id);
-    c->x[0] = id == 0 ? 1 : 0;  // docked: no handheld controller
+    c->x[0] = id == 0 || input_player_present((int)id) ? 1 : 0;  // docked: no handheld controller
 }
 
 // BindNpadStyleSetUpdateEvent(id, SystemEventType*, clear mode): signaled once so the game sees a
 // controller connected.
 #include "../kernel.h"
+static KEvent *g_style_ev[8];  // each player's style set update event (signaled when a controller comes or goes)
+RT_ON_RESET(style_events_reset) { memset(g_style_ev, 0, sizeof g_style_ev); }
+static void style_changed(int id) {
+    if (id < 0 || id >= 8 || !g_style_ev[id]) return;
+    pthread_mutex_lock(&g_klock);
+    kernel_signal(g_style_ev[id]);
+    pthread_mutex_unlock(&g_klock);
+}
 HLE_FUNC("_ZN2nn3hid27BindNpadStyleSetUpdateEventERKjPNS_2os15SystemEventTypeENS3_14EventClearModeE", hid_bind_style_event) {
-    uint32_t w, r;
+    uint32_t w, r, npad = *(uint32_t *)(uintptr_t)c->x[0];
     KEvent *ev = kernel_create_event_pair(&w, &r);
+    if (npad < 8) g_style_ev[npad] = ev;
     pthread_mutex_lock(&g_klock);
     kernel_signal(ev);
     pthread_mutex_unlock(&g_klock);

@@ -3,20 +3,26 @@
 #include "../hle.h"
 
 // nn::hid::ShowControllerSupport(ControllerSupportResultInfo *out, const ControllerSupportArg &arg) -> nn::Result:
-// the "connect controllers" screen. 3D World + Bowser's Fury opens it at boot (and for multiplayer); the runtime has
-// one controller, player 1 (No1, FullKey: runtime/hle/input.c), so that's the answer: one player, on No1.
+// the "connect controllers" screen. 3D World + Bowser's Fury opens it at boot (and for multiplayer); the answer is the
+// controllers there are (player 1 on No1, FullKey, and players 2..4 with theirs: runtime/hle/input.c), within the
+// game's range.
 // ControllerSupportResultInfo = {int8 playerCount; pad[3]; uint32 selectedId}; ControllerSupportArg starts with
 // int8 playerCountMin, playerCountMax.
 HLE_FUNC("_ZN2nn3hid21ShowControllerSupportEPNS0_27ControllerSupportResultInfoERKNS0_20ControllerSupportArgE",
          hid_show_controller_support) {
     uint64_t out = c->x[0], arg = c->x[1];
     int8_t min = arg ? *(const int8_t *)(uintptr_t)arg : 0, max = arg ? *(const int8_t *)(uintptr_t)(arg + 1) : 0;
+    extern int input_player_count(void);
+    int n = input_player_count();
+    if (max > 0 && n > max) n = max;
+    if (n < min) n = min;
+    if (n < 1) n = 1;
     if (out) {
-        *(int8_t *)(uintptr_t)out = 1;
+        *(int8_t *)(uintptr_t)out = (int8_t)n;
         *(uint32_t *)(uintptr_t)(out + 4) = 0;  // NpadId No1
     }
     static int nlog;
-    if (nlog++ < 8) LOG("[applet] controller support (players %d-%d): one player, controller 1\n", min, max);
+    if (nlog++ < 8) LOG("[applet] controller support (players %d-%d): %d player(s)\n", min, max, n);
     c->x[0] = 0;
 }
 

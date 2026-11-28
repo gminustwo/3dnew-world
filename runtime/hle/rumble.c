@@ -42,7 +42,12 @@ static bool g_log_values;
 
 void input_set_vibration(uint32_t handle, const float v[4]) {
     uint32_t npad = (handle >> 8) & 0xFF;
-    if (npad != 0 && npad != 0x20) return;  // (player 1 and the handheld one: the others have no controller here)
+    if (npad >= 1 && npad <= 3) {  // players 2..4 (local co-op): their controller's motors (runtime/hle/input.c)
+        extern void input_extra_vibration(int id, float low, float high);
+        input_extra_vibration((int)npad, isfinite(v[AL]) ? v[AL] : 0, isfinite(v[AH]) ? v[AH] : 0);
+        return;
+    }
+    if (npad != 0 && npad != 0x20) return;  // (player 1 and the handheld one)
     int p = npad != 0, d = handle & 1;
     float c[4];
     for (int i = 0; i < 4; i++) c[i] = isfinite(v[i]) ? v[i] : 0;

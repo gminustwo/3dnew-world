@@ -729,12 +729,21 @@ static void tab_gameplay(void) {
         if (direct) snprintf(src, sizeof src, "the %s's own gyro, read beside Steam Input", direct);
         else snprintf(src, sizeof src, "%s", motion_available() ? "gyro found" : "no gyro found");
         snprintf(d, sizeof d, "Your controller's gyro is the game's motion sensor, as a Joy-Con's or a Pro "
-                              "Controller's is on the Switch: whatever the game moves by tilting the controller follows "
-                              "it.\n\nNeeds a controller with a gyro: Steam Deck, Steam Controller, DualSense, "
-                              "DualShock 4, Switch Pro Controller, Joy-Con (Xbox controllers have none). Played through "
-                              "Steam Input too: Steam's stand-in controller has no gyro, so the real one's is read "
-                              "directly, and Steam keeps the buttons and sticks.\n\nYour controller: %s.", src);
+                              "Controller's is on the Switch: hold R and the touch cursor follows where you point the "
+                              "controller (L recenters it); whatever else the game moves by tilting follows it too.\n\n"
+                              "A gyro is on the Steam Deck, Steam Controller, DualSense, DualShock 4, Switch Pro "
+                              "Controller and Joy-Con (Xbox controllers have none: Stick pointer moves the cursor "
+                              "then). Played through Steam Input too: Steam's stand-in controller has no gyro, so the "
+                              "real one's is read directly, and Steam keeps the buttons and sticks.\n\nYour controller: "
+                              "%s.", src);
         opt_toggle("Gyro", &g_settings.gyro, true, d);
+        if (!g_settings.gyro) opt_disable_next();
+        opt_toggle("Stick pointer", &g_settings.stick_pointer, true,
+                   "Hold R and the left stick moves the touch cursor (the player stands still meanwhile), with or "
+                   "without a gyro. L recenters the cursor.");
+        if (!g_settings.gyro || !g_settings.stick_pointer) opt_disable_next();
+        opt_slider("Stick pointer speed", &g_settings.stick_pointer_speed, STICK_POINTER_MIN, STICK_POINTER_MAX, 5,
+                   60, "%.0f", "How fast the left stick moves the touch cursor at full tilt.");
     }
     opt_end();
 }

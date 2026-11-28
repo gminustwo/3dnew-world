@@ -53,6 +53,8 @@ enum { SUIT_COLOR_RED = 0, SUIT_COLOR_BLUE = 10, SUIT_COLOR_WHITE = 15 };
 #define RUMBLE_STRENGTH_MAX 2.0f  // (rumble strength, 0..this = 200%: Audio tab)
 #define MOUSE_SENS_MIN 0.1f  // (mouse aim sensitivity range: Controls tab)
 #define MOUSE_SENS_MAX 10.0f
+#define STICK_POINTER_MIN 10.0f  // (Stick pointer speed: degrees a second at full tilt, Gameplay tab)
+#define STICK_POINTER_MAX 240.0f
 #define KEY_EASE_MAX 0.5f  // (keyboard only: the turning keys' ease-in, seconds: Controls tab)
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
 // the game picks its text language from it, as it would from the Switch's own system setting. LANG_AUTO follows the
@@ -126,6 +128,8 @@ typedef struct {
     float wiimote_area;  // how much of the IR camera's view is the screen (0.2..1; smaller: less movement)
     float wiimote_smooth;  // pointer smoothing, 0 (none) .. 0.9
     bool gyro;           // the controller's gyro / accelerometer reach the game's motion controls (runtime/hle/motion.c)
+    bool stick_pointer;  // R held: the left stick moves the touch cursor (turns the controller: runtime/hle/motion.c)
+    float stick_pointer_speed;  // degrees a second at full tilt (STICK_POINTER_MIN..MAX)
     bool mouse_aim;      // the mouse turns and tilts the view itself (runtime/hle/game.c), captured while playing
     float mouse_sens;    // mouse aim: 1 = 0.044 degrees per mouse count (MOUSE_SENS_MIN..MAX)
     bool mouse_invert;   // mouse aim: moving the mouse forward looks down

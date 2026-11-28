@@ -48,6 +48,8 @@ Settings g_settings = {
     .fov = FOV_GAME,
     .weapon_fov = FOV_GAME,
     .gyro = true,
+    .stick_pointer = true,
+    .stick_pointer_speed = 60.0f,
     .aniso = 16,
     .mouse_aim = true,
     .mouse_sens = 1.0f,
@@ -257,6 +259,8 @@ void settings_load(void) {
         else if (!strcmp(key, "wiimote_area")) g_settings.wiimote_area = (float)atof(val);
         else if (!strcmp(key, "wiimote_smooth")) g_settings.wiimote_smooth = (float)atof(val);
         else if (!strcmp(key, "gyro")) g_settings.gyro = atoi(val) != 0;
+        else if (!strcmp(key, "stick_pointer")) g_settings.stick_pointer = atoi(val) != 0;
+        else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "mouse_invert")) g_settings.mouse_invert = atoi(val) != 0;
@@ -338,6 +342,8 @@ void settings_load(void) {
     }
     if (!(g_settings.mouse_sens >= MOUSE_SENS_MIN)) g_settings.mouse_sens = MOUSE_SENS_MIN;  // (NaN too)
     if (g_settings.mouse_sens > MOUSE_SENS_MAX) g_settings.mouse_sens = MOUSE_SENS_MAX;
+    if (!(g_settings.stick_pointer_speed >= STICK_POINTER_MIN)) g_settings.stick_pointer_speed = STICK_POINTER_MIN;
+    if (g_settings.stick_pointer_speed > STICK_POINTER_MAX) g_settings.stick_pointer_speed = STICK_POINTER_MAX;
     if (!(g_settings.key_turn_ease >= 0)) g_settings.key_turn_ease = 0;  // (NaN too)
     if (g_settings.key_turn_ease > KEY_EASE_MAX) g_settings.key_turn_ease = KEY_EASE_MAX;
     bind_keyboard_only_set(g_settings.keyboard_only);  // (its bindings in play: runtime/hle/bindings.c)
@@ -399,6 +405,7 @@ static void write_settings(void *o) {
         g_settings.hdr, g_settings.hdr_peak, g_settings.hdr_paper, g_settings.hdr_wide, g_settings.hdr_hud);
     put(o, "fov = %d\nweapon_fov = %d\nskippable_cutscenes = %d\ngyro = %d\n", g_settings.fov, g_settings.weapon_fov,
             g_settings.skippable_cutscenes, g_settings.gyro);
+    put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
