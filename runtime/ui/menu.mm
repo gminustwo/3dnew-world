@@ -717,6 +717,7 @@ static void tab_display(void) {
 
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
+extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
 
 // Gameplay (runtime/hle/motion.c), live. (PrimeRecomp's field of view, cutscene skipping, Discord status and suit
 // colors aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
@@ -744,6 +745,21 @@ static void tab_gameplay(void) {
         if (!g_settings.gyro || !g_settings.stick_pointer) opt_disable_next();
         opt_slider("Stick pointer speed", &g_settings.stick_pointer_speed, STICK_POINTER_MIN, STICK_POINTER_MAX, 5,
                    60, "%.0f", "How fast the left stick moves the touch cursor at full tilt.");
+    }
+    opt_section("Online co-op");
+    {
+        // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts)
+        char st[160], d[1400];
+        netplay_status(st, sizeof st);
+        snprintf(d, sizeof d,
+                 "Play the game's Local Wireless Play with friends over the internet. One of you hosts: no server.\n\n"
+                 "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your friends need your "
+                 "internet address (search \"what is my IP\"), and port %d (TCP and UDP) forwarded to this PC on your "
+                 "router - or play on the same home network, with this PC's local address.\n\n"
+                 "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
+                 "Now: %s.", g_settings.net_port, st);
+        opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
+        opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
     }
     opt_end();
 }

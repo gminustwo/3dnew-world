@@ -49,6 +49,7 @@ Settings g_settings = {
     .weapon_fov = FOV_GAME,
     .gyro = true,
     .stick_pointer = true,
+    .net_port = 41500,
     .stick_pointer_speed = 60.0f,
     .aniso = 16,
     .mouse_aim = true,
@@ -260,6 +261,8 @@ void settings_load(void) {
         else if (!strcmp(key, "wiimote_smooth")) g_settings.wiimote_smooth = (float)atof(val);
         else if (!strcmp(key, "gyro")) g_settings.gyro = atoi(val) != 0;
         else if (!strcmp(key, "stick_pointer")) g_settings.stick_pointer = atoi(val) != 0;
+        else if (!strcmp(key, "net_join")) snprintf(g_settings.net_join, sizeof g_settings.net_join, "%s", val);
+        else if (!strcmp(key, "net_port")) g_settings.net_port = atoi(val);
         else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
@@ -406,6 +409,7 @@ static void write_settings(void *o) {
     put(o, "fov = %d\nweapon_fov = %d\nskippable_cutscenes = %d\ngyro = %d\n", g_settings.fov, g_settings.weapon_fov,
             g_settings.skippable_cutscenes, g_settings.gyro);
     put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
+    put(o, "net_join = %s\nnet_port = %d\n", g_settings.net_join, g_settings.net_port);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
