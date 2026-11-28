@@ -717,6 +717,7 @@ static void tab_display(void) {
 
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
+extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
 
 // Gameplay (runtime/hle/motion.c), live. (PrimeRecomp's field of view, cutscene skipping, Discord status and suit
 // colors aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
@@ -729,12 +730,36 @@ static void tab_gameplay(void) {
         if (direct) snprintf(src, sizeof src, "the %s's own gyro, read beside Steam Input", direct);
         else snprintf(src, sizeof src, "%s", motion_available() ? "gyro found" : "no gyro found");
         snprintf(d, sizeof d, "Your controller's gyro is the game's motion sensor, as a Joy-Con's or a Pro "
-                              "Controller's is on the Switch: whatever the game moves by tilting the controller follows "
-                              "it.\n\nNeeds a controller with a gyro: Steam Deck, Steam Controller, DualSense, "
-                              "DualShock 4, Switch Pro Controller, Joy-Con (Xbox controllers have none). Played through "
-                              "Steam Input too: Steam's stand-in controller has no gyro, so the real one's is read "
-                              "directly, and Steam keeps the buttons and sticks.\n\nYour controller: %s.", src);
+                              "Controller's is on the Switch: hold R and the touch cursor follows where you point the "
+                              "controller (L recenters it); whatever else the game moves by tilting follows it too.\n\n"
+                              "A gyro is on the Steam Deck, Steam Controller, DualSense, DualShock 4, Switch Pro "
+                              "Controller and Joy-Con (Xbox controllers have none: Stick pointer moves the cursor "
+                              "then). Played through Steam Input too: Steam's stand-in controller has no gyro, so the "
+                              "real one's is read directly, and Steam keeps the buttons and sticks.\n\nYour controller: "
+                              "%s.", src);
         opt_toggle("Gyro", &g_settings.gyro, true, d);
+        if (!g_settings.gyro) opt_disable_next();
+        opt_toggle("Stick pointer", &g_settings.stick_pointer, true,
+                   "Hold R and the left stick moves the touch cursor (the player stands still meanwhile), with or "
+                   "without a gyro. L recenters the cursor.");
+        if (!g_settings.gyro || !g_settings.stick_pointer) opt_disable_next();
+        opt_slider("Stick pointer speed", &g_settings.stick_pointer_speed, STICK_POINTER_MIN, STICK_POINTER_MAX, 5,
+                   60, "%.0f", "How fast the left stick moves the touch cursor at full tilt.");
+    }
+    opt_section("Online co-op");
+    {
+        // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts)
+        char st[160], d[1400];
+        netplay_status(st, sizeof st);
+        snprintf(d, sizeof d,
+                 "Play the game's Local Wireless Play with friends over the internet. One of you hosts: no server.\n\n"
+                 "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your friends need your "
+                 "internet address (search \"what is my IP\"), and port %d (TCP and UDP) forwarded to this PC on your "
+                 "router - or play on the same home network, with this PC's local address.\n\n"
+                 "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
+                 "Now: %s.", g_settings.net_port, st);
+        opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
+        opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
     }
     opt_end();
 }
@@ -868,6 +893,30 @@ static void cheat_files_section(void) {
             if (opt_check(label, c.on, "", d, false)) { atmo_cheat_set(i, !c.on); settings_save(); }
         }
     }
+}
+
+// Cheats: virtual amiibo (runtime/hle/amiibo.c) - a figure touched to player 1's controller for the game to read
+extern "C" int amiibo_count(void);
+extern "C" const char *amiibo_name(int i);
+extern "C" const char *amiibo_what(int i);
+extern "C" void amiibo_touch(int i);
+extern "C" void amiibo_status(char *out, size_t n);
+static void tab_cheats(void) {
+    opt_begin("##cheats", ImGui::GetFontSize() / 34);
+    opt_section("amiibo");
+    char st[128];
+    amiibo_status(st, sizeof st);
+    for (int i = 0; i < amiibo_count(); i++) {
+        char d[900];
+        snprintf(d, sizeof d,
+                 "%s\n\nPuts a %s amiibo on player 1's controller, as on the Switch: no figure needed. Then, in a "
+                 "course or in Bowser's Fury, hold Left on the d-pad (the game's amiibo button): the game reads it as "
+                 "you do. Not in local wireless or online play.\n\nNow: %s.", amiibo_what(i), amiibo_name(i), st);
+        char label[64];
+        snprintf(label, sizeof label, "Scan %s", amiibo_name(i));
+        if (opt_button(label, d)) amiibo_touch(i);
+    }
+    opt_end();
 }
 
 extern "C" const char *rumble_output_name(void);  // runtime/hle/rumble.c
@@ -1359,10 +1408,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (Achievements, id 11: runtime/ui/achievements_ui.mm)
     static const char *names[] = {"Video", "Audio", "Mods", "", "", "Cheats", "Gameplay", "", "Controls", "Quit",
                                   "Report a bug", "Achievements"};
-    // Gameplay, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats, id 5, and Achievements, id 11, aren't shown:
-    // theirs are Metroid Prime's - Samus' upgrades, energy and hints - until 3D World's own are made. Atmosphere cheat
+    // Gameplay, Cheats, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats is 3D World's own: its amiibo.
+    // Achievements, id 11, isn't shown: its list is Metroid Prime's until 3D World's own is made. Atmosphere cheat
     // files are on the Mods tab.)
-    static const int order[] = {6, 0, 1, 8, 2, 10, 9};
+    static const int order[] = {6, 5, 0, 1, 8, 2, 10, 9};
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
         if (i != 9 || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
@@ -1465,6 +1514,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 0: tab_display(); break;
                 case 1: tab_audio(); break;
                 case 2: tab_mods(); break;
+                case 5: tab_cheats(); break;
                 case 6: tab_gameplay(); break;
                 case 8: tab_about(); break;
                 case 9: tab_quit(scale, in_game); break;

@@ -4797,12 +4797,30 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
     // are models in front of the camera with its projection in the vertex shader's first constant buffer. Boxed, they
     // came out half as wide at 32:9 (an oval lens); they fill the window as the scene does. Told apart by that
     // projection's shape: |m11 / m00| is the widened aspect (the HUD's camera: 16:9).
+    // The layouts' text and windows have the pane's own scale in that matrix too: a pane scaled unevenly - the map's
+    // speech bubbles pop in taller than wide for a few frames - read as another shape, and its draws were boxed while
+    // the rest of the bubble filled the window (the X squeezed toward the middle beside its bubble, the bubble an oval:
+    // the user's recordings, 2026-11-27). So a vertex shader once seen drawing through the widened camera is the
+    // layouts' own: its draws fill the window though their shape is off by a pane's scale (within a quarter), unless
+    // it is the plain 16:9 one.
     if ((pr->vi->cbuf_mask >> 3) & 1) {
         Range u = st.ubuf[0][0];
         if (u.addr && u.size >= 64) {
             const float *m = (const float *)(uintptr_t)u.addr;
             float want = (16.0f / 9.0f) * (pass_sx / pass_sy);
-            if (m[0] != 0 && fabsf(fabsf(m[5] / m[0]) / want - 1) < 0.01f) return false;
+            static uint64_t layout_vs[64];
+            static int n_layout_vs;
+            uint64_t vs = st.program ? st.program->stages[0].code_addr : 0;
+            float ratio = m[0] != 0 ? fabsf(m[5] / m[0]) : 0;
+            if (ratio > 0 && fabsf(ratio / want - 1) < 0.01f) {
+                int i = 0;
+                while (i < n_layout_vs && layout_vs[i] != vs) i++;
+                if (i == n_layout_vs && n_layout_vs < 64 && vs) layout_vs[n_layout_vs++] = vs;
+                return false;
+            }
+            if (ratio > want * 0.75f && ratio < want * 1.33f && fabsf(ratio / (16.0f / 9.0f) - 1) > 0.02f)
+                for (int i = 0; i < n_layout_vs; i++)
+                    if (layout_vs[i] == vs) return false;
         }
     }
     const NvnTexture *rt = st.rt.color[0];
