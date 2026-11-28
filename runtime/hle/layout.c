@@ -82,9 +82,13 @@ static inline bool in_guest(uint64_t a) { return a >= GUEST_LO && a + 0x100 < GU
 // C_WIPE: a screen transition - its pictures and windows stretched like C_WIDEN, its text moved with them, its shape
 // kept
 // C_GROW: scaled both ways about its own origin (a transition's window: see rt_pane_matrix)
-enum { C_NONE, C_MIDDLE, C_DESCEND, C_LEFT, C_RIGHT, C_WIDEN, C_ZOOM, C_WIPE, C_GROW };
+// C_SPREAD: moved out from the screen's middle as far as the window is wider, its shape kept - what points at the 3D
+// scene, which the game sees through a camera as wide as the window: where it is on its 16:9 screen is that far
+// across the window
+enum { C_NONE, C_MIDDLE, C_DESCEND, C_LEFT, C_RIGHT, C_WIDEN, C_ZOOM, C_WIPE, C_GROW, C_SPREAD };
 static const char *const cls_name[] = {"-", "middle", "its parts judged", "left side", "right side", "stretched",
-                                       "zoomed to fill", "a transition: its pictures stretched", "grown"};
+                                       "zoomed to fill", "a transition: its pictures stretched", "grown",
+                                       "spread across the window"};
 
 // Hand-placed panes, by name (and their parent's, when given): where the rules guess wrong
 typedef struct { const char *parent, *name; int cls; } Rule;
@@ -101,24 +105,33 @@ static const Rule rules[] = {
     // the menus' cursor (the cyan brackets about the button chosen): the game puts it on the button, wherever that
     // went - judged by where it is, around a button at the left it went further left than the button
     {NULL, "ParCursor", C_MIDDLE},
+    // Bowser's Fury's map (the parchment, the map and its legend printed on it, the island info, the reticle): panned
+    // and zoomed by the player, it is one picture - its parts judged each frame as they moved, they went to the sides
+    // and back, the parchment jumping and its pieces popping about (the user's recording, 2026-11-27)
+    {"RootPane", "AppearPane", C_MIDDLE},
+    // the touch cursor (R, aimed by the gyro or the left stick: runtime/hle/motion.c): the game keeps it on its 16:9
+    // screen and touches what is under it through the 3D camera, as wide as the window - left in the middle it stopped
+    // at the 16:9 picture's sides, short of what it touched
+    {NULL, "TouchEffect", C_SPREAD},
     {NULL, NULL, 0},
 };
 static int layout_rule(uint64_t parent, uint64_t p) {
     const char *n = pname(p);
-    {   // (test) LARECOMP_LAYOUT_RULE=<pane>=<middle|left|right|stretch|zoom|parts|wipe>,...: placed so instead
+    {   // (test) LARECOMP_LAYOUT_RULE=<pane>=<middle|left|right|stretch|zoom|parts|wipe|grow|spread>,...: so instead
         static char names[16][32];
         static int8_t cls[16];
         static int nr = -1;
         if (nr < 0) {
             nr = 0;
             const char *e = getenv("LARECOMP_LAYOUT_RULE");
-            static const char *const words[] = {"-", "middle", "parts", "left", "right", "stretch", "zoom", "wipe"};
+            static const char *const words[] = {"-",       "middle", "parts", "left", "right",
+                                                "stretch", "zoom",   "wipe",  "grow", "spread"};
             for (const char *q = e; q && *q && nr < 16;) {
                 const char *eq = strchr(q, '='), *end = strchr(q, ',');
                 if (!end) end = q + strlen(q);
                 if (!eq || eq > end) break;
                 snprintf(names[nr], sizeof names[nr], "%.*s", (int)(eq - q), q);
-                for (int w = 0; w < 8; w++)
+                for (int w = 0; w < 10; w++)
                     if ((int)strlen(words[w]) == (int)(end - eq - 1) && !strncmp(eq + 1, words[w], (size_t)(end - eq - 1))) cls[nr] = (int8_t)w;
                 nr++;
                 q = *end ? end + 1 : end;
@@ -136,6 +149,29 @@ static int layout_rule(uint64_t parent, uint64_t p) {
     return -1;
 }
 
+static bool g_any_spread;  // a pane was placed C_SPREAD (its descendants are looked at then: rt_pane_matrix)
+
+// The touch cursor (TouchEffect) on the game's 16:9 screen: -1..1 from the middle to the sides, y up; when it was last
+// placed (game ticks). For the stick pointer (runtime/hle/motion.c): at a side, pushing on stops turning.
+static volatile float g_touch_x, g_touch_y;
+static volatile uint64_t g_touch_tick;
+// (a window no wider than 16:9: nothing is placed, the cursor found by name)
+static void touch_note(uint64_t p) {
+    if (!in_guest(p) || strcmp(pname(p), "TouchEffect") != 0) return;
+    uint64_t root = p;
+    for (int i = 0; i < 64 && in_guest(rd64(root + P_PARENT)); i++) root = rd64(root + P_PARENT);
+    float W2 = rdf(root + P_SIZE) * 0.5f, H2 = rdf(root + P_SIZE + 4) * 0.5f;
+    extern uint64_t game_ticks_total(void);
+    const float *m = glb(p);
+    if (W2 > 100 && H2 > 100) g_touch_x = m[3] / W2, g_touch_y = m[7] / H2, g_touch_tick = game_ticks_total() + 1;
+}
+bool layout_touch_cursor(float *x, float *y) {
+    extern uint64_t game_ticks_total(void);
+    uint64_t t = g_touch_tick;
+    if (!t || game_ticks_total() + 1 > t + 3) return false;
+    *x = g_touch_x, *y = g_touch_y;
+    return true;
+}
 // Decisions, by pane address (a pane freed and another built there: told apart by its parent and vtable)
 typedef struct {
     uint64_t pane, parent, vt;
@@ -164,6 +200,18 @@ static Slot *slot_of(uint64_t p, bool make) {
     Slot *s = &slots[h & (NSLOT - 1)];  // (full: the first one reused)
     memset(s, 0, sizeof *s), s->pane = p, s->parent = parent, s->vt = vt;
     return s;
+}
+
+// a, or a pane it is in below the root, was placed C_SPREAD
+static bool spread_inside(uint64_t a, uint64_t root) {
+    bool in = false;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < 64 && in_guest(a) && a != root && !in; i++, a = rd64(a + P_PARENT)) {
+        Slot *s = slot_of(a, false);
+        in = s && s->cls == C_SPREAD;
+    }
+    pthread_mutex_unlock(&lock);
+    return in;
 }
 
 // A rectangle in the root's units (the layout's 1280x720, its middle at 0)
@@ -321,6 +369,7 @@ static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, 
         // (placed otherwise now: its matrix worked out again next time, with its children's - flag 0x10, as when its
         // translation changes)
         if (s->cls != cls) *(uint8_t *)(uintptr_t)(c + P_FLAG) |= 0x10;
+        if (cls == C_SPREAD) g_any_spread = true;
         if (s->cls != cls && log_on())
             LOG("[layout] %s / %s: %s (x %.0f .. %.0f, y %.0f .. %.0f)%s\n", pname(p), pname(c), cls_name[cls],
                 ex[i].x0, ex[i].x1, ex[i].y0, ex[i].y1, r >= 0 ? " (by name)" : "");
@@ -368,13 +417,13 @@ void rt_layout_projection(Cpu *c) {  // (tools/patches.py: just after the DrawIn
 }
 
 // After Pane::CalculateGlobalMatrix stores pane x0's matrix (tools/patches.py)
-void rt_pane_matrix(Cpu *c) {
+static void pane_matrix(Cpu *c) {
     extern double output_scale_shape(void);
     extern uint64_t game_ticks_total(void);
     float k = layout_wide() ? (float)output_scale_shape() : 1;
     if (k < 1.005f) k = 1;
     layout_projection_update(k);
-    if (k == 1) return;
+    if (k == 1) { touch_note(c->x[0]); return; }
     uint64_t p = c->x[0];
     if (!in_guest(p)) return;
     // the root (its children judged against its size) and the parent
@@ -455,6 +504,20 @@ void rt_pane_matrix(Cpu *c) {
         m[3] = rx + (m[3] - rx) * k;
         return;
     }
+    if (cls == C_SPREAD) {  // (about the screen's middle, 0: the touch cursor's layout moves its root, rx with it)
+        float *m = glb(p);
+        float H2 = rdf(root + P_SIZE + 4) * 0.5f;
+        if (W2 > 0 && H2 > 0) g_touch_x = m[3] / W2, g_touch_y = m[7] / H2, g_touch_tick = tick;
+        m[3] *= k;
+        return;
+    }
+    // inside a C_SPREAD pane (the game may move a child of it): its own offset from its parent spread too - worked
+    // out from its parent's matrix, already placed, it is where the spread puts it then
+    if (g_any_spread && cls == C_NONE && in_guest(parent) && spread_inside(parent, root)) {
+        float *m = glb(p);
+        m[3] += (k - 1) * (m[3] - glb(parent)[3]);
+        return;
+    }
     if (cls != C_LEFT && cls != C_RIGHT && cls != C_WIDEN && cls != C_ZOOM && cls != C_GROW) return;
     float *m = glb(p);
     if (cls == C_GROW) {
@@ -474,4 +537,36 @@ void rt_pane_matrix(Cpu *c) {
     int place = g_settings.hud;
     float e = place == HUD_MIDDLE ? 0 : place == HUD_21_9 ? fminf(full, W2 * ((21.0f / 9) / (16.0f / 9) - 1)) : full;
     m[3] += (cls == C_LEFT ? -e : e) * rs;
+}
+
+// (debug) LARECOMP_LOG_PANES=<from>:<to> (presented frames): each pane whose matrix this moves or stretches then -
+// its name, its parent's, the change
+void rt_pane_matrix(Cpu *c) {
+    static long from = -2, to;
+    if (from == -2) {
+        from = -1;
+        const char *e = getenv("LARECOMP_LOG_PANES");
+        if (e) sscanf(e, "%ld:%ld", &from, &to);
+    }
+    uint64_t p = c->x[0];
+    extern uint64_t vk_frame_counter(void);
+    long f = from >= 0 ? (long)vk_frame_counter() : -1;
+    if (f < from || f > to || !in_guest(p)) { pane_matrix(c); return; }
+    float before[12];
+    memcpy(before, glb(p), sizeof before);
+    pane_matrix(c);
+    const float *m = glb(p);
+    static int all = -1;
+    if (all < 0) all = getenv("LARECOMP_LOG_PANES_ALL") != NULL;
+    if (all) {
+        uint64_t parent = rd64(p + P_PARENT);
+        LOG("[panes] %ld all %s / %s (kind %d): row0 %.3f %.3f %.3f %.1f row1 %.3f %.3f %.3f %.1f row2 %.3f %.3f %.3f %.1f\n",
+            f, in_guest(parent) ? pname(parent) : "-", pname(p), pane_kind(p), m[0], m[1], m[2], m[3], m[4], m[5], m[6],
+            m[7], m[8], m[9], m[10], m[11]);
+    }
+    if (memcmp(before, m, sizeof before)) {
+        uint64_t parent = rd64(p + P_PARENT);
+        LOG("[panes] %ld %s / %s: x %.1f -> %.1f, sx %.3f -> %.3f\n", f, in_guest(parent) ? pname(parent) : "-", pname(p),
+            before[3], m[3], before[0], m[0]);
+    }
 }
