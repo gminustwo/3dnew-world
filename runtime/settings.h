@@ -93,8 +93,6 @@ typedef struct {
                          // frame)
                          // (runtime/hle/game.c); LARECOMP_FPS overrides it
     bool vsync;          // no tearing (runtime/nvn/vulkan/device.c present_mode)
-    bool preload_shaders;  // the start screen builds every shader recorded so far before PLAY (runtime/nvn/vulkan/exec.c
-                           // vk_preload_start): nothing seen before pops in when it's first drawn in a session
     bool texture_mods;   // the game's textures replaced by the files in mods/ (runtime/nvn/vulkan/texmods.c), from start
     bool dump_textures;  // each texture the game loads written to dump/textures/, named for mods/ (texmods.c)
     char mods_order[2048];     // emulator mods (runtime/mods.c): their folder names, highest priority first, '|' between

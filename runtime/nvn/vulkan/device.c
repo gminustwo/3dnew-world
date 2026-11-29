@@ -1088,7 +1088,7 @@ void ui_window_init(void) {
     pthread_create(&t, NULL, pc_saver, NULL);
     pthread_detach(t);
     vk_shader_record_init();
-    vk_preload_start();  // (Video > Pre-load shaders: while the start screen is up)
+    vk_preload_start();  // (the shader pre-load: while the start screen is up; the game waits for it)
     texmods_init();
 }
 
