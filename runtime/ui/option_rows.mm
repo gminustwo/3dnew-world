@@ -16,7 +16,6 @@ static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
 
-static const ImU32 kAccent = theme::u32(theme::mp_bright);  // (a selected choice: theme.h's pause-screen orange)
 static bool g_next_disabled;
 void opt_disable_next(void) { g_next_disabled = true; }
 static int g_indent;
@@ -37,31 +36,33 @@ void opt_begin(const char *id, float scale) {
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
     ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4 * scale));  // (rows close)
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 12 * scale));  // (as the game's pills)
     g_desc_first.clear();
 }
 
+// The rows stand in from the page's sides by this much: room for the selected pill's crescents
+static float side_room(void) { return 34 * g_scale; }
+
 void opt_section(const char *title) {
-    std::string t = title;
-    for (char &c : t) c = (char)toupper((unsigned char)c);
-    if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1) ImGui::Dummy(ImVec2(0, 10 * g_scale));
-    ImGui::TextColored(theme::mp_text_dim, "%s", t.c_str());
-    {   // (a thin line on from the heading, as the pause screens' frames run on from their titles)
-        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-        float x0 = b.x + 12 * g_scale, x1 = a.x + ImGui::GetContentRegionAvail().x, y = (a.y + b.y) * 0.5f;
-        if (x1 > x0) ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), theme::u32(theme::mp_line, 0.35f), 1.0f);
-    }
+    if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1) ImGui::Dummy(ImVec2(0, 14 * g_scale));
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_room() + 6 * g_scale);
+    float x1 = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - side_room() - 6 * g_scale;
+    w3d::heading(title, x1);  // (navy, a light line on from it)
+    ImGui::Dummy(ImVec2(0, 2 * g_scale));
 }
 
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right) or 0.
 // arrows: ◀ value ▶ (a choice of several, or a stepper): left / right step it, and the arrows click too
 // check: a check box on the right (0 unticked, 1 ticked; -1 none), the value (if any) before it
+// (labels as written: the game's buttons aren't in capitals - upper is kept for the callers, unused)
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
                bool arrows = false, int check = -1) {
+    (void)upper;
     ImGui::PushID(label);
-    if (g_indent) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + g_indent * 28 * g_scale);  // (an option of the row above)
+    // (in from the sides: the selected pill's crescents; an option of the row above further in)
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_room() + g_indent * 28 * g_scale);
     ImVec2 p = ImGui::GetCursorScreenPos();
-    float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFontSize() * 1.9f;
+    float w = ImGui::GetContentRegionAvail().x - side_room(), h = ImGui::GetFontSize() * 1.85f;
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the row's own border shows the selection)
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
@@ -94,34 +95,28 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (hov) g_desc_hover = desc ? desc : "";
     if (g_desc_first.empty() && desc) g_desc_first = desc;
 
-    // (as the game's pause screen buttons: a cut-corner box, dim orange-brown; selected, lit with a glowing outline)
+    // as the game's pause menu buttons (theme.h w3d): a white pill with a light gray edge; selected, red with white
+    // text and a cyan crescent either side. The label at the left, the value (and a check box) at the right.
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    float pad = 16 * g_scale, fs = ImGui::GetFontSize(), cut = h * 0.26f;
-    ImVec2 q(p.x + w, p.y + h);
+    float fs = ImGui::GetFontSize(), pad = h * 0.5f;
+    ImVec2 pa = p, pb(p.x + w, p.y + h);
     bool lit = hov || foc;
-    ImVec4 fill = lit && !off ? theme::mp_fill_hot : theme::mp_fill;
-    if (off) fill.w *= 0.55f;
-    theme::chamfer_fill(dl, p, q, cut, theme::u32(fill));
-    if (lit) theme::chamfer_glow(dl, p, q, cut, off ? theme::mp_line : theme::mp_bright, 2.0f * g_scale, g_scale, off ? 0.5f : 1);
-    else theme::chamfer_line(dl, p, q, cut, theme::u32(theme::mp_line, off ? 0.25f : 0.55f), 1.2f * g_scale);
-    std::string t = label;
-    if (upper)
-        for (char &c : t) c = (char)toupper((unsigned char)c);
+    ImU32 tc = w3d::pill_shape(dl, pa, pb, lit, off, w3d::pulse(), g_scale);
+    bool sel = lit && !off;  // (drawn red)
     float ty = p.y + (h - fs) * 0.5f;
-    ImU32 label_col = off ? IM_COL32(135, 110, 90, 255) : theme::u32(theme::mp_text);  // (greyed out: clearly dim)
-    dl->AddText(ImVec2(p.x + pad, ty), label_col, t.c_str());
-    float right = p.x + w - pad;  // (the value's right edge)
+    dl->AddText(ImVec2(p.x + pad, ty), sel ? w3d::white : off ? w3d::gray_off : w3d::ink, label);
+    float right = p.x + w - pad * 0.8f;  // (the value's right edge)
     if (check >= 0) {  // a check box at the right end; the value (a number, say) before it
-        float s = fs * 0.95f;
-        theme::check_box(dl, ImVec2(right - s * 0.5f, p.y + h * 0.5f), s, check > 0, lit, off, g_scale);
+        float s = fs * 0.9f;
+        w3d::check_box(dl, ImVec2(right - s * 0.5f, p.y + h * 0.5f), s, check > 0, sel, off, g_scale);
         right -= s + fs * 0.5f;
     }
-    if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
-        float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
+    if (arrows && !value.empty()) {  // < value >, drawn (the fonts have no arrow glyphs); a click on one steps
+        float aw = fs * 0.40f, gap = fs * 0.5f, cy = ty + fs * 0.52f;
         float rx = right - aw, lx = rx - gap - ImGui::CalcTextSize(value.c_str()).x - gap - aw;
-        ImU32 ac = off ? IM_COL32(135, 110, 90, 255) : lit ? theme::u32(theme::mp_bright) : theme::u32(theme::mp_line);
-        dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.75f), ImVec2(lx + aw, cy + aw * 0.75f), ac);
-        dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
+        ImU32 ac = sel ? w3d::white : off ? w3d::gray_off : w3d::red;
+        dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.8f), ImVec2(lx + aw, cy + aw * 0.8f), ac);
+        dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), ac);
         if (clicked && !off) {
             float mx = ImGui::GetIO().MousePos.x, hit = gap;
             if (mx >= lx - hit && mx <= lx + aw + hit) step = -1;
@@ -129,10 +124,9 @@ static int row(const char *label, const std::string &value, bool changed, const 
         }
         right = rx - gap;
     }
-    if (!value.empty()) {
+    if (!value.empty()) {  // (changed from the default: navy; as it was: gray)
         float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
-        dl->AddText(ImVec2(vx, ty), off ? IM_COL32(135, 110, 90, 255) : changed ? IM_COL32(255, 255, 255, 255)
-                                                                                : IM_COL32(236, 214, 184, 255), value.c_str());
+        dl->AddText(ImVec2(vx, ty), sel ? w3d::white : off ? w3d::gray_off : changed ? w3d::navy : tc, value.c_str());
     }
     ImGui::PopID();
     return step;
@@ -192,10 +186,11 @@ bool opt_radio(const char *label, bool selected, const char *desc) {
     bool off = g_next_disabled;
     bool chosen = row(label, "", false, desc) == 2;
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    float r = ImGui::GetFontSize() * 0.32f, cx = b.x - 16 * g_scale - r, cy = (a.y + b.y) * 0.5f;
+    float r = ImGui::GetFontSize() * 0.36f, cx = b.x - (b.y - a.y) * 0.4f - r, cy = (a.y + b.y) * 0.5f;
+    bool lit = !off && (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImU32 col = off ? IM_COL32(135, 110, 90, 255) : selected ? kAccent : theme::u32(theme::mp_line);
-    dl->AddCircle(ImVec2(cx, cy), r, col, 0, 2.0f);
+    ImU32 col = off ? w3d::gray_off : lit ? w3d::white : selected ? w3d::navy : IM_COL32(196, 196, 196, 255);
+    dl->AddCircle(ImVec2(cx, cy), r, col, 0, 3.0f * g_scale);
     if (selected) dl->AddCircleFilled(ImVec2(cx, cy), r * 0.55f, col);
     return chosen && !selected;
 }
@@ -226,7 +221,8 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
         return false;
     }
     ImGui::PushID(label);
-    ImGui::SetNextItemWidth(-1);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + side_room());  // (where the row's pill was)
+    ImGui::SetNextItemWidth(-side_room());
     if (focus > 0) ImGui::SetKeyboardFocusHere(), focus--;
     bool done = ui_input_text("##text", buf, cap, ImGuiInputTextFlags_EnterReturnsTrue, hint, label);
     if (ImGui::IsItemFocused()) g_desc_focus = desc ? desc : "";
@@ -245,17 +241,11 @@ void opt_end(void) {
     else if (g_desc_shown.empty()) g_desc_shown = g_desc_first;
     ImGui::SameLine(0, 0);
     ImVec2 p = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
-    float gap = 24 * g_scale;
-    {   // the description in a pause-screen panel: a cut-corner frame with the dot grid behind
+    float gap = 10 * g_scale;  // (the rows' own side room makes the rest)
+    {   // the description on a light blue-gray panel with round corners, inside the white card
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 a(p.x + gap, p.y + 2 * g_scale), b(p.x + avail.x - 2 * g_scale, p.y + avail.y - 2 * g_scale);
-        float cut = 22 * g_scale;
-        theme::chamfer_fill(dl, a, b, cut, IM_COL32(0, 0, 0, 90));
-        theme::dot_grid(dl, a, b, 22 * g_scale, theme::u32(theme::mp_line, 0.10f));
-        theme::chamfer_line(dl, a, b, cut, theme::u32(theme::mp_line, 0.70f), 1.5f * g_scale);
-        float in = 6 * g_scale;  // (a second, fainter line inside, as the game's frames)
-        theme::chamfer_line(dl, ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), cut - in * 0.4f,
-                            theme::u32(theme::mp_line, 0.22f), 1.0f);
+        dl->AddRectFilled(a, b, w3d::panel, 24 * g_scale);
     }
     ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(26 * g_scale, 18 * g_scale));
@@ -265,7 +255,7 @@ void opt_end(void) {
     ImGui::PopStyleVar();
     ImGui::SetWindowFontScale(1.3f);  // (the description reads at a glance)
     ImGui::PushTextWrapPos(0);
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::mp_text);
+    ImGui::PushStyleColor(ImGuiCol_Text, theme::text);
     ImGui::TextUnformatted(g_desc_shown.c_str());
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();
