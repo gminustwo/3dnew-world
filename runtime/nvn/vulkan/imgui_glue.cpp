@@ -68,19 +68,31 @@ extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h) {
     vi.format = VK_FORMAT_R8G8B8A8_UNORM;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageView view;
-    if (vkCreateImageView(g_vk.dev, &vi, NULL, &view) != VK_SUCCESS) return 0;
+    if (vkCreateImageView(g_vk.dev, &vi, NULL, &view) != VK_SUCCESS) { vmaDestroyImage(g_vk.vma, img, mem); return 0; }
     uint64_t id = (uint64_t)ImGui_ImplVulkan_AddTexture(vk_default_sampler(true), view, VK_IMAGE_LAYOUT_GENERAL);
-    extern void imgui_texture_remember(uint64_t id, VkImage img, int w, int h);
-    imgui_texture_remember(id, img, w, h);
+    extern void imgui_texture_remember(uint64_t id, VkImage img, VkImageView view, VmaAllocation mem, int w, int h);
+    imgui_texture_remember(id, img, view, mem, w, h);
     return id;
 }
 
-// Textures made above, for vk_imgui_texture_update (a few: the start screen's background)
-static struct { uint64_t id; VkImage img; int w, h; } g_tex[8];
-void imgui_texture_remember(uint64_t id, VkImage img, int w, int h) {
-    static int next;
-    g_tex[next % 8] = {id, img, w, h};
-    next++;
+// Textures made above (the start screen's pictures), for vk_imgui_texture_update and vk_imgui_texture_free_all
+static struct { uint64_t id; VkImage img; VkImageView view; VmaAllocation mem; int w, h; } g_tex[8];
+void imgui_texture_remember(uint64_t id, VkImage img, VkImageView view, VmaAllocation mem, int w, int h) {
+    for (auto &t : g_tex)
+        if (!t.img) { t = {id, img, view, mem, w, h}; return; }
+    LOG("[vk] more than 8 start-screen textures: one isn't freed\n");  // (still drawn; only kept to the end)
+}
+
+// Every texture made above, once the GPU is idle and ImGui's backend is shut down (the start screen handing the window
+// to the game: its pictures needn't hold video memory through the play session)
+extern "C" void vk_imgui_texture_free_all(void) {
+    vkDeviceWaitIdle(g_vk.dev);
+    for (auto &t : g_tex) {
+        if (!t.img) continue;
+        vkDestroyImageView(g_vk.dev, t.view, NULL);
+        vmaDestroyImage(g_vk.vma, t.img, t.mem);
+        t = {};
+    }
 }
 
 // New pixels for a texture vk_imgui_texture_rgba made (the start screen's movie, each of its frames): copied in the

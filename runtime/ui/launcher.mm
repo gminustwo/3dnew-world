@@ -1,8 +1,8 @@
-// Start screen, shown before the game boots (user 2026-10-08, styled after Dusklight's launcher; Metroid Prime's look
-// since 2026-10-23 - theme.h): PLAY, SETTINGS, QUIT, game-files status at the lower left. Nothing of the game ships
-// with 3DWorldRecomp: on first launch the user picks the folder with their own game files (v1.2.2), we check the main
-// module's build id, copy the files and build the game's data image; PLAY stays disabled until that worked. The
-// background is the game's own movie of Tallon IV turning in space (from the user's files), on a loop.
+// Start screen, shown before the game boots (from PrimeRecomp's; 3D World's look since 2026-11-28): Play, Settings,
+// Quit on a card like the game's own pause menu, game-files status under them. Nothing of the game ships with
+// 3DWorldRecomp: on first launch the user picks the folder with their own game files (v1.2.2), we check the main
+// module's build id, copy the files and build the game's data image; Play stays disabled until that worked. The
+// background is the game's own title pictures (from the user's files): 3D World's and Bowser's Fury's, in turn.
 //
 // Skipped with --play, LARECOMP_NO_LAUNCHER=1, or any scripted test run (LARECOMP_INPUT): tests boot straight in.
 // The in-game menu's "Quit to Start Screen" comes back here without leaving the process (runtime/main.c reboots the game).
@@ -26,9 +26,7 @@
 #include "imgui_impl_sdl3.h"
 
 extern "C" {
-#include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
-#include <libswscale/swscale.h>
+#include "tegra.h"  // (the title pictures' block-linear layout)
 #include "platform.h"
 #include "paths.h"
 #include "gamebuild.h"
@@ -49,7 +47,7 @@ void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
-void vk_imgui_texture_update(uint64_t id, const void *rgba, int w, int h);
+void vk_imgui_texture_free_all(void);
 void vk_preload_start(void);  // runtime/nvn/vulkan/exec.c: Video > Pre-load shaders
 bool vk_preload_progress(int *done, int *total);
 void vk_preload_seed_progress(int *done, int *total);  // (its first step: the shipped shader list's programs found)
@@ -143,9 +141,11 @@ static bool remove_package_setup(void) {
 // only the game code is built again, by itself on the start screen (an update changes what it's built from); a
 // Windows copy unpacked into another folder takes an earlier copy's files instead (paths.h rt_earlier_copies), and
 // its saves and settings.
+static bool launcher_test_run(void);
 static std::string g_earlier;  // that copy's data root ("" = none: this one has game files, or there's none)
 static void find_earlier_copy(void) {
     g_earlier.clear();
+    if (launcher_test_run()) return;  // (a test run takes nothing from the player's other copies)
     if (check_copied_files(g_root) != "No game files") return;
     char roots[8][1100];
     int n = rt_earlier_copies(roots, 8);
@@ -418,7 +418,10 @@ static void prepare_game(void) {
 check:
     {
         std::string detail, why = check_game_files(g_root, &detail);
-        if (why.empty()) set_job("Game files ready."), rt_note_copy();
+        if (why.empty()) {
+            set_job("Game files ready.");
+            if (!launcher_test_run()) rt_note_copy();  // (a test run isn't one of the player's copies)
+        }
         else set_failure(why.find("version") != std::string::npos ? FAIL_VERSION : FAIL_MISSING, detail);
     }
 done:
@@ -513,141 +516,224 @@ static void SDLCALL picked(void *, const char *const *files, int) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// ------------------------------------------------------------------ background: the game's Tallon IV movie
-// Metroid Prime's movies sit in its UI archive (romfs/UI/MPR1/UIMP1.pak) as plain MP4s. The start screen plays the
-// one of Tallon IV turning in space (12.7 s, 1600 x 900) on a loop, muted, at 960 x 540 and its own 60 frames a second
-// (it sits under the shadow banners; at 30, every other frame, it stuttered: issues #18, #33). Found by its MP4 boxes and its size (about 16 MB), copied once to
-// cache/start_bg.mp4. (The red title-menu loop isn't stored that way.)
-static uint64_t g_bg;  // ImGui texture id (Vulkan descriptor set)
-#define BG_TEXID ((ImTextureID)g_bg)
-enum { BG_W = 960, BG_H = 540 };
-static int g_bg_w, g_bg_h;
+// ------------------------------------------------------------------ background: the game's own title pictures
+// 3D World + Bowser's Fury has no movies (romfs: layouts, models, effects, sound). Its title screen's archive,
+// romfs/LayoutData/RCS_TopMenu.szs, holds a picture of each game, as the game shows them: Super Mario 3D World's key
+// art (its logo in it, 1920 x 1080) and Bowser's Fury's (1920 x 1818, panned), with Bowser's Fury's logo (684 x 432)
+// laid over it. Read from the player's own files once they're set up: Yaz0 -> SARC -> layout.lyarc (SARC) -> its BNTX,
+// whose textures are RGBA8 in the GPU's block-linear layout. Decoded on a thread (about a tenth of a second), then the
+// start screen shows them in turn, each slowly zooming or panning, crossfading - after PrimeRecomp's Tallon IV movie.
+enum { ART_3DW, ART_BF, ART_BF_LOGO, ART_N };
+static const char *const ART_NAMES[ART_N] = {"SKPTitle3DWorld01", "SKPTitleSingleMode", "SKPTitleSingleModeLogo"};
+struct ArtPic { std::vector<uint8_t> rgba; int w = 0, h = 0; uint64_t tex = 0; };
 static struct {
-    AVFormatContext *fmt;
-    AVCodecContext *cc;
-    SwsContext *sws;
-    AVPacket *pkt;
-    AVFrame *fr;
-    int si;
-    double t0, shown;  // when the loop started (seconds), the frame time on screen
-    double frame;      // a frame's time (the stream's frame rate)
-    std::vector<uint8_t> rgba;
-} g_mv;
+    std::atomic<int> state{0};  // 0 not asked, 1 decoding, 2 decoded (pixels here), 3 none (missing / unreadable)
+    ArtPic pic[ART_N];
+    bool shown;                 // drawn (game files set up); cleared when they're gone
+    double t0;                  // when the textures were made (the fade-in and the turns start there)
+    pthread_t th;
+} g_art;
 
-// cache/start_bg.mp4, copied out of the UI archive the first time ("" if it isn't there)
-static std::string bg_movie_file(void) {
-    std::string out = std::string(rt_data_root()) + "/cache/start_bg.mp4";
-    struct stat st;
-    if (stat(out.c_str(), &st) == 0 && st.st_size > 1000000) return out;
-    std::vector<uint8_t> d;
-    FILE *f = fopen((g_root + "/romfs/UI/MPR1/UIMP1.pak").c_str(), "rb");
-    if (!f) return "";
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n > 0 && n < (512l << 20)) {
-        d.resize((size_t)n);
-        if (fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
-    }
-    fclose(f);
-    auto be32 = [&](size_t o) { return (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3]; };
-    for (size_t i = 4; i + 8 <= d.size(); i++) {
-        if (memcmp(&d[i], "ftypisom", 8)) continue;
-        size_t start = i - 4, off = start;  // top-level boxes: ftyp, moov, mdat, free...
-        while (off + 8 <= d.size()) {
-            uint32_t sz = be32(off);
-            const char *ty = (const char *)&d[off + 4];
-            if (sz < 8 || (memcmp(ty, "ftyp", 4) && memcmp(ty, "moov", 4) && memcmp(ty, "mdat", 4) && memcmp(ty, "free", 4)))
-                break;
-            off += sz;
+static uint32_t rd16(const uint8_t *p, bool le) { return le ? p[0] | p[1] << 8 : p[0] << 8 | p[1]; }
+static uint32_t rd32(const uint8_t *p, bool le) {
+    return le ? p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24 : (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+static uint64_t rd64le(const uint8_t *p) { return rd32(p, true) | (uint64_t)rd32(p + 4, true) << 32; }
+
+// Yaz0 (Nintendo's LZ77): in -> out, false if it's not Yaz0 or is cut short
+static bool yaz0_decode(const std::vector<uint8_t> &in, std::vector<uint8_t> &out) {
+    if (in.size() < 16 || memcmp(in.data(), "Yaz0", 4)) return false;
+    size_t n = rd32(&in[4], false), s = 16, o = 0;
+    if (n > (256u << 20)) return false;
+    out.assign(n, 0);
+    while (o < n) {
+        if (s >= in.size()) return false;
+        uint8_t code = in[s++];
+        for (int b = 0; b < 8 && o < n; b++, code <<= 1) {
+            if (code & 0x80) {  // (a literal byte)
+                if (s >= in.size()) return false;
+                out[o++] = in[s++];
+                continue;
+            }
+            if (s + 1 >= in.size()) return false;  // (a copy: distance 1..4096, length 3..273)
+            uint32_t b1 = in[s], b2 = in[s + 1];
+            s += 2;
+            size_t dist = ((b1 & 0xF) << 8 | b2) + 1, len = b1 >> 4;
+            if (!len) {
+                if (s >= in.size()) return false;
+                len = in[s++] + 0x12;
+            } else len += 2;
+            if (dist > o || len > n - o) return false;
+            for (size_t i = 0; i < len; i++, o++) out[o] = out[o - dist];
         }
-        size_t len = off - start;
-        if (len > 15000000 && len < 18000000 && off <= d.size()) {  // (Tallon IV: 16.3 MB; the others differ a lot)
-            mkdir((std::string(rt_data_root()) + "/cache").c_str(), 0755);
-            FILE *o = fopen(out.c_str(), "wb");
-            bool ok = o && fwrite(&d[start], 1, len, o) == len;
-            if (o) fclose(o);
-            fprintf(stderr, "[launcher] background movie: %zu bytes at %#zx of UIMP1.pak%s\n", len, start, ok ? "" : " (not saved)");
-            return ok ? out : "";
-        }
-        i = off > i ? off - 1 : i;
     }
-    fprintf(stderr, "[launcher] background movie not found in UIMP1.pak\n");
-    return "";
+    return true;
 }
 
-static void bg_close(void) {
-    if (g_mv.sws) sws_freeContext(g_mv.sws);
-    if (g_mv.fr) av_frame_free(&g_mv.fr);
-    if (g_mv.pkt) av_packet_free(&g_mv.pkt);
-    if (g_mv.cc) avcodec_free_context(&g_mv.cc);
-    if (g_mv.fmt) avformat_close_input(&g_mv.fmt);
-    g_mv.sws = NULL;
+// A SARC archive's file: the one named want, or (want "*.ext") the first ending in .ext; its bytes' offset and size
+static bool sarc_find(const uint8_t *d, size_t n, const char *want, size_t *at, size_t *len) {
+    if (n < 0x14 || memcmp(d, "SARC", 4)) return false;
+    bool le = d[6] == 0xFF && d[7] == 0xFE;
+    size_t sfat = rd16(d + 4, le), data = rd32(d + 0xC, le);
+    if (sfat + 12 > n || memcmp(d + sfat, "SFAT", 4)) return false;
+    size_t nodes = rd16(d + sfat + 6, le), names = sfat + 12 + nodes * 16 + 8;  // (the SFNT header: 8 bytes)
+    if (names > n) return false;
+    bool suffix = want[0] == '*';
+    size_t wl = strlen(want + suffix);
+    for (size_t i = 0; i < nodes; i++) {
+        const uint8_t *e = d + sfat + 12 + i * 16;
+        uint32_t attr = rd32(e + 4, le), b = rd32(e + 8, le), end = rd32(e + 12, le);
+        if (!(attr & 0x01000000)) continue;  // (no name)
+        size_t no = names + (size_t)(attr & 0xFFFF) * 4;
+        if (no >= n) continue;
+        const char *nm = (const char *)d + no;
+        size_t nl = strnlen(nm, n - no);
+        bool match = suffix ? nl >= wl && !memcmp(nm + nl - wl, want + 1, wl) : nl == wl && !memcmp(nm, want, wl);
+        if (!match || b > end || data + end > n) continue;
+        *at = data + b, *len = end - b;
+        return true;
+    }
+    return false;
 }
 
+// A BNTX's RGBA8 texture by name (the part before its '^'), deswizzled into pic; false if it isn't there or isn't RGBA8
+static bool bntx_rgba(const uint8_t *d, size_t n, const char *name, ArtPic *pic) {
+    for (size_t i = 0; i + 0x78 <= n; i++) {
+        if (memcmp(d + i, "BRTI", 4)) continue;
+        const uint8_t *t = d + i;
+        uint32_t fmt = rd32(t + 0x1C, true), w = rd32(t + 0x24, true), h = rd32(t + 0x28, true), blk = rd32(t + 0x34, true);
+        uint64_t name_off = rd64le(t + 0x60), ptrs = rd64le(t + 0x70);
+        if (name_off + 2 > n || ptrs + 8 > n) continue;
+        size_t nl = rd16(d + name_off, true);
+        if (name_off + 2 + nl > n) continue;
+        std::string nm((const char *)d + name_off + 2, nl);
+        if (nm.substr(0, nm.find('^')) != name) continue;
+        uint64_t at = rd64le(d + ptrs);
+        // (RGBA8: 0x0b01 / 0x0b06 sRGB - the bytes go to the screen as they are, like the game's sRGB sampling)
+        if ((fmt >> 8) != 0x0b || !w || !h || w > 4096 || h > 4096 || blk > 5) return false;
+        uint64_t rows = 8ull << blk, pitch = ((uint64_t)w * 4 + 63) / 64 * 64;  // (GOBs: 64 bytes x 8 rows)
+        if (at + pitch * ((h + rows - 1) / rows * rows) > n) return false;
+        pic->rgba.resize((size_t)w * h * 4);
+        tegra_deswizzle(d + at, pic->rgba.data(), w, h, 1, 4, blk, 0);
+        pic->w = (int)w, pic->h = (int)h;
+        return true;
+    }
+    return false;
+}
+
+static void *art_thread(void *arg) {
+    std::string path = *(std::string *)arg + "/romfs/LayoutData/RCS_TopMenu.szs";
+    delete (std::string *)arg;
+    std::vector<uint8_t> szs, sarc;
+    if (FILE *f = fopen(path.c_str(), "rb")) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n > 0 && n < (64l << 20)) {
+            szs.resize((size_t)n);
+            if (fread(szs.data(), 1, szs.size(), f) != szs.size()) szs.clear();
+        }
+        fclose(f);
+    }
+    size_t at, len, bat, blen;
+    int got = 0;
+    if (yaz0_decode(szs, sarc) && sarc_find(sarc.data(), sarc.size(), "layout.lyarc", &at, &len) &&
+        sarc_find(sarc.data() + at, len, "*.bntx", &bat, &blen))
+        for (int i = 0; i < ART_N; i++) got += bntx_rgba(sarc.data() + at + bat, blen, ART_NAMES[i], &g_art.pic[i]);
+    fprintf(stderr, "[launcher] title pictures: %d of %d from RCS_TopMenu.szs%s\n", got, ART_N,
+            szs.empty() ? " (not found)" : "");
+    g_art.state = g_art.pic[ART_3DW].w || g_art.pic[ART_BF].w ? 2 : 3;
+    return NULL;
+}
+
+// Game files set up: show the title pictures (decoded the first time, on a thread)
 static void load_background(void) {
-    bg_close();
-    std::string path = bg_movie_file();
-    if (path.empty() || avformat_open_input(&g_mv.fmt, path.c_str(), NULL, NULL) < 0) return;
-    g_mv.si = av_find_best_stream(g_mv.fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
-    const AVCodec *codec = g_mv.si >= 0 && avformat_find_stream_info(g_mv.fmt, NULL) >= 0
-                               ? avcodec_find_decoder(g_mv.fmt->streams[g_mv.si]->codecpar->codec_id) : NULL;
-    if (!codec) { bg_close(); return; }
-    g_mv.cc = avcodec_alloc_context3(codec);
-    avcodec_parameters_to_context(g_mv.cc, g_mv.fmt->streams[g_mv.si]->codecpar);
-    if (avcodec_open2(g_mv.cc, codec, NULL) != 0) { bg_close(); return; }
-    g_mv.pkt = av_packet_alloc();
-    g_mv.fr = av_frame_alloc();
-    g_mv.rgba.assign((size_t)BG_W * BG_H * 4, 0);
-    AVStream *st = g_mv.fmt->streams[g_mv.si];
-    double fps = av_q2d(st->avg_frame_rate) > 0 ? av_q2d(st->avg_frame_rate) : av_q2d(st->r_frame_rate);
-    g_mv.frame = 1.0 / (fps >= 10 && fps <= 120 ? fps : 30);
-    g_mv.t0 = SDL_GetTicksNS() / 1e9;
-    g_mv.shown = -1;
+    g_art.shown = true;
+    int idle = 0;
+    if (!g_art.state.compare_exchange_strong(idle, 1)) return;
+    if (pthread_create(&g_art.th, NULL, art_thread, new std::string(g_root)) == 0) pthread_detach(g_art.th);
+    else g_art.state = 3;
 }
 
-// One decoded frame into g_mv.rgba (false at the end)
-static bool bg_decode(double *t) {
-    AVStream *st = g_mv.fmt->streams[g_mv.si];
-    for (;;) {
-        if (avcodec_receive_frame(g_mv.cc, g_mv.fr) == 0) {
-            *t = g_mv.fr->best_effort_timestamp * av_q2d(st->time_base);
-            return true;
-        }
-        if (av_read_frame(g_mv.fmt, g_mv.pkt) < 0) return false;
-        if (g_mv.pkt->stream_index == g_mv.si) avcodec_send_packet(g_mv.cc, g_mv.pkt);
-        av_packet_unref(g_mv.pkt);
-    }
-}
+// Game files gone: back to the plain backdrop
+static void bg_close(void) { g_art.shown = false; }
 
-// Each start-screen frame: the movie frame for now, at most the movie's frame rate (from the start at the end)
+// Each start-screen frame: the decoded pictures into textures (once)
 static void bg_update(void) {
-    if (!g_mv.cc) return;
-    double now = SDL_GetTicksNS() / 1e9 - g_mv.t0, t = 0;
-    // (the next frame from half a frame before its time: at 60 Hz a frame's own time would fall on the refresh, and
-    // the timer's jitter held one and skipped the next now and then)
-    if (g_mv.shown >= 0 && now < g_mv.shown + g_mv.frame / 2) return;
-    bool got = false;
-    for (int guard = 0; guard < 8; guard++) {  // (catch up: skip frames older than now)
-        if (!bg_decode(&t)) {
-            av_seek_frame(g_mv.fmt, g_mv.si, 0, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(g_mv.cc);
-            g_mv.t0 = SDL_GetTicksNS() / 1e9, now = 0, g_mv.shown = -1;
-            continue;
+    if (g_art.state != 2) return;
+    for (ArtPic &p : g_art.pic)
+        if (p.w && !p.tex) {
+            p.tex = vk_imgui_texture_rgba(p.rgba.data(), p.w, p.h);
+            std::vector<uint8_t>().swap(p.rgba);
         }
-        got = true;
-        if (t >= now - g_mv.frame / 2) break;
+    if (!g_art.t0) {  // (test: LARECOMP_LAUNCHER_ART_T=<seconds> - start that far into the turns)
+        const char *e = getenv("LARECOMP_LAUNCHER_ART_T");
+        g_art.t0 = SDL_GetTicksNS() / 1e9 - (e ? atof(e) : 0);
     }
-    if (!got) return;
-    g_mv.shown = t;
-    g_mv.sws = sws_getCachedContext(g_mv.sws, g_mv.fr->width, g_mv.fr->height, (AVPixelFormat)g_mv.fr->format, BG_W, BG_H,
-                                    AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
-    uint8_t *dst[1] = {g_mv.rgba.data()};
-    int dst_ls[1] = {BG_W * 4};
-    sws_scale(g_mv.sws, g_mv.fr->data, g_mv.fr->linesize, 0, g_mv.fr->height, dst, dst_ls);
-    if (!g_bg) g_bg = vk_imgui_texture_rgba(g_mv.rgba.data(), BG_W, BG_H);
-    else vk_imgui_texture_update(g_bg, g_mv.rgba.data(), BG_W, BG_H);
-    g_bg_w = BG_W, g_bg_h = BG_H;
+}
+
+// The start screen handing the window to the game: textures gone with the backend (next time: made again)
+static void bg_release(void) {
+    vk_imgui_texture_free_all();
+    if (g_art.state == 1) return;  // (still decoding: the thread fills pic, bg_update makes the textures later)
+    for (ArtPic &p : g_art.pic) p = ArtPic();
+    g_art.state = 0, g_art.t0 = 0, g_art.shown = false;
+}
+
+// The part of a w x h picture covering the window (cropped, never stretched) at zoom z >= 1, centred on (fx, fy)
+// (0..1 of the picture), kept inside it
+static void cover_uv(float w, float h, ImVec2 ds, float z, float fx, float fy, ImVec2 *uv0, ImVec2 *uv1) {
+    float ia = w / h, wa = ds.x / ds.y, uw = 1, vh = 1;
+    if (wa > ia) vh = ia / wa;
+    else uw = wa / ia;
+    uw /= z, vh /= z;
+    float u0 = fminf(fmaxf(fx - uw / 2, 0), 1 - uw), v0 = fminf(fmaxf(fy - vh / 2, 0), 1 - vh);
+    *uv0 = ImVec2(u0, v0), *uv1 = ImVec2(u0 + uw, v0 + vh);
+}
+static float smooth01(float x) { x = fminf(fmaxf(x, 0), 1); return x * x * (3 - 2 * x); }
+
+// The backdrop: the title pictures in turn (12 s each, 1.8 s crossfades; 3D World's slowly zooming in, Bowser's Fury's
+// panning down from the lightning to Mario and Bowser Jr., its logo top right), or - no game files - the sky blue of the
+// game's menus with rows of soft dots
+static void backdrop_draw(ImDrawList *bg, ImVec2 o, ImVec2 ds) {
+    ImVec2 e(o.x + ds.x, o.y + ds.y);
+    bg->AddRectFilledMultiColor(o, e, IM_COL32(40, 132, 222, 255), IM_COL32(40, 132, 222, 255), IM_COL32(150, 210, 255, 255),
+                                IM_COL32(150, 210, 255, 255));
+    float step = ds.y / 14, r = step * 0.16f;
+    for (int row = 0; o.y + row * step < e.y + step; row++)
+        for (float x = o.x + (row & 1) * step * 0.5f; x < e.x + step; x += step)
+            bg->AddCircleFilled(ImVec2(x, o.y + row * step), r, IM_COL32(255, 255, 255, 26), 12);
+    ArtPic &a = g_art.pic[ART_3DW], &b = g_art.pic[ART_BF];
+    if (!g_art.shown || !g_art.t0 || (!a.tex && !b.tex)) return;
+    double t = SDL_GetTicksNS() / 1e9 - g_art.t0;
+    const double hold = 12, fade = 1.8, turn = hold + fade;
+    int n = (a.tex ? 1 : 0) + (b.tex ? 1 : 0);
+    ArtPic *order[2] = {a.tex ? &a : &b, &b};
+    float in = smooth01((float)(t / 0.8));  // (the first one fades in over the plain backdrop)
+    auto draw = [&](ArtPic *p, double since, float alpha) {  // since: seconds since it began coming in
+        float prog = (float)(since / (hold + 2 * fade)), z, fx = 0.5f, fy;
+        if (p == &a) z = 1.0f + 0.07f * smooth01(prog), fy = 0.45f;   // (in on the logo and Cat Mario)
+        else z = 1.03f, fy = 0.05f + 0.9f * smooth01(prog);           // (the tall picture: top to bottom)
+        ImVec2 uv0, uv1;
+        cover_uv((float)p->w, (float)p->h, ds, z, fx, fy, &uv0, &uv1);
+        bg->AddImage((ImTextureID)p->tex, o, e, uv0, uv1, IM_COL32(255, 255, 255, (int)(alpha * 255)));
+        ArtPic &logo = g_art.pic[ART_BF_LOGO];
+        if (p == &b && logo.tex) {  // (as the game lays it on the picture: top right, a little shadow under)
+            float lh = ds.y * 0.27f, lw = lh * logo.w / logo.h, m = ds.y * 0.05f;
+            ImVec2 la(e.x - m - lw, o.y + m * 0.8f), lb(e.x - m, o.y + m * 0.8f + lh);
+            bg->AddImage((ImTextureID)logo.tex, la, lb, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(alpha * 255)));
+        }
+    };
+    if (n == 1) {  // (one picture: it just zooms in and out)
+        double c = fmod(t, 2 * hold);
+        draw(order[0], c < hold ? c : 2 * hold - c, in);
+        return;
+    }
+    long k = (long)(t / turn);
+    double u = t - k * turn;
+    ArtPic *cur = order[k & 1], *next = order[(k + 1) & 1];
+    draw(cur, u + (k ? fade : 0), in);
+    if (u > hold) draw(next, u - hold, smooth01((float)((u - hold) / fade)));
 }
 
 // ------------------------------------------------------------------ screen
@@ -655,86 +741,137 @@ static ImFont *g_font_title, *g_font_menu, *g_font_small;
 enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 
-// A big menu line: cyan + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
-static bool g_menu_small;  // sub pages: buttons in the small font
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
-bool menu_window_header(float scale, ImFont *title_font);  // menu.mm
+bool menu_window_header(float scale, ImFont *title_font, const char *title);  // menu.mm
 bool menu_key_event(const SDL_Event *e, void (*emit)(ImGuiKey key, bool down, void *ctx), void *ctx);  // menu.mm
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window);
 extern "C" int g_start_screen;  // runtime/hle/game.c: the start screen is up (no game loaded: don't read its memory)
-static float g_menu_gap = 0.35f;  // space under each item, in line heights
 
-// The first PLAY ever (settings.menu_tip_seen): a note on opening the 3DWorldRecomp menu in game (it isn't obvious),
+// ---- the start screen's look: 3D World's pause menu (theme.h w3d). k: the scale, 1 at 1080 lines.
+static float ui_k(void) { return ImGui::GetIO().DisplaySize.y / 1080.0f; }
+// The loaded font for text px tall: the smallest at least about that size (text drawn far from its font's own size
+// goes thin when much smaller, blurry when larger - the 5120 x 2160 window's header)
+static ImFont *font_at(float px) {
+    for (ImFont *f : {g_font_small, g_font_menu, g_font_title})
+        if (f && f->FontSize >= px * 0.9f) return f;
+    return g_font_title;
+}
+
+// A pill button at the cursor, w x h, its label in the menu font at size fs. Lit (red, crescents) while it has the
+// keyboard / controller focus; moving the mouse over one moves the focus there, so only one is ever lit. True when
+// pressed (click, Enter, the controller's confirm button).
+static bool pill_button(const char *label, float w, float h, float fs, bool enabled = true) {
+    float k = ui_k();
+    ImGui::BeginDisabled(!enabled);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::PushID(label);
+    // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the pill shows the selection, not ImGui's box)
+    bool clicked = ImGui::InvisibleButton("##b", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
+    ImGui::PopStyleColor();
+    ImGuiIO &io = ImGui::GetIO();
+    bool lit = ImGui::IsItemFocused();
+    if (!lit && ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0))
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), lit = true;
+    ImGui::PopID();
+    float pulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 4.5f);
+    w3d::pill(ImGui::GetWindowDrawList(), at, ImVec2(at.x + w, at.y + h), lit, !enabled, pulse, k, font_at(fs), fs, label);
+    ImGui::EndDisabled();
+    return clicked;
+}
+
+// A popup in that look: white with round corners, a navy header with the title, gray text. popup_begin: true when
+// open (then popup_end after its contents).
+static bool popup_begin(const char *id, const char *title, float width) {
+    float k = ui_k();
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.9f, width * k), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(48 * k, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 30 * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(1, 1, 1, 1));
+    bool open = ImGui::BeginPopupModal(id, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    if (!open) return false;
+    ImGui::PushFont(g_font_small);
+    ImGui::SetWindowFontScale(1.05f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::ink));
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(w3d::gray));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetWindowPos();
+    float w = ImGui::GetWindowWidth(), hh = 96 * k, fs = 50 * k;
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + hh), w3d::navy, 30 * k, ImDrawFlags_RoundCornersTop);
+    w3d::zigzag(dl, p.x + 9 * k, p.x + w - 9 * k, p.y + hh, w3d::navy, k);
+    ImFont *tf = font_at(fs);
+    ImVec2 ts = tf->CalcTextSizeA(fs, FLT_MAX, 0, title);
+    w3d::title_text(dl, tf, fs, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (hh - ts.y) * 0.5f), title, k);
+    ImGui::Dummy(ImVec2(0, hh + 22 * k));
+    return true;
+}
+static void popup_end(void) {
+    ImGui::Dummy(ImVec2(0, 34 * ui_k()));
+    ImGui::PopStyleColor(2);
+    ImGui::SetWindowFontScale(1);
+    ImGui::PopFont();
+    ImGui::EndPopup();
+}
+// buttons side by side in a popup, centered (n of them, each w wide)
+static void popup_buttons_at(int n, float w) {
+    float k = ui_k(), gap = 34 * k, total = n * w + (n - 1) * gap;
+    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
+}
+
+// The first Play ever (settings.menu_tip_seen): a note on opening the 3DWorldRecomp menu in game (it isn't obvious),
 // OK starts the game. Returns true once OK is pressed. (LAS Recomp asked "authentic 16:9 or unlocked?" first; the
 // Aspect ratio setting only matters on windows wider than 16:9, so that isn't asked.)
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
 static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update)
-static bool menu_tip(float s) {
+static bool menu_tip(float) {
     bool go = false;
-    ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, 760 * s), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::panel);
-    bool open = ImGui::BeginPopupModal("##menutip", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    if (open) {
-        ImGui::SetWindowFontScale(1.25f);
-        // both sticks pressed in first (Steam keeps the home button for its overlay), then the home button
-        static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
-        static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted("3DWorldRecomp has its own menu: field of view, gyro aiming, resolution, controls and more.");
-        ImGui::Spacing();
-        int fam = bind_label_family() % 3;
-        ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14 * s));
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
-            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
-            g_settings.menu_tip_seen = true;
-            settings_save();
-            ImGui::CloseCurrentPopup();
-            go = true;
-        }
-        ImGui::EndPopup();
+    if (!popup_begin("##menutip", "Before you play", 860)) return false;
+    float k = ui_k();
+    // both sticks pressed in first (Steam keeps the home button for its overlay), then the home button
+    static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
+    static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted("3DWorldRecomp has its own menu: field of view, gyro aiming, resolution, controls and more.");
+    ImGui::Spacing();
+    int fam = bind_label_family() % 3;
+    ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 26 * k));
+    popup_buttons_at(1, 260 * k);
+    bool ok = pill_button("OK", 260 * k, 64 * k, 34 * k);
+    ImGui::SetItemDefaultFocus();  // (the last item: OK)
+    if (ok || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
+        g_settings.menu_tip_seen = true;
+        settings_save();
+        ImGui::CloseCurrentPopup();
+        go = true;
     }
+    popup_end();
     return go;
 }
 
-// The start screen's UPDATE item (issue #36, runtime/update.c): what's new, then Update now (installed here, then
+// The start screen's Update item (issue #36, runtime/update.c): what's new, then Update now (installed here, then
 // restarted) or, where this copy can't install it, the release page
-static void update_popup(float s) {
-    ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.85f, 900 * s), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::panel);
-    bool open = ImGui::BeginPopupModal("##update", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-    if (!open) return;
+static void update_popup(float) {
     UpdateInfo u;
-    char msg[300];
+    char msg[300], title[80];
     int st = update_state(&u, NULL, msg, sizeof msg);
-    ImGui::SetWindowFontScale(1.15f);
-    ImGui::PushFont(g_font_menu);
-    ImGui::TextColored(theme::heading, "3DWorldRecomp %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
-    ImGui::PopFont();
+    snprintf(title, sizeof title, "3DWorldRecomp %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
+    if (!popup_begin("##update", title, 980)) return;
+    float k = ui_k();
     ImGui::PushTextWrapPos(0);
     if (u.name[0]) ImGui::TextUnformatted(u.name);
     ImGui::Spacing();
     if (st == UPD_FAILED) {
-        ImGui::TextColored(theme::warn, "%s", msg);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(w3d::warn), "%s", msg);
         ImGui::TextDisabled("3DWorldRecomp is as it was. The release page has the download.");
     } else {
         for (int i = 0; i < u.nnews; i++) ImGui::BulletText("%s", u.news[i]);
@@ -743,106 +880,57 @@ static void update_popup(float s) {
                                        : "Download it from the release page (this copy can't update itself).");
     }
     ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 14 * s));
-    float bw = 260 * s, bh = 44 * s;
-    if (st == UPD_AVAILABLE && u.installs) {
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Update now", ImVec2(bw, bh))) update_install_start(), ImGui::CloseCurrentPopup();
-        ImGui::SameLine();
+    ImGui::Dummy(ImVec2(0, 26 * k));
+    float bw = 250 * k, bh = 64 * k, fs = 32 * k;
+    bool install = st == UPD_AVAILABLE && u.installs;
+    popup_buttons_at(install ? 3 : 2, bw);
+    if (install) {
+        bool now = pill_button("Update now", bw, bh, fs);
+        ImGui::SetItemDefaultFocus();  // (the last item: Update now)
+        if (now) update_install_start(), ImGui::CloseCurrentPopup();
+        ImGui::SameLine(0, 34 * k);
     }
-    if (ImGui::Button(u.installs && st != UPD_FAILED ? "Release notes" : "Open the release page", ImVec2(bw, bh)))
-        SDL_OpenURL(u.page);
-    ImGui::SameLine();
-    if (ImGui::Button("Not now", ImVec2(bw * 0.7f, bh)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+    if (pill_button(u.installs && st != UPD_FAILED ? "Release notes" : "Release page", bw, bh, fs)) SDL_OpenURL(u.page);
+    ImGui::SameLine(0, 34 * k);
+    if (pill_button("Not now", bw, bh, fs) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    popup_end();
 }
 
-// Start-screen text: a soft drop shadow, then the text with a top-to-bottom colour gradient (top == bottom: flat)
-static void text_fx(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 top, ImU32 bottom, const char *t,
-                    float shadow) {
-    if (shadow > 0)
-        for (float d : {shadow, shadow * 0.5f}) dl->AddText(font, size, ImVec2(p.x + d, p.y + d), IM_COL32(0, 6, 14, 130), t);
-    int v0 = dl->VtxBuffer.Size;
-    dl->AddText(font, size, p, top, t);
-    if (top == bottom) return;
-    float y0 = p.y + size * 0.2f, y1 = p.y + size * 0.85f;
-    for (int i = v0; i < dl->VtxBuffer.Size; i++) {
-        float f = (dl->VtxBuffer[i].pos.y - y0) / (y1 - y0);
-        f = f < 0 ? 0 : f > 1 ? 1 : f;
-        ImVec4 a = ImGui::ColorConvertU32ToFloat4(top), b = ImGui::ColorConvertU32ToFloat4(bottom);
-        dl->VtxBuffer[i].col = ImGui::ColorConvertFloat4ToU32(ImVec4(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
-                                                                     a.z + (b.z - a.z) * f, a.w + (b.w - a.w) * f));
+// The confirm prompt, as the game's control bar shows one, for the controller in use (or the keyboard's Enter): a
+// round button with its letter (PlayStation: a cross), then the word. right: where it ends; returns where it starts.
+static float prompt_draw(ImDrawList *dl, float right, float cy, const char *word) {
+    float k = ui_k(), fs = 31 * k, r = 18 * k;
+    ImFont *f = font_at(fs);
+    ImVec2 ws = f->CalcTextSizeA(fs, FLT_MAX, 0, word);
+    float x = right - ws.x;
+    dl->AddText(f, fs, ImVec2(x, cy - ws.y * 0.5f), w3d::white, word);
+    x -= 12 * k;
+    int npads = 0, fam = 0;
+    if (const char *t = getenv("LARECOMP_LAUNCHER_PAD")) npads = 1, fam = atoi(t);  // (test: as if that family's)
+    else if (!launcher_test_run()) SDL_free(SDL_GetGamepads(&npads)), fam = bind_label_family();
+    if (npads <= 0) {  // (no controller: Enter on a key cap)
+        float ks = fs * 0.78f;
+        ImVec2 ts = f->CalcTextSizeA(ks, FLT_MAX, 0, "Enter");
+        float kw = ts.x + 22 * k;
+        dl->AddRectFilled(ImVec2(x - kw, cy - r), ImVec2(x, cy + r), IM_COL32(248, 248, 248, 255), 8 * k);
+        dl->AddText(f, ks, ImVec2(x - kw + 11 * k, cy - ts.y * 0.5f), w3d::ink, "Enter");
+        return x - kw;
     }
-}
-
-// Text with extra space between the letters (the title's REMASTERED / RECOMPILED), shadowed; returns its width
-static float text_spaced(ImDrawList *dl, ImFont *font, float size, ImVec2 p, ImU32 col, const char *t, float spacing,
-                         float shadow) {
-    float x = p.x;
-    for (const char *c = t; *c; c++) {
-        char ch[2] = {*c, 0};
-        if (shadow > 0) dl->AddText(font, size, ImVec2(x + shadow, p.y + shadow), IM_COL32(0, 6, 14, 150), ch);
-        dl->AddText(font, size, ImVec2(x, p.y), col, ch);
-        x += font->CalcTextSizeA(size, FLT_MAX, 0, ch).x + (c[1] ? spacing : 0);
+    // (fam: 0 Nintendo, 1 Xbox, 2 PlayStation, 3 GameCube - A confirms, on PlayStation the cross)
+    ImVec2 c(x - r, cy);
+    dl->AddCircleFilled(c, r, fam == 1 ? IM_COL32(92, 168, 38, 255) : fam == 3 ? IM_COL32(0, 166, 136, 255) : IM_COL32(248, 248, 248, 255), 28);
+    if (fam == 2) {
+        float a = r * 0.42f;
+        ImU32 blue = IM_COL32(96, 140, 226, 255);
+        dl->AddLine(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), blue, 3.4f * k);
+        dl->AddLine(ImVec2(c.x + a, c.y - a), ImVec2(c.x - a, c.y + a), blue, 3.4f * k);
+    } else {
+        ImVec2 as = f->CalcTextSizeA(fs * 0.82f, FLT_MAX, 0, "A");
+        dl->AddText(f, fs * 0.82f, ImVec2(c.x - as.x * 0.5f, c.y - as.y * 0.52f), fam == 0 ? w3d::ink : w3d::white, "A");
     }
-    return x - p.x;
-}
-
-// split .. split_end: that part of the label in its own colour (PLAY's choice: Vanilla in vanilla cream)
-static bool menu_item(const char *label, bool enabled, bool *hovered = NULL, const char *split = NULL, ImU32 col2 = 0,
-                      const char *split_end = NULL) {
-    ImGui::PushFont(g_menu_small ? g_font_small : g_font_menu);
-    ImGui::BeginDisabled(!enabled);
-    ImVec2 at = ImGui::GetCursorScreenPos();
-    // (the ID from the label's fixed part: PLAY's changes with the seed shown, and a new ID loses the selection)
-    ImGui::PushID(label, split ? split : label + strlen(label));
-    ImVec2 sz = ImGui::CalcTextSize(label);
-    // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the hover band shows the selection, no box)
-    bool clicked = ImGui::InvisibleButton("##b", ImVec2(sz.x + 40, sz.y + 6), ImGuiButtonFlags_EnableNav);
-    ImGui::PopStyleColor();
-    bool hot = ImGui::IsItemFocused() || ImGui::IsItemHovered();
-    ImGui::PopID();
-    if (hovered) *hovered = hot;
-    ImU32 col = !enabled ? IM_COL32(150, 165, 180, 140) : hot ? theme::u32(theme::accent) : IM_COL32(236, 244, 250, 255);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    if (hot && enabled) {  // a shadow band behind the item (like the version corner's), feathered, with a visor-cyan glow
-        float x0 = ImGui::GetWindowPos().x, x1 = at.x + sz.x * 0.75f, x2 = at.x + sz.x + sz.y * 3.5f;
-        float f = sz.y * 0.22f, y0 = at.y - f * 0.4f, y1 = y0 + f, y3 = at.y + sz.y + f * 0.2f, y2 = y3 - f;
-        ImU32 c = IM_COL32(0, 8, 18, 160), g = theme::u32(theme::accent, 0.13f), n = IM_COL32(0, 8, 18, 0), ng = theme::u32(theme::accent, 0);
-        for (int pass = 0; pass < 2; pass++) {  // dark band, then the glow over it
-            ImU32 a = pass ? g : c, z = pass ? ng : n;
-            dl->AddRectFilledMultiColor(ImVec2(x0, y1), ImVec2(x1, y2), a, a, a, a);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y1), ImVec2(x2, y2), a, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), z, z, a, a);  // (feathered top / bottom)
-            dl->AddRectFilledMultiColor(ImVec2(x1, y0), ImVec2(x2, y1), z, z, z, a);
-            dl->AddRectFilledMultiColor(ImVec2(x0, y2), ImVec2(x1, y3), a, a, z, z);
-            dl->AddRectFilledMultiColor(ImVec2(x1, y2), ImVec2(x2, y3), a, z, z, z);
-        }
-        // the HUD's chevron left of the item
-        float cx = at.x - sz.y * 0.42f, cy = at.y + sz.y * 0.52f, ch = sz.y * 0.17f;
-        dl->AddTriangleFilled(ImVec2(cx - ch * 0.8f, cy - ch), ImVec2(cx + ch * 0.6f, cy), ImVec2(cx - ch * 0.8f, cy + ch),
-                              theme::u32(theme::accent));
-    }
-    ImU32 col_b = hot && enabled ? IM_COL32(150, 235, 255, 255) : col;
-    if (split && enabled) {
-        std::string head(label, split - label);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, head.c_str(), sz.y * 0.05f);
-        std::string mid = split_end ? std::string(split, split_end - split) : std::string(split);
-        ImVec2 p2(at.x + ImGui::CalcTextSize(label, split).x, at.y);
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), p2, col2, col2, mid.c_str(), sz.y * 0.05f);
-        if (split_end)
-            text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + ImGui::CalcTextSize(label, split_end).x, at.y),
-                    col, col, split_end, sz.y * 0.05f);
-    } else
-        text_fx(dl, ImGui::GetFont(), ImGui::GetFontSize(), at, col, col_b, label, enabled ? sz.y * 0.05f : 0);
-    if (g_menu_gap >= 0) ImGui::Dummy(ImVec2(0, sz.y * g_menu_gap));  // line spacing
-    else ImGui::SetCursorPosY(ImGui::GetCursorPosY() + sz.y * g_menu_gap);  // (tighter than the font's line height)
-    ImGui::EndDisabled();
-    ImGui::PopFont();
-    return clicked;
+    return x - 2 * r;
 }
 
 // Controllers, as in the in-game menu (runtime/ui/menu.mm): read straight from SDL; A confirms, B goes back (the face
@@ -870,7 +958,16 @@ static ImGuiKey launcher_pad_key(SDL_JoystickID which, Uint8 b) {
     }
 }
 
+// A test run (hidden window, or a start-screen picture): the user's controllers are left alone - none opened, their
+// buttons ignored
+static bool launcher_test_run(void) {
+    static int t = -1;
+    if (t < 0) t = getenv("LARECOMP_HIDDEN") || getenv("LARECOMP_LAUNCHER_SHOT");
+    return t;
+}
+
 static void launcher_pad_open_all(void) {
+    if (launcher_test_run()) return;
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     for (int i = 0; ids && i < n; i++) SDL_OpenGamepad(ids[i]);
@@ -880,6 +977,9 @@ static void launcher_pad_open_all(void) {
 // true when the event was a controller event (handled here)
 static bool launcher_pad_event(const SDL_Event &e) {
     ImGuiIO &io = ImGui::GetIO();
+    if (launcher_test_run())
+        return e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
+               e.type == SDL_EVENT_GAMEPAD_BUTTON_UP || e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
     switch (e.type) {
     case SDL_EVENT_GAMEPAD_ADDED:
         SDL_OpenGamepad(e.gdevice.which);
@@ -1002,12 +1102,12 @@ static void saves_section(float sc) {
     ImGui::PushTextWrapPos(0);
     ImGui::TextDisabled("3DWorldRecomp's save is in %s", saves_dir());
     ImGui::PopTextWrapPos();
-    if (ImGui::Button("Show save folder")) {
+    if (w3d::button("Show save folder")) {
         mkdir(saves_dir(), 0755);
         reveal_folder(saves_dir());
     }
     ImGui::SameLine();
-    if (ImGui::Button("Import a save...") || shot_list || shot_ask || shot_import) {
+    if (w3d::button("Import a save...") || shot_list || shot_ask || shot_import) {
         nfound = saves_find(found, 24);
         if (shot_ask || shot_import) {  // (test: the n-th found)
             int k = (shot_ask ? shot_ask : shot_import) - 1;
@@ -1036,13 +1136,10 @@ static void saves_section(float sc) {
         ImGui::TextColored(result_failed ? theme::warn : theme::accent, "%s", result.c_str());
         ImGui::PopTextWrapPos();
     }
-    ImVec2 vs = ImGui::GetMainViewport()->Size;
-    ImGui::SetNextWindowSizeConstraints(ImVec2(fminf(760 * sc, vs.x * 0.9f), 0), ImVec2(vs.x * 0.9f, vs.y * 0.85f));
-    if (ImGui::BeginPopupModal("##importsave", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(theme::heading, "Import a save");
-        ImGui::PopFont();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + fminf(760 * sc, vs.x * 0.85f));
+    // (the dialogs: the start screen's popups - a white card, the title in its navy header, pill buttons)
+    float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
+    if (popup_begin("##importsave", "Import a save", 980)) {
+        ImGui::PushTextWrapPos(0);
         if (!nfound)
             ImGui::TextDisabled("No Super Mario 3D World + Bowser's Fury saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
                                 "torzu.");
@@ -1062,23 +1159,22 @@ static void saves_section(float sc) {
         ImGui::Spacing();
         ImGui::TextDisabled("From a Switch (a save backup, such as JKSV's) or a portable emulator: choose its folder.");
         ImGui::PopTextWrapPos();
-        ImGui::Spacing();
-        if (ImGui::Button("Choose a folder...", ImVec2(260 * sc, 0))) {
+        ImGui::Dummy(ImVec2(0, 20 * sc));
+        popup_buttons_at(2, bw);
+        if (pill_button("Choose a folder...", bw, bh, bfs)) {
             SDL_ShowOpenFolderDialog(picked_save_folder, NULL, g_launcher_win, NULL, false);
             ImGui::CloseCurrentPopup();
         }
         if (!nfound) ImGui::SetItemDefaultFocus();
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(220 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+        ImGui::SameLine(0, 34 * sc);
+        if (pill_button("Cancel", bw, bh, bfs) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
             ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        popup_end();
     }
     if (ask) ImGui::OpenPopup("##importask"), ask = false;
-    if (ImGui::BeginPopupModal("##importask", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(theme::warn, "Import this save?");
-        ImGui::PopFont();
+    if (popup_begin("##importask", "Import this save?", 980)) {
+        ImGui::PushTextWrapPos(0);
         ImGui::Text("%s", save_label(chosen).c_str());
         ImGui::TextDisabled("%s", chosen.dir);
         ImGui::Spacing();
@@ -1088,65 +1184,65 @@ static void saves_section(float sc) {
         } else {
             ImGui::Text("3DWorldRecomp has no save yet: this becomes it.");
         }
-        ImGui::Spacing();
-        if (ImGui::Button("Import", ImVec2(220 * sc, 0))) {
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 20 * sc));
+        popup_buttons_at(2, bw);
+        if (pill_button("Import", bw, bh, bfs)) {
             do_import();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0, 34 * sc);
+        bool cancel = pill_button("Cancel", bw, bh, bfs);
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Cancel", ImVec2(220 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        popup_end();
     }
 }
 
 static void prelaunch_tab(float sc) {
-    auto heading = [&](const char *t) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(theme::heading, "%s", t);
-        ImGui::PopFont();
-        ImGui::Separator();
+    auto heading = [&](const char *t) {  // (navy, a light line on from it: the option rows' section headings)
+        w3d::heading(t);
         ImGui::Spacing();
     };
     heading("Game files");
     static double gb = -1;
     if (gb < 0) gb = rt_game_files_size(g_root.c_str()) / 1e9;
 #ifdef _WIN32
-    if (ImGui::Button("Show in Explorer")) reveal_folder(g_root);
+    if (w3d::button("Show in Explorer")) reveal_folder(g_root);
 #elif defined(__linux__)
-    if (ImGui::Button("Open folder")) reveal_folder(g_root);
+    if (w3d::button("Open folder")) reveal_folder(g_root);
 #else
-    if (ImGui::Button("Show in Finder")) reveal_folder(g_root);
+    if (w3d::button("Show in Finder")) reveal_folder(g_root);
 #endif
     ImGui::SameLine();
     static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
-    if (ImGui::Button("Delete game files") || shot_del) ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
-    if (ImGui::BeginPopupModal("##delfiles", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(theme::warn, "Are you sure?");
-        ImGui::PopFont();
+    if (w3d::button("Delete game files") || shot_del) ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
+    if (popup_begin("##delfiles", "Delete the game files?", 980)) {
+        float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
+        ImGui::PushTextWrapPos(0);
         ImGui::Text("This deletes 3DWorldRecomp's copy of the game files (%.1f GB).", gb);
         ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
             std::string where = abs ? g_root : std::string(rt_data_root()) + "/" + g_root;
-            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "Dev checkout: this is %s", where.c_str());
+            ImGui::TextColored(theme::bad, "Dev checkout: this is %s", where.c_str());
         }
-        ImGui::Spacing();
-        if (ImGui::Button("Delete", ImVec2(220 * sc, 0))) {
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 20 * sc));
+        popup_buttons_at(2, bw);
+        if (pill_button("Delete", bw, bh, bfs)) {
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in 3DWorldRecomp's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0, 34 * sc);
+        bool cancel = pill_button("Cancel", bw, bh, bfs);
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("Cancel", ImVec2(220 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+        popup_end();
     }
     ImGui::Spacing();
     ImGui::Spacing();
@@ -1160,7 +1256,7 @@ static void prelaunch_tab(float sc) {
         char msg[300];
         int st = update_state(&u, NULL, msg, sizeof msg);
         bool on = g_settings.check_updates;
-        if (ImGui::Checkbox("Check for updates when 3DWorldRecomp starts", &on)) {
+        if (w3d::checkbox("Check for updates when 3DWorldRecomp starts", &on)) {
             g_settings.check_updates = on;
             settings_save();
             if (on) update_check_start(false);
@@ -1173,10 +1269,10 @@ static void prelaunch_tab(float sc) {
         else if (st == UPD_FAILED) ImGui::TextColored(theme::warn, "%s", msg);
         ImGui::PopTextWrapPos();
         if (st != UPD_CHECKING && st != UPD_DOWNLOADING && st != UPD_INSTALLING) {
-            if (ImGui::Button("Check now")) update_check_start(true);
+            if (w3d::button("Check now")) update_check_start(true);
             if (st == UPD_AVAILABLE) {
                 ImGui::SameLine();
-                if (ImGui::Button(u.installs ? "Update now" : "Open the download page")) {
+                if (w3d::button(u.installs ? "Update now" : "Open the download page")) {
                     if (u.installs) update_install_start();
                     else SDL_OpenURL(u.page);
                 }
@@ -1193,33 +1289,33 @@ static void prelaunch_tab(float sc) {
     ImGui::PopTextWrapPos();
 }
 
-// Everything dimmed, a panel in front: a title, a progress bar (f: 0..1), a line under it and notes under that
+// Everything dimmed, a card in front (theme.h w3d): the title in its navy header, a progress bar (f: 0..1), a line
+// under it and notes under that
 static void progress_panel(ImVec2 ds, float sc, const char *title, const char *line, const char *const *notes, int nnotes,
                            float f) {
     ImDrawList *fg = ImGui::GetForegroundDrawList();
     ImVec2 o = ImGui::GetMainViewport()->Pos;
-    fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 170));
-    float tfs = g_font_menu->FontSize * 0.75f, sfs = g_font_small->FontSize * 0.85f;
-    ImVec2 ts = g_font_menu->CalcTextSizeA(tfs, FLT_MAX, 0, title);
-    float line_h = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, "A").y;
-    float pw = fminf(ds.x * 0.6f, 900 * sc), bar_y = 36 * sc + ts.y + 30 * sc;
+    fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 14, 32, 150));
+    float k = sc, tfs = 50 * k, sfs = 30 * k, hh = 96 * k, bar_h = 26 * k;
+    ImFont *tf = font_at(tfs), *sf = font_at(sfs);
+    ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, title);
+    float line_h = sf->CalcTextSizeA(sfs, FLT_MAX, 0, "A").y;
+    float pw = fminf(ds.x * 0.6f, 900 * k);
     for (int i = 0; i < nnotes; i++)  // (wide enough for its text, within the window)
-        pw = fmaxf(pw, g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]).x + 96 * sc);
-    pw = fminf(fmaxf(pw, ts.x + 96 * sc), ds.x - 32 * sc);
-    float ph = bar_y + 24 * sc + 26 * sc + line_h + (nnotes ? 14 * sc + nnotes * line_h : 0) + 40 * sc;
+        pw = fmaxf(pw, sf->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]).x + 112 * k);
+    pw = fminf(fmaxf(pw, ts.x + 112 * k), ds.x - 32 * k);
+    float bar_y = hh + 46 * k, ph = bar_y + bar_h + 28 * k + line_h + (nnotes ? 16 * k + nnotes * line_h : 0) + 46 * k;
     ImVec2 a(o.x + (ds.x - pw) * 0.5f, o.y + (ds.y - ph) * 0.5f), b(a.x + pw, a.y + ph);
-    fg->AddRectFilled(a, b, theme::u32(theme::panel, 0.98f), 14 * sc);
-    fg->AddRect(a, b, theme::u32(theme::accent, 0.55f), 14 * sc, 0, 1.5f * sc);
-    fg->AddText(g_font_menu, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + 36 * sc), theme::u32(theme::heading), title);
-    ImVec2 ba(a.x + 48 * sc, a.y + bar_y), bb(b.x - 48 * sc, a.y + bar_y + 24 * sc);
-    fg->AddRectFilled(ba, bb, IM_COL32(255, 255, 255, 25), 12 * sc);
-    if (f > 0) fg->AddRectFilled(ba, ImVec2(ba.x + (bb.x - ba.x) * fminf(f, 1), bb.y), theme::u32(theme::accent), 12 * sc);
-    ImVec2 ls = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, line);
-    fg->AddText(g_font_small, sfs, ImVec2((a.x + b.x - ls.x) * 0.5f, bb.y + 26 * sc), theme::u32(theme::text), line);
+    w3d::card(fg, a, b, hh, k);
+    w3d::title_text(fg, tf, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + (hh - ts.y) * 0.5f), title, k);
+    ImVec2 ba(a.x + 56 * k, a.y + bar_y), bb(b.x - 56 * k, a.y + bar_y + bar_h);
+    fg->AddRectFilled(ba, bb, w3d::edge, bar_h * 0.5f);
+    if (f > 0) fg->AddRectFilled(ba, ImVec2(fmaxf(ba.x + (bb.x - ba.x) * fminf(f, 1), ba.x + bar_h), bb.y), w3d::red, bar_h * 0.5f);
+    ImVec2 ls = sf->CalcTextSizeA(sfs, FLT_MAX, 0, line);
+    fg->AddText(sf, sfs, ImVec2((a.x + b.x - ls.x) * 0.5f, bb.y + 28 * k), w3d::ink, line);
     for (int i = 0; i < nnotes; i++) {
-        ImVec2 ns = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]);
-        fg->AddText(g_font_small, sfs, ImVec2((a.x + b.x - ns.x) * 0.5f, bb.y + 26 * sc + (i + 1) * line_h + 14 * sc),
-                    theme::u32(theme::text_dim), notes[i]);
+        ImVec2 ns = sf->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]);
+        fg->AddText(sf, sfs, ImVec2((a.x + b.x - ns.x) * 0.5f, bb.y + 28 * k + (i + 1) * line_h + 16 * k), w3d::gray, notes[i]);
     }
 }
 
@@ -1258,12 +1354,8 @@ extern "C" void launcher_run(const char *root) {
     }
     if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
     ImGuiStyle &st = ImGui::GetStyle();
-    theme::apply(st);  // (theme.h: buttons, popups, their dimming)
-    st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
-    st.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.14f);
-    st.Colors[ImGuiCol_NavCursor] = theme::accent;
-    st.FrameRounding = st.WindowRounding = 10;
+    theme::apply(st);  // (theme.h: 3D World's look - popups, their dimming, the widgets in them)
+    st.WindowRounding = 30;
     ImGui_ImplSDL3_InitForVulkan(win);
     vk_imgui_backend_init();
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
@@ -1279,7 +1371,10 @@ extern "C" void launcher_run(const char *root) {
         fprintf(stderr, "[launcher] removed the old game data image (romfs.bin)\n");
     bool was_package = remove_package_setup();
     std::string incomplete, status = check_game_files(g_root, &incomplete);
-    if (status.empty()) load_background(), rt_note_copy();
+    if (status.empty()) {
+        load_background();
+        if (!launcher_test_run()) rt_note_copy();  // (a test run isn't one of the player's copies)
+    }
     Page page = status.empty() ? MAIN : SETUP;
     if (was_package && !status.empty())
         set_job("Game packages can't be used anymore", true, "3DWorldRecomp takes the game's extracted exefs and romfs "
@@ -1336,7 +1431,7 @@ extern "C" void launcher_run(const char *root) {
         bool ok = rt_remove_game_files(g_root.c_str());
         status = check_game_files(g_root);
         fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
-        if (!status.empty()) { bg_close(); g_bg = 0; page = SETUP; }
+        if (!status.empty()) { bg_close(); page = SETUP; }
     }
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
@@ -1344,7 +1439,7 @@ extern "C" void launcher_run(const char *root) {
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
-            if (!status.empty()) { bg_close(); g_bg = 0; bind_capture_cancel(); settings_save(); page = SETUP; }
+            if (!status.empty()) { bg_close(); bind_capture_cancel(); settings_save(); page = SETUP; }
         }
         SDL_Event e;
         input_gamecube_update();  // (the GameCube layout for a GameCube controller here too: its Controls page)
@@ -1437,28 +1532,7 @@ extern "C" void launcher_run(const char *root) {
             ImGui::GetIO().FontGlobalScale = s * 0.5f;
             ImDrawList *bg = ImGui::GetBackgroundDrawList();
             bg_update();
-            if (g_bg) {  // cover the window, keep the aspect
-                float ia = (float)g_bg_w / g_bg_h, wa = ds.x / ds.y;
-                ImVec2 uv0(0, 0), uv1(1, 1);
-                if (wa > ia) { float v = ia / wa; uv0.y = (1 - v) / 2; uv1.y = 1 - uv0.y; }
-                else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
-                bg->AddImage(BG_TEXID, ImVec2(0, 0), ds, uv0, uv1);
-            } else {
-                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(4, 12, 24, 255), IM_COL32(10, 30, 48, 255),
-                                            IM_COL32(4, 10, 18, 255), IM_COL32(0, 2, 6, 255));
-            }
-            {  // a shadow banner fading in from the left behind the menu, and one from the right behind the version
-                const float stops[][2] = {{0.0f, 225}, {0.3f, 215}, {0.44f, 165}, {0.55f, 95}, {0.64f, 35}, {0.74f, 0}};
-                for (int i = 0; i + 1 < (int)(sizeof stops / sizeof stops[0]); i++) {
-                    ImU32 a = IM_COL32(0, 6, 14, (int)stops[i][1]), b = IM_COL32(0, 6, 14, (int)stops[i + 1][1]);
-                    bg->AddRectFilledMultiColor(ImVec2(ds.x * stops[i][0], 0), ImVec2(ds.x * stops[i + 1][0], ds.y), a, b, b, a);
-                }
-                float y0 = ds.y - 190 * s, y1 = ds.y - 135 * s, y2 = ds.y - 40 * s, y3 = ds.y, x0r = ds.x * 0.5f;
-                ImU32 c0 = IM_COL32(0, 6, 14, 0), c1 = IM_COL32(0, 6, 14, 235);
-                bg->AddRectFilledMultiColor(ImVec2(x0r, y0), ImVec2(ds.x, y1), c0, c0, c1, c0);  // (feathered top)
-                bg->AddRectFilledMultiColor(ImVec2(x0r, y1), ImVec2(ds.x, y2), c0, c1, c1, c0);
-                bg->AddRectFilledMultiColor(ImVec2(x0r, y2), ImVec2(ds.x, y3), c0, c1, c0, c0);  // (feathered bottom)
-            }
+            backdrop_draw(bg, ImVec2(0, 0), ds);  // (the title pictures, or the sky-blue backdrop)
 
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ds);
@@ -1467,32 +1541,6 @@ extern "C" void launcher_run(const char *root) {
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
             ImGui::SetScrollX(0);  // (the start screen never scrolls: a stray nav move mustn't shift it)
             ImGui::SetScrollY(0);
-            float x0 = 90 * s;
-            ImGui::SetCursorPos(ImVec2(x0, 120 * s));
-            ImGui::PushFont(g_font_title);
-            if (page == MAIN) {  // (not behind the Settings / Game Files windows)
-                // METROID PRIME in brushed silver, REMASTERED in Samus's orange under it, a cyan rule, RECOMPILED in
-                // the visor's cyan
-                ImDrawList *dl = ImGui::GetWindowDrawList();
-                ImFont *f = ImGui::GetFont();
-                float fs = ImGui::GetFontSize() * 0.92f;
-                const char *t = "METROID PRIME";
-                ImVec2 p = ImGui::GetCursorScreenPos();
-                text_fx(dl, f, fs, p, IM_COL32(255, 255, 255, 255), IM_COL32(150, 172, 196, 255), t, 3 * s);
-                ImVec2 tsz = f->CalcTextSizeA(fs, FLT_MAX, 0, t);
-                float sub = fs * 0.36f, y = p.y + tsz.y * 0.86f;
-                float wr = text_spaced(dl, f, sub, ImVec2(p.x + 4 * s, y), theme::u32(theme::heading), "REMASTERED", sub * 0.42f,
-                                       1.5f * s);
-                float ry = y + sub * 1.25f;
-                dl->AddRectFilledMultiColor(ImVec2(p.x + 4 * s, ry), ImVec2(p.x + 4 * s + fmaxf(wr, tsz.x * 0.62f), ry + 2 * s),
-                                            theme::u32(theme::accent, 0.9f), theme::u32(theme::accent, 0.0f),
-                                            theme::u32(theme::accent, 0.0f), theme::u32(theme::accent, 0.9f));
-                text_spaced(dl, f, sub * 0.62f, ImVec2(p.x + 4 * s, ry + 8 * s), theme::u32(theme::accent), "RECOMPILED",
-                            sub * 0.5f, 1.0f * s);
-                ImGui::Dummy(ImVec2(tsz.x, ry + 8 * s + sub - p.y));
-            }
-            ImGui::PopFont();
-            ImGui::SetCursorPos(ImVec2(x0, 285 * s));
             // typing in a text field / the on-screen keyboard (osk.h): B / Esc are for it, not "back" (from the frame
             // before too, so the Esc that ends the typing doesn't also leave the page)
             static bool typed_before;
@@ -1503,53 +1551,57 @@ extern "C" void launcher_run(const char *root) {
             int upd_s = update_state(&upd, &upd_f, NULL, 0);
             bool updating = upd_s == UPD_DOWNLOADING || upd_s == UPD_INSTALLING || upd_s == UPD_DONE;
             if (page == MAIN) {
+                // the menu on a card like the game's pause menu (theme.h w3d): 3DWorldRecomp in its navy header, a
+                // pill per item (Play first; Set Up Game Files and Update when there's reason), the game files' state
+                // under them; along the bottom, the game's controls bar: the version, and how to choose
+                float k = ds.y / 1080.0f, fs = 41 * k, sfs = 30 * k;
+                ImFont *sf = font_at(sfs);
+                ImVec2 wp = ImGui::GetWindowPos();
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);
+                bool setup_item = !status.empty() || busy;
+                int n = 4 + upd_item + setup_item;
+                float bar_h = 76 * k, hh = 118 * k, ph = 72 * k, gap = 18 * k, pad = 50 * k;
+                float cw = fminf(540 * k, ds.x - 80 * k), cx = fminf(92 * k, (ds.x - cw) * 0.5f), pw = cw - 2 * pad;
+                std::string st1 = status.empty() ? "Game files ready" : busy ? "Setting up the game files..." : status;
+                const char *st2 = status.empty() ? "Nintendo Switch  \xc2\xb7  v1.2.2" : "Set up the game files to play.";
+                float tick = status.empty() ? sfs * 1.15f : 0;  // (the drawn check mark before "ready")
+                float st1_h = sf->CalcTextSizeA(sfs, FLT_MAX, pw - tick, st1.c_str()).y;
+                float st_h = st1_h + 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st2).y;
+                float ch = hh + 46 * k + n * ph + (n - 1) * gap + 34 * k + st_h + 40 * k;
+                float cy = fmaxf(24 * k, (ds.y - bar_h - ch) * 0.5f);
+                ImVec2 ca(wp.x + cx, wp.y + cy), cb(ca.x + cw, ca.y + ch);
+                w3d::card(dl, ca, cb, hh, k);
+                {
+                    const char *t = "3DWorldRecomp";
+                    float tfs = 64 * k;
+                    ImFont *tf = font_at(tfs);
+                    ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, t);
+                    w3d::title_text(dl, tf, tfs, ImVec2(ca.x + (cw - ts.x) * 0.5f, ca.y + (hh - ts.y) * 0.5f - 2 * k), t, k);
+                }
+                float py = cy + hh + 46 * k;
+                auto next = [&]() { ImGui::SetCursorPos(ImVec2(cx + pad, py)); py += ph + gap; };
                 // (waiting for the shaders or an update: the panel in front has the input)
                 ImGui::BeginDisabled(wait_shaders || updating);
-                {  // the four items close together, the block anchored where QUIT always was (the gap to the status
-                   // line stays; a fifth - UPDATE with SET UP GAME FILES - above them)
-                    ImGui::PushFont(g_font_menu);
-                    float h = ImGui::CalcTextSize("A").y, sp = ImGui::GetStyle().ItemSpacing.y;
-                    ImGui::PopFont();
-                    auto pitch = [&](float gap) { return h + 6 + gap * h + (gap >= 0 ? 2 : 1) * sp; };
-                    g_menu_gap = -0.18f;
-                    // (above QUIT: PLAY, SETTINGS, DISCORD, and UPDATE / SET UP GAME FILES when they're shown; with
-                    // both, QUIT goes a step lower rather than the block up into the title)
-                    bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);
-                    int above = 3 + upd_item + (!status.empty() || busy);
-                    if (above > 4) above = 4;
-                    ImGui::SetCursorPosY(285 * s + 3 * pitch(0.35f) - above * pitch(g_menu_gap));
-                }
-                bool hov = false;
-                ImGui::SetCursorPosX(x0);
-                static bool focused_once;
-                if (!focused_once) { ImGui::SetKeyboardFocusHere(); focused_once = true; }
-                ImVec2 play_at = ImGui::GetCursorScreenPos();
-                bool pressed = menu_item("PLAY", status.empty(), &hov);
-                if (status.empty() && !hov) {  // PLAY pulses softly while the game is ready (a scan line across it)
-                    ImGui::PushFont(g_font_menu);
-                    ImVec2 psz = ImGui::CalcTextSize("PLAY");
-                    ImGui::PopFont();
-                    float t = fmodf((float)ImGui::GetTime(), 3.2f) / 0.9f;
-                    if (t < 1) {
-                        float x = play_at.x - psz.y * 0.2f + (psz.x + psz.y * 0.4f) * t, a = sinf(t * 3.14159265f);
-                        ImDrawList *dl = ImGui::GetWindowDrawList();
-                        dl->AddRectFilledMultiColor(ImVec2(x - psz.y * 0.35f, play_at.y + psz.y * 0.12f),
-                                                    ImVec2(x, play_at.y + psz.y * 0.92f), theme::u32(theme::accent, 0),
-                                                    theme::u32(theme::accent, 0.30f * a), theme::u32(theme::accent, 0.30f * a),
-                                                    theme::u32(theme::accent, 0));
-                    }
-                }
-                // first PLAY ever: how to reach our menu, then the game
-                if (pressed) {
-                    if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
-                    else play = true;
+                static bool ready_before, setup_focused;  // (the selection starts on Play, or on Set Up Game Files)
+                next();
+                if (status.empty() && !ready_before) ImGui::SetKeyboardFocusHere();
+                ready_before = status.empty();
+                if (pill_button("Play", pw, ph, fs, status.empty())) {
+                    if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");  // (first Play ever: how to reach
+                    else play = true;                                               //  our menu, then the game)
                 }
                 if (g_tip_test) ImGui::OpenPopup("##menutip"), g_tip_test = false;
                 if (menu_tip(s)) play = true;
-                if (upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0])) {  // (a newer release: issue #36)
-                    ImGui::SetCursorPosX(x0);
-                    std::string l = std::string("UPDATE TO ") + (upd.tag[0] == 'v' ? upd.tag + 1 : upd.tag);
-                    if (menu_item(l.c_str(), true) || g_update_test) ImGui::OpenPopup("##update"), g_update_test = false;
+                if (setup_item) {  // (once set up, the game files are kept up in Settings > Prelaunch)
+                    next();
+                    if (!setup_focused || g_refocus == SETUP) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN, setup_focused = true;
+                    if (pill_button("Set Up Game Files", pw, ph, fs, !busy)) page = SETUP;
+                }
+                if (upd_item) {  // (a newer release: issue #36)
+                    next();
+                    std::string l = std::string("Update to ") + (upd.tag[0] == 'v' ? upd.tag + 1 : upd.tag);
+                    if (pill_button(l.c_str(), pw, ph, fs) || g_update_test) ImGui::OpenPopup("##update"), g_update_test = false;
                 }
                 {   // (an install that failed: the dialog again, saying so)
                     static int was = UPD_IDLE;
@@ -1557,44 +1609,65 @@ extern "C" void launcher_run(const char *root) {
                     was = upd_s;
                 }
                 update_popup(s);
-                ImGui::SetCursorPosX(x0);
-                if (g_refocus == SETTINGS) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from Settings: it
-                if (menu_item("SETTINGS", true)) {                                             //  stays selected)
+                next();
+                if (g_refocus == SETTINGS) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from Settings: it stays selected)
+                if (pill_button("Settings", pw, ph, fs)) {
                     static bool opened;
                     menu_tabs_focus(!opened);  // (first time this session: Prelaunch; later: the selected tab)
                     opened = true;
                     page = SETTINGS;
                 }
-                if (!status.empty() || busy) {  // (once set up, the game files are kept up in Settings > Prelaunch)
-                    ImGui::SetCursorPosX(x0);
-                    if (g_refocus == SETUP) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;
-                    if (menu_item("SET UP GAME FILES", !busy)) page = SETUP;
-                }
-                ImGui::SetCursorPosX(x0);
-                if (menu_item("DISCORD", true)) {  // (the project's server, as the README links it: chat and news)
+                next();
+                if (pill_button("Discord", pw, ph, fs)) {  // (the project's server, as the README links it: chat and news)
                     fprintf(stderr, "[launcher] opening the Discord invite\n");
                     SDL_OpenURL(DISCORD_INVITE);
                 }
-                ImGui::SetCursorPosX(x0);
-                if (menu_item("QUIT", true)) exit(0);
-                g_menu_gap = 0.35f;
+                next();
+                if (pill_button("Quit", pw, ph, fs)) exit(0);
                 ImGui::EndDisabled();
+
+                // the game files' state, under the buttons
+                float sx = ca.x + pad, sy = wp.y + py - gap + 34 * k;
+                if (status.empty()) {  // (a drawn check mark: the font has no ✓)
+                    float u = sfs;
+                    ImVec2 p(sx, sy + u * 0.08f);
+                    dl->AddLine(ImVec2(p.x + u * 0.1f, p.y + u * 0.55f), ImVec2(p.x + u * 0.38f, p.y + u * 0.82f), w3d::green, u * 0.14f);
+                    dl->AddLine(ImVec2(p.x + u * 0.38f, p.y + u * 0.82f), ImVec2(p.x + u * 0.9f, p.y + u * 0.22f), w3d::green, u * 0.14f);
+                }
+                dl->AddText(sf, sfs, ImVec2(sx + tick, sy), status.empty() ? w3d::green : w3d::warn, st1.c_str(), NULL, pw - tick);
+                dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k), w3d::gray, st2, NULL, pw);
+
+                // the controls bar: 3DWorldRecomp and its version at the left, the confirm button at the right
+                float by = wp.y + ds.y - bar_h, bmid = by + bar_h * 0.5f;
+                dl->AddRectFilled(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, wp.y + ds.y), IM_COL32(8, 30, 58, 178));
+                dl->AddLine(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, by), IM_COL32(255, 255, 255, 40), 1.5f * k);
+                const char *name = "3DWorldRecomp";
+                std::string ver = tag_label(LARECOMP_VERSION);
+                ImVec2 ns = sf->CalcTextSizeA(sfs, FLT_MAX, 0, name);
+                dl->AddText(sf, sfs, ImVec2(wp.x + 44 * k, bmid - ns.y * 0.5f), w3d::white, name);
+                dl->AddText(sf, sfs * 0.9f, ImVec2(wp.x + 44 * k + ns.x + 18 * k, bmid - ns.y * 0.45f),
+                            IM_COL32(190, 210, 230, 255), ver.c_str());
+                prompt_draw(dl, wp.x + ds.x - 44 * k, bmid, "OK");
+                if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
+                    const char *b = strrchr(f, '/');
+                    dl->AddText(ImVec2(wp.x + 20 * k, wp.y + 16 * k), IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
+                }
             } else if (page == SETTINGS) {
                 // the in-game menu's tabs (runtime/ui/menu.mm), in a window like the in-game one; tabs that need a
                 // loaded game say so
                 float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;  // (all the height: a slim margin)
                 ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
+                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 18, 44, 130));
                 ImVec2 wp = ImGui::GetWindowPos();
                 ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));  // (menu_window_header draws the panel)
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));  // (menu_window_header draws the card)
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
                 ImGui::BeginChild("##settings", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
-                // the in-game menu's look: the frame, the title and a close X in the corner (B / Esc too)
-                bool back = menu_window_header(sc, g_font_menu);
+                // the in-game menu's look: the card, the title in its header and a close button (B / Esc too)
+                bool back = menu_window_header(sc, g_font_menu, "Settings");
                 bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);  // (before the pages run, like the menu)
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
                 int cap_dev;
@@ -1614,36 +1687,17 @@ extern "C" void launcher_run(const char *root) {
                 // folder with the game files, set up; once set up, delete. Each row's explanation on the right.
                 float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
                 ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 0, 0, 110));
+                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 18, 44, 130));
                 ImVec2 wp = ImGui::GetWindowPos();
                 ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::panel);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14 * sc);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));  // (menu_window_header draws the card)
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
                 ImGui::BeginChild("##setup", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar(2);
+                ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
-                ImGui::TextColored(theme::heading, "Game Files");
-                ImGui::PopFont();
-                bool back = false;
-                if (!busy) {  // close: the drawn X in the corner, as Settings (B / Esc too)
-                    float bx = 44 * sc;
-                    ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bx);
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-                    back = ImGui::InvisibleButton("##close", ImVec2(bx, bx), ImGuiButtonFlags_EnableNav);
-                    ImGui::PopStyleColor();
-                    bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
-                    ImU32 col = hot ? theme::u32(theme::accent) : theme::u32(theme::text);
-                    float m = bx * 0.3f, t = (hot ? 3.0f : 2.4f) * sc * 1.5f;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (hot) dl->AddRectFilled(p, ImVec2(p.x + bx, p.y + bx), IM_COL32(255, 255, 255, 20), 8 * sc);
-                    dl->AddLine(ImVec2(p.x + m, p.y + m), ImVec2(p.x + bx - m, p.y + bx - m), col, t);
-                    dl->AddLine(ImVec2(p.x + bx - m, p.y + m), ImVec2(p.x + m, p.y + bx - m), col, t);
-                }
-                ImGui::Spacing();
+                // Settings' look: the card, the title in its header, the close button (not while setting up; B / Esc too)
+                bool back = menu_window_header(sc, g_font_menu, "Game Files") && !busy;
 
                 pthread_mutex_lock(&g_lock);
                 std::string src = g_src, job = g_job, job_hint = g_job_hint;
@@ -1658,8 +1712,8 @@ extern "C" void launcher_run(const char *root) {
                     if (v != "Selected") return;
                     ImVec2 rb = ImGui::GetItemRectMax(), ra = ImGui::GetItemRectMin();
                     float fs = ImGui::GetFontSize(), vw = ImGui::CalcTextSize(v.c_str()).x;
-                    float x = rb.x - 16 * sc - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
-                    ImU32 g = IM_COL32(120, 220, 120, 255);
+                    float x = rb.x - (rb.y - ra.y) * 0.4f - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
+                    ImU32 g = w3d::green;
                     ImDrawList *dl = ImGui::GetWindowDrawList();
                     dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
@@ -1729,7 +1783,7 @@ extern "C" void launcher_run(const char *root) {
                             if (ok) set_job("Game files deleted.");
                             else set_job("Couldn't delete the game files", true, "They aren't in 3DWorldRecomp's data folder, "
                                          "so they were left alone.");
-                            if (!status.empty()) bg_close(), g_bg = 0;
+                            if (!status.empty()) bg_close();
                             g_confirm_delete = false, files_gb = -1;
                         }
                         if (opt_action("Cancel", "", "Keeps the game files.", true)) g_confirm_delete = false;
@@ -1740,7 +1794,7 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::PushTextWrapPos(0);
                     ImGui::TextColored(failed ? theme::bad : busy ? theme::accent : theme::good, "%s", job_line.c_str());
                     if (failed && !job_hint.empty())  // (what to do next, in the rows' own text colour)
-                        ImGui::TextColored(ImVec4(0.86f, 0.85f, 0.80f, 1), "%s", job_hint.c_str());
+                        ImGui::TextColored(theme::text, "%s", job_hint.c_str());
                     ImGui::PopTextWrapPos();
                 }
                 opt_end();
@@ -1776,50 +1830,6 @@ extern "C" void launcher_run(const char *root) {
                 }
             }
 
-            // status (lower left) and version (lower right) - not under the Settings / Game Files windows
-            if (page == MAIN) {
-            ImGui::PushFont(g_font_small);
-            ImGui::SetCursorPos(ImVec2(x0, ds.y - 118 * s));
-            if (status.empty()) {
-                {  // a drawn check mark (the Switch font has no ✓)
-                    ImVec2 p = ImGui::GetCursorScreenPos();
-                    float u = ImGui::GetTextLineHeight();
-                    ImU32 g = IM_COL32(140, 230, 140, 255);
-                    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + u * 0.1f, p.y + u * 0.55f), ImVec2(p.x + u * 0.35f, p.y + u * 0.8f), g, u * 0.12f);
-                    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + u * 0.35f, p.y + u * 0.8f), ImVec2(p.x + u * 0.85f, p.y + u * 0.2f), g, u * 0.12f);
-                    ImGui::SetCursorPosX(x0 + u * 1.3f);
-                }
-                ImGui::TextColored(theme::good, "Game files ready.");
-                ImGui::SetCursorPosX(x0);
-                ImGui::TextColored(ImVec4(0.62f, 0.80f, 0.95f, 1), "Nintendo Switch  \xc2\xb7  v1.2.2");
-            } else {
-                ImGui::TextColored(theme::warn, "!  %s", busy ? "Setting up the game files..." : status.c_str());
-                ImGui::SetCursorPosX(x0);
-                ImGui::TextDisabled("Set up the game files to play.");
-            }
-            if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
-                const char *b = strrchr(f, '/');
-                ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + 20 * s, ImGui::GetWindowPos().y + 16 * s),
-                                                    IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
-            }
-            {  // 3DWorldRecomp and the build (lower right), on the shadow banner from the right
-                ImDrawList *dl = ImGui::GetWindowDrawList();
-                ImFont *font = ImGui::GetFont();
-                float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - 60 * s;
-                auto text = [&](ImVec2 p, float size, ImU32 col, const char *t) {
-                    for (float d : {2.5f, 1.5f, 0.8f}) dl->AddText(font, size, ImVec2(p.x + d * s, p.y + d * s), IM_COL32(0, 6, 14, 150), t);
-                    dl->AddText(font, size, p, col, t);
-                };
-                std::string ver = tag_label(LARECOMP_VERSION);
-                float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
-                ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
-                text(ImVec2(right - vsz.x, y), vs, IM_COL32(255, 255, 255, 255), ver.c_str());
-                const char *name = "3DWorldRecomp";
-                ImVec2 nsz = font->CalcTextSizeA(fs, FLT_MAX, 0, name);
-                text(ImVec2(right - nsz.x, y + vsz.y + 2 * s), fs, theme::u32(theme::accent), name);
-            }
-            ImGui::PopFont();
-            }
             ImGui::End();
             ImGui::PopStyleColor();
             osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
@@ -1878,11 +1888,10 @@ extern "C" void launcher_run(const char *root) {
     }
     // play: hand the window to the game
     settings_save();
-    bg_close();
     vk_imgui_backend_shutdown();
+    bg_release();  // (the pictures' video memory, now the GPU is idle)
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
-    g_bg = 0;
     g_start_screen = 0;
 }

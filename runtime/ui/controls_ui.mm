@@ -46,24 +46,22 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     } else
         snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
                                                bind_key_combo_name(slot, keys, sizeof keys), dev, slot);
-    // changed from the default: orange text; the same button / keys on two inputs (a hand-edited 3dworldrecomp.ini): red
+    // changed from the default: navy text; the same button / keys on two inputs (a hand-edited 3dworldrecomp.ini): red
     // (the keyboard's menu keys are a set of their own: Space jumping in play and accepting in menus is no clash)
     bool menu_slot = dev == BIND_DEV_KEY && slot >= BIND_PLAY_KEY_COUNT;
-    int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : menu_slot ? BIND_KEY_COUNT : BIND_PLAY_KEY_COUNT, pushed = 0;
+    int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : menu_slot ? BIND_KEY_COUNT : BIND_PLAY_KEY_COUNT;
     bool dup = false;
     // (two defaults on one button aren't a clash: the GameCube layout's L is the Switch's ZL and L, its R ZR and R)
     for (int i = menu_slot ? BIND_PLAY_KEY_COUNT : 0; i < n; i++)
         dup |= i != slot && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
                                                        !(bind_is_default_slot(dev, i) && bind_is_default_slot(dev, slot))
                                                  : same_keys(i, slot));
-    if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on); pushed++; }
-    else if (dup) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.16f, 0.12f, 1)); pushed++; }
-    if (!bind_is_default_slot(dev, slot)) { ImGui::PushStyleColor(ImGuiCol_Text, theme::heading); pushed++; }
-    if (ImGui::Button(lbl, ImVec2(-FLT_MIN, 0))) {
+    // (a pill, theme.h w3d::button: waiting navy, a clash light red; changed from the default, its name in navy)
+    if (w3d::button(lbl, ImVec2(-FLT_MIN, 0), waiting ? w3d::BTN_ON : dup ? w3d::BTN_WARN : w3d::BTN_PLAIN,
+                    bind_is_default_slot(dev, slot) ? 0 : w3d::navy)) {
         if (waiting) bind_capture_cancel();
         else bind_capture_begin(dev, slot);
     }
-    ImGui::PopStyleColor(pushed);
     if (!waiting && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {  // (one binding back to its default)
         bind_capture_cancel();
         bind_reset_slot(dev, slot);
@@ -92,13 +90,11 @@ extern "C" void controls_bindings_draw(float scale) {
         for (int i = 0; i < FACE_COUNT; i++) {
             ImGui::SameLine();
             bool cur = g_settings.face_buttons == i;
-            if (cur) ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on);
-            if (ImGui::Button(lay[i]) && !cur) {
+            if (w3d::button(lay[i], ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
                 bind_capture_cancel();
                 bind_set_face_buttons(i);
                 settings_save();
             }
-            if (cur) ImGui::PopStyleColor();
         }
     }
     {   // GameCube layout (runtime/hle/bindings.c, input.c gamecube_update, game.c gamecube_frame)
@@ -110,15 +106,13 @@ extern "C" void controls_bindings_draw(float scale) {
             int i = order[k];
             ImGui::SameLine();
             bool cur = g_settings.gamecube == i;
-            if (cur) ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on);
             char lbl[64];
             snprintf(lbl, sizeof lbl, "%s##gc%d", gl[i], i);
-            if (ImGui::Button(lbl) && !cur) {
+            if (w3d::button(lbl, ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
                 bind_capture_cancel();
                 g_settings.gamecube = i;
                 settings_save();
             }
-            if (cur) ImGui::PopStyleColor();
         }
     }
     {   // button icons: the game's prompts drawn as this controller's (runtime/hle/glyphs.c)
@@ -129,14 +123,12 @@ extern "C" void controls_bindings_draw(float scale) {
         for (int i = 0; i < ICONS_COUNT; i++) {
             ImGui::SameLine();
             bool cur = g_settings.button_icons == i;
-            if (cur) ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on);
             char lbl[64];
             snprintf(lbl, sizeof lbl, "%s##icons%d", set[i], i);
-            if (ImGui::Button(lbl) && !cur) {
+            if (w3d::button(lbl, ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
                 g_settings.button_icons = i;
                 settings_save();
             }
-            if (cur) ImGui::PopStyleColor();
         }
     }
     ImGui::PushTextWrapPos(0);
@@ -218,7 +210,9 @@ extern "C" void controls_bindings_draw(float scale) {
         ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1.1f);
         // (Keyboard only, Controls tab: the keyboard-only layout's own bindings - bindings.c)
         ImGui::TableSetupColumn(bind_keyboard_only_active() ? "Keyboard only" : "Keyboard / mouse", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));  // (on the navy header row)
         ImGui::TableHeadersRow();
+        ImGui::PopStyleColor();
         // in the order a player thinks of them: face buttons, shoulders, Plus / Minus, d-pad, sticks, beams
         // (PrimeRecomp's four beam keys, BIND_BEAM_*, aren't shown: nothing in 3D World)
         static const int order[] = {BIND_A, BIND_B, BIND_X, BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_PLUS,
@@ -245,11 +239,11 @@ extern "C" void controls_bindings_draw(float scale) {
     }
     ImGui::Spacing();
     ImGui::BeginDisabled(bind_is_default(BIND_DEV_PAD));
-    if (ImGui::Button("Reset controller to defaults")) { bind_capture_cancel(); bind_reset(BIND_DEV_PAD); }
+    if (w3d::button("Reset controller to defaults")) { bind_capture_cancel(); bind_reset(BIND_DEV_PAD); }
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(bind_is_default(BIND_DEV_KEY));
-    if (ImGui::Button(bind_keyboard_only_active() ? "Reset keyboard only to defaults" : "Reset keyboard to defaults")) {
+    if (w3d::button(bind_keyboard_only_active() ? "Reset keyboard only to defaults" : "Reset keyboard to defaults")) {
         bind_capture_cancel();
         bind_reset(BIND_DEV_KEY);
     }

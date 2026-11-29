@@ -25,3 +25,7 @@ bool ui_text_busy(void);
 // Start / + OK; typed keys work too (Enter OK, Esc cancel). text: ASCII, at most max_chars. Returns 1 OK, -1 cancel,
 // 0 still typing.
 int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first = true);
+
+// The current window (its background left clear) as one of 3D World's cards (theme.h w3d): white with round corners,
+// title in a navy header; the cursor put under the header
+void osk_card(const char *title, ImFont *title_font, float scale);

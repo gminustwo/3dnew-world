@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "osk.h"
+#include "theme.h"
 
 static struct {
     int open;                        // a field's keyboard is up
@@ -108,16 +109,49 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false)) r = 1;
     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, ImGuiInputFlags_Repeat, own)) del();
 
-    ImGui::PushFont(big);
-    ImGui::PushTextWrapPos(0);  // (long text: on several lines, within the keyboard's width)
-    ImGui::Text("%s_", text);
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
+    {   // the text so far, on a light panel (as the option rows' descriptions), the cursor a red bar after it
+        ImGui::PushFont(big);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        float w = ImGui::GetContentRegionAvail().x, pad = 18 * scale;
+        ImVec2 a = ImGui::GetCursorScreenPos();
+        dl->ChannelsSplit(2);
+        dl->ChannelsSetCurrent(1);
+        ImGui::SetCursorScreenPos(ImVec2(a.x + pad, a.y + pad * 0.6f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w - 2 * pad);  // (long text: on several lines, within the panel)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::ink));
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+        ImVec2 e = ImGui::GetItemRectMax(), t0 = ImGui::GetItemRectMin();
+        {   // the cursor, blinking: after the last line's end (the lines as ImGui wraps them)
+            ImFont *f = ImGui::GetFont();
+            float fs = ImGui::GetFontSize(), wrap = w - 2 * pad;
+            const char *end = text + strlen(text), *line = text;
+            int n = 0;
+            for (;;) {
+                const char *at = f->CalcWordWrapPositionA(fs / f->FontSize, line, end, wrap);
+                if (at >= end || at == line) break;
+                line = at, n++;
+                while (*line == ' ') line++;
+            }
+            float cx = t0.x + f->CalcTextSizeA(fs, FLT_MAX, 0, line, end).x + 3 * scale, cy = t0.y + n * fs;
+            if (fmod(ImGui::GetTime(), 1.0) < 0.6) dl->AddRectFilled(ImVec2(cx, cy + fs * 0.1f), ImVec2(cx + 4 * scale, cy + fs * 0.9f), w3d::red);
+        }
+        dl->ChannelsSetCurrent(0);
+        dl->AddRectFilled(a, ImVec2(a.x + w, e.y + pad * 0.6f), w3d::panel, 20 * scale);
+        dl->ChannelsMerge();
+        ImGui::SetCursorScreenPos(ImVec2(a.x, e.y + pad * 0.6f));
+        ImGui::Dummy(ImVec2(w, 10 * scale));
+        ImGui::PopFont();
+    }
     static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
     static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
     const char **rows = upper ? rows_u : rows_l;
-    float k = 70 * scale;
+    // the keys: round, as the game's pause menu's icon buttons; the wide ones pills (theme.h w3d::button). Centered.
+    float k = 70 * scale, gap = ImGui::GetStyle().ItemSpacing.x, row_w = 10 * k + 9 * gap;
+    float x0 = ImGui::GetCursorPosX() + fmaxf((ImGui::GetContentRegionAvail().x - row_w) * 0.5f, 0);
     for (int row = 0; row < 4; row++) {
+        ImGui::SetCursorPosX(x0);
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
             char lbl[8] = {rows[row][i], 0};
@@ -125,18 +159,22 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
                 ImGui::SetKeyboardFocusHere();
                 ImGui::SetNavCursorVisible(true);
             }
-            if (ImGui::Button(lbl, ImVec2(k, k))) add(rows[row][i]);
+            if (w3d::button(lbl, ImVec2(k, k))) add(rows[row][i]);
         }
     }
-    if (ImGui::Button(upper ? "abc" : "ABC", ImVec2(k * 2, k))) upper = !upper;
+    float u = (row_w - 4 * gap) / 11;  // (the bottom row as wide as the keys': 2 + 3 + 2 + 2 + 2 units)
+    ImGui::SetCursorPosX(x0);
+    if (w3d::button(upper ? "abc" : "ABC", ImVec2(u * 2, k))) upper = !upper;
     ImGui::SameLine();
-    if (ImGui::Button("Space", ImVec2(k * 3, k)) && len > 0) add(' ');
+    if (w3d::button("Space", ImVec2(u * 3, k)) && len > 0) add(' ');
     ImGui::SameLine();
-    if (ImGui::Button("Delete", ImVec2(k * 2, k))) del();
+    if (w3d::button("Delete", ImVec2(u * 2, k))) del();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(k * 2, k))) r = -1;
+    if (w3d::button("Cancel", ImVec2(u * 2, k))) r = -1;
     ImGui::SameLine();
-    if (ImGui::Button("OK", ImVec2(k * 2, k))) r = 1;
+    if (w3d::button("OK", ImVec2(u * 2, k), w3d::BTN_ON)) r = 1;
+    ImGui::Dummy(ImVec2(0, 4 * scale));
+    ImGui::SetCursorPosX(x0);
     ImGui::TextDisabled("A  type      B  delete      Start / +  OK      (%d / %d)", len, max_chars);
     return r;
 }
@@ -169,14 +207,17 @@ void osk_draw(ImFont *big, float scale) {
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
-    if (!ImGui::BeginPopupModal("##osk", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));  // (osk_card draws it)
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(44 * scale, 0));
+    bool shown = ImGui::BeginPopupModal("##osk", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (!shown) {
         finish(-1);
         return;
     }
-    ImGui::PushFont(big);
-    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1), "%s", s.title);
-    ImGui::PopFont();
+    osk_card(s.title, big, scale);
     int max = (int)(s.size < sizeof s.text ? s.size : sizeof s.text) - 1;
     int r = cancel ? -1 : osk_keys(s.text, sizeof s.text, max, s.appearing, scale, big);
     s.appearing = false;
@@ -184,5 +225,18 @@ void osk_draw(ImFont *big, float scale) {
         ImGui::CloseCurrentPopup();
         finish(r);
     }
+    ImGui::Dummy(ImVec2(0, 26 * scale));
     ImGui::EndPopup();
+}
+
+void osk_card(const char *title, ImFont *title_font, float scale) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 a = ImGui::GetWindowPos(), b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
+    float hh = 96 * scale, tfs = 50 * scale;
+    dl->PushClipRectFullScreen();  // (the shadow reaches past the window)
+    w3d::card(dl, a, b, hh, scale);
+    ImVec2 ts = title_font->CalcTextSizeA(tfs, FLT_MAX, 0, title);
+    w3d::title_text(dl, title_font, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + (hh - ts.y) * 0.5f), title, scale);
+    dl->PopClipRect();
+    ImGui::Dummy(ImVec2(0, hh + 18 * scale));
 }

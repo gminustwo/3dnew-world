@@ -176,8 +176,8 @@ static float ease(float x) {
     return x * x * (3 - 2 * x);
 }
 
-// Drawn over the game, at the bottom middle: a pause-screen panel, the picture in its box, "Achievement", the name and
-// what it was for. Slides up and fades in, stays, fades out.
+// Drawn over the game, at the bottom middle: one of the game's white cards (theme.h w3d), the picture on a navy disc,
+// "Achievement", the name and what it was for. Slides up and fades in, stays, fades out.
 void achievements_popup_draw(ImVec2 disp, ImFont *font, ImFont *big, float scale) {
     if (g_pop < 0) return;
     const AchInfo *a = ach_info(g_pop);
@@ -186,7 +186,7 @@ void achievements_popup_draw(ImVec2 disp, ImFont *font, ImFont *big, float scale
     float in = ease(t / 0.35f), out = 1 - ease((t - (float)kPopSeconds + 0.6f) / 0.6f), alpha = in * out;
     if (alpha <= 0) return;
     float k = scale, s_small = font->FontSize * k * 0.62f, s_title = big->FontSize * k * 0.62f, s_desc = font->FontSize * k * 0.72f;
-    const char *label = "ACHIEVEMENT";
+    const char *label = "Achievement";
     float tw = fmaxf(font->CalcTextSizeA(s_small, FLT_MAX, 0, label).x, big->CalcTextSizeA(s_title, FLT_MAX, 0, a->title).x);
     float dw = font->CalcTextSizeA(s_desc, FLT_MAX, 0, a->desc).x;
     float maxw = disp.x * 0.62f, icon = 74 * k, pad = 18 * k;
@@ -196,22 +196,16 @@ void achievements_popup_draw(ImVec2 disp, ImFont *font, ImFont *big, float scale
     float x = (disp.x - w) * 0.5f, y = disp.y * 0.80f - h + (1 - in) * 30 * k;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 A(x, y), B(x + w, y + h);
-    float cut = 16 * k;
-    theme::chamfer_fill(dl, A, B, cut, theme::u32(theme::mp_bg, 0.94f * alpha));
-    theme::dot_grid(dl, A, B, 18 * k, theme::u32(theme::mp_line, 0.10f * alpha));
-    ImVec4 line = theme::mp_line;
-    line.w = alpha;
-    theme::chamfer_glow(dl, A, B, cut, line, 2.0f * k, k, alpha);
-    // the picture in a box of its own
-    ImVec2 ia(x + pad, y + (h - icon) * 0.5f), ib(ia.x + icon, ia.y + icon);
-    theme::chamfer_fill(dl, ia, ib, icon * 0.2f, theme::u32(theme::mp_fill, 0.9f * alpha));
-    theme::chamfer_line(dl, ia, ib, icon * 0.2f, theme::u32(theme::mp_bright, alpha), 1.6f * k);
-    badge(dl, a->badge, ImVec2((ia.x + ib.x) * 0.5f, (ia.y + ib.y) * 0.5f), icon * 0.32f, theme::u32(theme::mp_bright, alpha));
+    w3d::card(dl, A, B, 0, k * 0.6f, alpha);
+    // the picture on a navy disc
+    ImVec2 ia(x + pad, y + (h - icon) * 0.5f), ib(ia.x + icon, ia.y + icon), ic((ia.x + ib.x) * 0.5f, (ia.y + ib.y) * 0.5f);
+    dl->AddCircleFilled(ic, icon * 0.5f, IM_COL32(0, 83, 134, (int)(255 * alpha)), 40);
+    badge(dl, a->badge, ic, icon * 0.32f, IM_COL32(255, 255, 255, (int)(255 * alpha)));
     // the words
     float tx = ib.x + pad, ty = y + (h - (s_small + s_title + s_desc + 6 * k)) * 0.5f;
-    dl->AddText(font, s_small, ImVec2(tx, ty), theme::u32(theme::mp_text_dim, alpha), label);
-    dl->AddText(big, s_title, ImVec2(tx, ty + s_small + 2 * k), theme::u32(theme::mp_bright, alpha), a->title);
+    dl->AddText(font, s_small, ImVec2(tx, ty), IM_COL32(118, 118, 118, (int)(255 * alpha)), label);
+    dl->AddText(big, s_title, ImVec2(tx, ty + s_small + 2 * k), IM_COL32(0, 83, 134, (int)(255 * alpha)), a->title);
     dl->PushClipRect(ImVec2(tx, y), ImVec2(tx + textw, y + h), true);
-    dl->AddText(font, s_desc, ImVec2(tx, ty + s_small + s_title + 6 * k), theme::u32(theme::mp_text, alpha), a->desc);
+    dl->AddText(font, s_desc, ImVec2(tx, ty + s_small + s_title + 6 * k), IM_COL32(66, 66, 66, (int)(255 * alpha)), a->desc);
     dl->PopClipRect();
 }
