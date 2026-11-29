@@ -1987,7 +1987,7 @@ static void translate_program(void *arg) {
 // ================================================================== shader record (cache/shaders.bin)
 // What every graphics program translated here was made from - each stage's code as far as the translator reads it
 // (maxwell_code_size), the shader keys - and every pipeline built for one (its PipeKey), appended the first time
-// each is built, whatever the setting. Video > Pre-load shaders replays it on the start screen (vk_preload_start):
+// each is built. The pre-load replays it while the start screen is up (vk_preload_start):
 // all of it translated, compiled and built before PLAY, and get_program takes the pre-loaded program whenever the
 // game's has the same code and keys - the same inputs give the same translation - with its pipelines. So nothing
 // seen in an earlier session is skipped while it builds (pop-in) the first time it's drawn in this one. The record
@@ -3216,15 +3216,14 @@ static void *preload_thread(void *arg) {
     return NULL;
 }
 
-// Video > Pre-load shaders on and not done yet in this process: start (from the start screen; or at the game's
-// start without one - then beside it, the game taking what's ready). Off with debug options that change translations.
-bool g_cli_preload_shaders;  // --preload-shaders (runtime/main.c): this run's pre-load, whatever the setting
-
+// The pre-load, once per process: always (2026-11-28, the user: "make sure shaders are compiled mandatory for this
+// game" - it was Video > Pre-load shaders, and B on the start screen skipped the wait). Started with the device, so it
+// runs while the start screen is up; the game starts only once it's done - PLAY waits, and --play goes through the
+// start screen to wait too (runtime/main.c). Only test runs that boot straight in (LARECOMP_INPUT,
+// LARECOMP_NO_LAUNCHER) play beside it. Off with debug options that change translations.
 void vk_preload_start(void) {
     static bool started;
-    if (started || !(g_settings.preload_shaders || g_cli_preload_shaders) || !rec_ready ||
-        getenv("LARECOMP_GLSL_OVERRIDE") || getenv("LARECOMP_SAVE_MSL"))
-        return;
+    if (started || !rec_ready || getenv("LARECOMP_GLSL_OVERRIDE") || getenv("LARECOMP_SAVE_MSL")) return;
     started = true;
     atomic_store(&pre_running, true);
     pthread_t t;

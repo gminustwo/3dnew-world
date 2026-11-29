@@ -216,10 +216,11 @@ int main(int argc, char **argv) {
     const char *root = "extracted";  // (in the data root)
     bool skip_launcher = getenv("LARECOMP_NO_LAUNCHER") || getenv("LARECOMP_INPUT");  // tests boot straight in
     if (options.root[0]) root = options.root;
-    skip_launcher |= options.play;
-    extern bool g_cli_preload_shaders;
-    g_cli_preload_shaders = options.preload;
-    if (g_cli_preload_shaders) skip_launcher = false;  // (the start screen shows the shaders' progress, then plays)
+    // --play (a Steam shortcut's): the start screen plays by itself once the shaders are built - its progress panel
+    // until then (they're mandatory: runtime/nvn/vulkan/exec.c vk_preload_start). --preload-shaders: the same (it was
+    // the way to ask for the wait when it was a choice).
+    extern bool g_cli_play;
+    g_cli_play = (options.play || options.preload) && !skip_launcher;
     extern const char *rt_version(void);  // runtime/ui/launcher.mm
 #if defined(_WIN32)
     const char *os = "Windows";

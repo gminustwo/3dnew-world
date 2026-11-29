@@ -747,7 +747,9 @@ bool menu_key_event(const SDL_Event *e, void (*emit)(ImGuiKey key, bool down, vo
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window);
-extern "C" int g_start_screen;  // runtime/hle/game.c: the start screen is up (no game loaded: don't read its memory)
+extern "C" int g_start_screen;
+// --play / --preload-shaders (runtime/main.c): the start screen plays by itself, once the shaders are built
+extern "C" { bool g_cli_play; }  // runtime/hle/game.c: the start screen is up (no game loaded: don't read its memory)
 
 // ---- the start screen's look: 3D World's pause menu (theme.h w3d). k: the scale, 1 at 1080 lines.
 static float ui_k(void) { return ImGui::GetIO().DisplaySize.y / 1080.0f; }
@@ -1396,16 +1398,16 @@ extern "C" void launcher_run(const char *root) {
         if (pg && !strcmp(pg + 1, "tip")) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strcmp(pg + 1, "update")) g_update_test = true;  // (the UPDATE dialog, once the check has found one)
     }
-    // PLAY chosen while the shader pre-load runs (Video > Pre-load shaders): its progress until it's done, then the game
+    // PLAY chosen while the shader pre-load runs (always: exec.c vk_preload_start): its progress until it's done, then
+    // the game
     bool wait_shaders = false;
     bool wait_test = shot_at && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":shaders");  // (test: that panel)
 
     static int runs;  // (test: =once - only the first time, so a "Quit to Start Screen" reboot lands here)
     const char *ap = getenv("LARECOMP_LAUNCHER_AUTOPLAY");
-    // (test: PLAY at once - in the first frame, so it waits for a shader pre-load as PLAY does; --preload-shaders,
-    // runtime/main.c: so too, the first time only - a "Quit to Start Screen" lands on the start screen as it is)
-    extern bool g_cli_preload_shaders;
-    bool autoplay = (ap || (g_cli_preload_shaders && !runs)) && status.empty() && !(runs && ap && !strcmp(ap, "once"));
+    // (test: PLAY at once - in the first frame, so it waits for the shader pre-load as PLAY does; --play, runtime/main.c:
+    // so too, the first time only - a "Quit to Start Screen" lands on the start screen as it is)
+    bool autoplay = (ap || (g_cli_play && !runs)) && status.empty() && !(runs && ap && !strcmp(ap, "once"));
     runs++;
     // an update (game files there, the game code not built for this version) or an earlier copy found: set up by itself
     bool auto_setup = (check_copied_files(g_root).empty() && !status.empty() && status != FILES_INCOMPLETE) ||
@@ -1435,7 +1437,7 @@ extern "C" void launcher_run(const char *root) {
     }
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        vk_preload_start();  // (on from the start, or just turned on in Settings: starts now, once)
+        vk_preload_start();  // (started with the device already: once)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
@@ -1835,15 +1837,12 @@ extern "C" void launcher_run(const char *root) {
             osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
             typed_before = ui_text_busy();
 
-            {   // PLAY while the shader pre-load runs: wait for it (B / back: play now, the game takes what's ready)
+            {   // PLAY while the shader pre-load runs: wait for it - mandatory, no skipping (2026-11-28)
                 int done = 0, total = 0;
                 bool loading = vk_preload_progress(&done, &total);
                 if (autoplay) play = true, autoplay = false;
                 if (play && loading) play = false, wait_shaders = true;
                 if (wait_shaders && !loading) play = true, wait_shaders = false;
-                if (wait_shaders && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-                                     ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    play = true, wait_shaders = false;
                 if (wait_shaders || wait_test) {
                     if (wait_test) done = 1234, total = 2900;
                     char line[160];
@@ -1852,11 +1851,8 @@ extern "C" void launcher_run(const char *root) {
                     if (total) snprintf(line, sizeof line, "%d of %d   %d%%", done, total, (int)(100.0 * done / total));
                     else if (stotal) snprintf(line, sizeof line, "Finding the game's shaders: %d of %d", sdone, stotal);
                     else snprintf(line, sizeof line, "Reading the shader record...");
-                    char now_line[96];  // (back as bound on the keyboard: Left Alt by default, menu.mm menu_key_event)
-                    snprintf(now_line, sizeof now_line, "B / %s: play now - the rest loads while you play.",
-                             bind_key_label(g_bind_key[BIND_MENU_BACK]));
-                    const char *notes[] = {"The game's shaders, so nothing pops in or hitches the first time you see it.",
-                                           now_line};
+                    const char *notes[] = {"Every shader you've seen before, so nothing pops in or hitches in the game.",
+                                           "The game starts when they're done."};
                     progress_panel(ds, ds.y / 1080.0f, "Loading shaders", line, notes, 2, total ? (float)done / total : 0);
                 }
             }

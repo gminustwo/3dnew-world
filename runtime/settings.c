@@ -18,7 +18,6 @@ static const char *settings_file(void) {
 }
 
 Settings g_settings = {
-    .preload_shaders = true,  // (with the shipped shader list: a first visit anywhere it covers draws at once)
     .aspect = ASPECT_UNLOCKED,
     .hud = HUD_EDGES,
     .pause = PAUSE_FILL,
@@ -233,7 +232,7 @@ void settings_load(void) {
             g_settings.frame_rate = r == 120 || r == 90 || r == 30 ? r : r == 0 ? 120 : 60;  // (0: Uncapped, gone since 2026-10-27)
         }
         else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
-        else if (!strcmp(key, "preload_shaders")) g_settings.preload_shaders = atoi(val) != 0;
+        else if (!strcmp(key, "preload_shaders")) {}  // (gone 2026-11-28: the pre-load always runs, exec.c vk_preload_start)
         else if (!strcmp(key, "texture_mods")) g_settings.texture_mods = atoi(val) != 0;
         else if (!strcmp(key, "dump_textures")) g_settings.dump_textures = atoi(val) != 0;
         else if (!strcmp(key, "mods_order")) snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", val);
@@ -403,7 +402,6 @@ static void write_settings(void *o) {
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "frame_rate = %d\n", g_settings.frame_rate);
     put(o, "vsync = %d\n", g_settings.vsync);
-    put(o, "preload_shaders = %d\n", g_settings.preload_shaders);
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);
     if (g_settings.mods_order[0]) put(o, "mods_order = %s\n", g_settings.mods_order);
     if (g_settings.mods_disabled[0]) put(o, "mods_disabled = %s\n", g_settings.mods_disabled);
