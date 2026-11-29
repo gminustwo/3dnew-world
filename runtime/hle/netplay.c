@@ -161,10 +161,27 @@ static void signal_state(void) {
     kernel_signal((KObject *)L.ev);
     pthread_mutex_unlock(&g_klock);
 }
+// Online play locks the view to 16:9 (runtime/hle/game.c widescreen_allowed): the game runs what's near its camera's
+// view, so a copy with a wider view ran enemies and objects at its sides that a 16:9 one didn't, the games drifted
+// apart and the game's own check ended the session ~8 s into a course (an ultrawide PC with a 16:9 Mac, 2026-11-28).
+// From the room being created or joined until it ends: every player's game sees the same, as on Switches.
+static atomic_bool g_room_view;
+bool netplay_view_locked(void) { return atomic_load(&g_room_view); }
+static void room_view_update(int s) {
+    bool in = s == ST_AP_CREATED || s == ST_STATION_CONNECTED;
+    if (in == atomic_load(&g_room_view)) return;
+    atomic_store(&g_room_view, in);
+    extern bool widescreen_setting(void);  // (game.c: what the Video tab asks for, before this lock)
+    if (widescreen_setting())
+        LOG("[net] %s\n", in ? "in a room: the view is 16:9 until it ends (every player's game must see the same)"
+                             : "the room ended: the view is as the Video tab has it again");
+}
+
 static void set_state(int s) {
     if (L.state == s) return;
     LOG("[net] wireless: %s -> %s\n", st_name[L.state], st_name[s]);
     L.state = s;
+    room_view_update(s);
     signal_state();
 }
 
@@ -855,6 +872,7 @@ HLE_FUNC("_ZN2nn3ldn8FinalizeEv", ldn_fini) {
     pthread_mutex_lock(&g_net);
     host_close(), member_close();
     L.state = ST_NONE, L.have_info = false, L.my_node = -1;
+    room_view_update(ST_NONE);
     pthread_mutex_unlock(&g_net);
     LOG("[net] wireless: finalized\n");
 }
