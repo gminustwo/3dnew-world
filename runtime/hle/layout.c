@@ -550,8 +550,10 @@ void rt_pane_matrix(Cpu *c) {
     }
     uint64_t p = c->x[0];
     extern uint64_t vk_frame_counter(void);
+    // (off unless asked for: from -1 and a frame of -1 passed the range check, and every pane the layouts moved was
+    // logged - 28,000 lines in an evening's log)
     long f = from >= 0 ? (long)vk_frame_counter() : -1;
-    if (f < from || f > to || !in_guest(p)) { pane_matrix(c); return; }
+    if (from < 0 || f < from || f > to || !in_guest(p)) { pane_matrix(c); return; }
     float before[12];
     memcpy(before, glb(p), sizeof before);
     pane_matrix(c);

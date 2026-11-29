@@ -191,11 +191,17 @@ uint64_t game_player(void) { return 0; }
 // view at +0xc8). Before both (their first instruction calls rt_projection_aspect: tools/patches.py) a 16:9 aspect
 // becomes 16:9 times the window's extra width (output_scale_shape: 1 at 16:9 or with Original 16:9); the vertical field
 // of view stays, so the view widens. Other aspect ratios (cameras for pictures of their own) are left alone.
-// LARECOMP_NO_WIDE=1: 16:9 always.
-bool widescreen_allowed(void) {
+// LARECOMP_NO_WIDE=1: 16:9 always. In an online room 16:9 too (runtime/hle/netplay.c netplay_view_locked: every
+// player's game has to see the same, or they drift apart) - the 3D view, the HUD and the screen's shape alike, as
+// Original 16:9 does.
+bool widescreen_setting(void) {  // (what the Video tab asks for)
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_NO_WIDE") != NULL;
     return g_settings.aspect == ASPECT_UNLOCKED && !off;
+}
+bool widescreen_allowed(void) {
+    extern bool netplay_view_locked(void);
+    return widescreen_setting() && !netplay_view_locked();
 }
 
 void rt_projection_aspect(Cpu *c) {
