@@ -11,6 +11,10 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
                    const char *title = NULL);
 // true (once) after the on-screen keyboard of the field just drawn with ui_input_text was cancelled
 bool ui_input_text_cancelled(void);
+// The field about to take the focus was clicked or tapped (a row that turns into a field: option_rows.mm opt_text):
+// it's typed in directly, with the system's on-screen keyboard where there's one (Steam's on a Steam Deck), even when
+// the controller moved the cursor last
+void ui_input_text_pointer(void);
 
 // Once per frame, after the rest of the UI, at the root (outside any window), in the context the field was drawn in.
 void osk_draw(ImFont *big, float scale);

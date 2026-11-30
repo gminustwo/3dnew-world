@@ -40,6 +40,9 @@ bool ui_text_busy(void) {
 
 bool ui_input_text_cancelled(void) { return s_cancelled_now; }
 
+static int s_pointer_frame = -100;
+void ui_input_text_pointer(void) { s_pointer_frame = ImGui::GetFrameCount(); }
+
 // (test) LARECOMP_FIELD_FOCUS=<label>:<n>[:edit]: the n-th time field <label> is drawn it gets the nav cursor (a
 // controller's A - LARECOMP_HOST_INPUT sdlpad:east - then opens the keyboard); :edit starts typing in it instead.
 static int test_focus(const char *label) {
@@ -75,8 +78,10 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
         s.done = 0, s.done_field = 0;
     }
     // activated from the controller: A (ImGui's "activate", which leaves a text field alone), Y (its "input"), or a
-    // focus request (SetKeyboardFocusHere) while the controller drives the menu. A mouse click types directly.
+    // focus request (SetKeyboardFocusHere) while the controller drives the menu. A mouse click or a tap types directly,
+    // also one on a row that turns into a field and takes the focus a frame or two later (ui_input_text_pointer).
     bool by_nav = g.NavActivateId == id || (ImGui::IsItemActivated() && g.ActiveIdSource != ImGuiInputSource_Mouse);
+    if (by_nav && ImGui::GetFrameCount() - s_pointer_frame <= 4) by_nav = false;
     if (by_nav && g.NavInputSource == ImGuiInputSource_Gamepad && !s.open && !(flags & ImGuiInputTextFlags_ReadOnly)) {
         if (g.ActiveId == id) ImGui::ClearActiveID();
         s.open = 1, s.appearing = true, s.done = 0;

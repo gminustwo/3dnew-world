@@ -42,6 +42,11 @@ void achievements_popup_draw(ImVec2 disp, ImFont *font, ImFont *big, float scale
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
+// SDL's text input as the UI needs it (render thread, each frame; menu_apply_window_requests turns it on and off):
+// 0 off; 1 a text field is typed in (clicked, tapped, or entered from the keyboard): the system's on-screen keyboard may
+// come up (Steam's on a Steam Deck, Android's); 2 our on-screen keyboard or the game's name entry: keys typed on a
+// keyboard still go in, the system's keyboard stays down
+static std::atomic<int> g_text_mode{0};
 static std::atomic<bool> g_want_fullscreen_apply{false};
 static std::atomic<int> g_session_fullscreen{-1};
 static bool window_fullscreen(void) {
@@ -85,6 +90,7 @@ static void set_open(bool open) {
         opened = true;
     }
     else { settings_save(); osk_cancel(); g_text_busy = false; }
+    g_text_mode = 0;  // (until the next frame says)
 }
 
 static ImGuiKey key_from_scancode(SDL_Scancode sc) {
@@ -319,12 +325,24 @@ bool menu_handle_event(const SDL_Event *e) {
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
     g_pixel_density = SDL_GetWindowPixelDensity(w);
-    static bool text_input;
-    bool want_text = capturing();
-    if (want_text != text_input) {
-        if (want_text) SDL_StartTextInput(w);
-        else SDL_StopTextInput(w);
-        text_input = want_text;
+    // SDL's text input brings up the system's on-screen keyboard where there's one: on for as long as the menu was open,
+    // Steam's keyboard came up on a Steam Deck every time the menu did. Now only while something takes text, and the
+    // system's keyboard only for a text field the player clicked or tapped (g_text_mode). SDL reads
+    // SDL_HINT_ENABLE_SCREEN_KEYBOARD as text input starts and stops: set before Start, and Stop runs under the hint
+    // its Start had, so it takes down what that brought up. (The start screen: ImGui's SDL backend, its own fields.)
+    static int text_mode;
+    int want = capturing() ? g_text_mode.load() : 0;
+    if (want != text_mode) {
+        if (text_mode) SDL_StopTextInput(w);
+        if (want == 2) SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+        else SDL_ResetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD);
+        if (want) SDL_StartTextInput(w);
+        static int said;
+        if (said++ < 60)
+            LOG("[input] text input %s\n", want == 1 ? "on: a text field (the system's on-screen keyboard may come up)"
+                                           : want == 2 ? "on: our on-screen keyboard or the name entry (the system's stays down)"
+                                                       : "off");
+        text_mode = want;
     }
     static bool first = true;
     if (first || g_want_fullscreen_apply.exchange(false)) {
@@ -1743,5 +1761,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
+    // (a field being typed in draws its cursor and asks for the IME: PlatformImeData.WantVisible, what ImGui's SDL
+    // backend goes by. Not the frame a controller's A opened our keyboard over a field: osk_is_open by then)
+    g_text_mode = kbd ? 2 : !open ? 0 : osk_is_open() ? 2 : GImGui->PlatformImeData.WantVisible ? 1 : 0;
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);  // inside the window image's rendering
 }
