@@ -38,6 +38,7 @@ body:
         - Steam Deck (the AppImage)
         - Linux desktop, x86_64 (the AppImage)
         - macOS, Apple Silicon (the dmg)
+        - Android (the APK)
         - Built from source
     validations:
       required: true
@@ -75,6 +76,7 @@ body:
         - **Windows**: next to `3dworldrecomp.exe`
         - **Steam Deck / Linux**: `~/.local/share/3dworldrecomp`
         - **macOS**: `~/Library/Application Support/io.github.sm3dwrecomp`
+        - **Android**: `Android/data/io.github.sm3dwrecomp/files`
 
         It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame rate, and how the run ended (a crash, a freeze, the GPU lost). It shows the folders 3DWorldRecomp uses, which can include your user name.
       placeholder: "Drop 3dworldrecomp.log (or 3dworldrecomp.previous.log) here"
@@ -85,7 +87,7 @@ body:
     id: setup
     attributes:
       label: Your setup
-      description: Your controller (and whether you start 3DWorldRecomp through Steam, RecompLauncher or another launcher), your display and the aspect ratio you play at, the frame rate, mods or a texture pack, your PC's CPU and graphics card (on a Mac, its model).
+      description: Your controller (and whether you start 3DWorldRecomp through Steam, RecompLauncher or another launcher), your display and the aspect ratio you play at, the frame rate, mods or a texture pack, your PC's CPU and graphics card (on a Mac, its model; on Android, the phone or handheld).
       placeholder: "DualSense over Bluetooth, started from Steam; 3440x1440, 21:9, 120 FPS; no mods; Ryzen 7 7800X3D, RX 7900 XT"
 
   - type: textarea
