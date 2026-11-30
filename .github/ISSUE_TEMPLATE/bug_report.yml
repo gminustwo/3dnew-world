@@ -37,6 +37,7 @@ body:
         - Windows (the release zip)
         - Steam Deck (the AppImage)
         - Linux desktop, x86_64 (the AppImage)
+        - macOS, Apple Silicon (the dmg)
         - Built from source
     validations:
       required: true
@@ -70,9 +71,10 @@ body:
         - if you started it once since, attach `3dworldrecomp.previous.log`
         - after a second start, the log of the problem is gone: next time, copy it somewhere before you start 3DWorldRecomp again
 
-        Drag it into this box. Both are in 3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder opens it):
+        Drag it into this box. Both are in 3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder / Show in Finder opens it):
         - **Windows**: next to `3dworldrecomp.exe`
         - **Steam Deck / Linux**: `~/.local/share/3dworldrecomp`
+        - **macOS**: `~/Library/Application Support/io.github.sm3dwrecomp`
 
         It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame rate, and how the run ended (a crash, a freeze, the GPU lost). It shows the folders 3DWorldRecomp uses, which can include your user name.
       placeholder: "Drop 3dworldrecomp.log (or 3dworldrecomp.previous.log) here"
@@ -83,7 +85,7 @@ body:
     id: setup
     attributes:
       label: Your setup
-      description: Your controller (and whether you start 3DWorldRecomp through Steam, RecompLauncher or another launcher), your display and the aspect ratio you play at, the frame rate, mods or a texture pack, your PC's CPU and graphics card.
+      description: Your controller (and whether you start 3DWorldRecomp through Steam, RecompLauncher or another launcher), your display and the aspect ratio you play at, the frame rate, mods or a texture pack, your PC's CPU and graphics card (on a Mac, its model).
       placeholder: "DualSense over Bluetooth, started from Steam; 3440x1440, 21:9, 120 FPS; no mods; Ryzen 7 7800X3D, RX 7900 XT"
 
   - type: textarea

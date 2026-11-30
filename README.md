@@ -6,8 +6,8 @@
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rengar12707)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
-**3DWorldRecomp** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows and Linux,
-including the Steam Deck. The game's code is statically recompiled; its graphics run on Vulkan.
+**3DWorldRecomp** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
+(Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled; its graphics run on Vulkan.
 
 Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
 
@@ -61,6 +61,7 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 ## Requirements
 
 - **Windows:** Windows 10 or 11, 64-bit
+- **macOS:** a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer
 - **Linux:** a 64-bit x86 distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, SteamOS on
   the Steam Deck, ...)
 - A graphics card with a Vulkan 1.3 driver (any current NVIDIA, AMD or Intel driver; on Linux, Mesa's RADV / ANV or
@@ -85,6 +86,25 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 Everything 3DWorldRecomp writes - game files, saves, settings (`3dworldrecomp.ini`), logs - stays in its own folder,
 apart from a short note of where that folder is (`%LOCALAPPDATA%\3DWorldRecomp\copies.txt`) so that newer versions
 find it.
+
+### macOS (Apple Silicon)
+
+1. Download `3DWorldRecomp-v1.0.0-macOS.dmg` from [Releases](https://github.com/gminustwo/3dnew-world/releases),
+   open it and drag **3DWorldRecomp** onto **Applications**.
+2. 3DWorldRecomp isn't notarized by Apple, so macOS won't open it as downloaded. Open Terminal once and run:
+
+   ```
+   xattr -dr com.apple.quarantine /Applications/3DWorldRecomp.app
+   ```
+
+   This clears the "downloaded from the internet" mark from the app and from the tools inside it that recompile
+   the game: without this, macOS stops them. Do it again after each update.
+3. Open 3DWorldRecomp. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`,
+   **Set up**, then **Play**.
+
+Everything it writes goes to `~/Library/Application Support/io.github.sm3dwrecomp`. The first time each effect
+appears, MoltenVK compiles its shader for Metal, which can show as a brief hitch. More in
+[docs/macos.md](docs/macos.md).
 
 ### Linux
 
@@ -111,7 +131,7 @@ your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 
 The start screen checks for a new version and offers it: **UPDATE TO ...** under PLAY. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
-keep working - and 3DWorldRecomp restarts by itself. Your game files, saves and settings stay; if the new version
+keep working - and 3DWorldRecomp restarts by itself; on macOS it opens the download page. Your game files, saves and settings stay; if the new version
 needs the game code built again, the start screen does that from the game files already there. The check only asks
 GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates).
 
@@ -146,9 +166,11 @@ report one problem per issue. What to have at hand:
   `3dworldrecomp.log`, and each start renames the last one to `3dworldrecomp.previous.log` and begins a new one. So if
   you started 3DWorldRecomp again after the problem, attach `3dworldrecomp.previous.log`; after a second start the log
   of the problem is gone, so copy it somewhere before you play again. Drag it into the issue. Both are in
-  3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder):
+  3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder /
+  Show in Finder):
   - Windows: next to `3dworldrecomp.exe`
   - Linux and Steam Deck: `~/.local/share/3dworldrecomp`
+  - macOS: `~/Library/Application Support/io.github.sm3dwrecomp`
 
   It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame
   rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DWorldRecomp uses,
