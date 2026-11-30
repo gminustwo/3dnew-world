@@ -18,6 +18,7 @@
 // The GitHub App it signs in to: REPORT_CLIENT_ID below (a client id isn't a secret), registered with Device Flow
 // enabled, Issues: read and write on gminustwo/3dworld-recomp (installed there) and Gists: read and write for the user;
 // SM3DW_GITHUB_CLIENT_ID overrides it. Tests: SM3DW_REPORT_REPO=<owner>/<repo> sends to another repository.
+#include "gamever.h"
 #include "report.h"
 
 #include <SDL3/SDL.h>
@@ -499,6 +500,7 @@ void report_setup_text(char *buf, size_t n) {
     int vm = g_settings.vsync && g_settings.vsync_mode >= 0 && g_settings.vsync_mode < VSYNC_COUNT ? g_settings.vsync_mode : 0;
     int aa = g_settings.antialias >= 0 && g_settings.antialias <= AA_FXAA ? g_settings.antialias : 0;
     extern int game_frame_rate(void);
+    str_printf(&b, "; game v%s", g_ver ? g_ver->name : "?");
     str_printf(&b, "; %d FPS, V-Sync %s, HDR %s, scaling %s, AA %s%s", game_frame_rate(), vsn[vm],
                g_settings.hdr ? "on" : "off", ups[u], aan[aa], g_settings.gpu_max_clocks ? ", max GPU clocks" : "");
     int mods = mods_count(), tex = texmods_count();
@@ -633,7 +635,7 @@ static void *send_thread(void *arg) {
                (double)((sent_bytes + 1023) / 1024), gist_url);
     str_cat(&body, f->setup[0] ? f->setup : "_No response_");
     str_printf(&body, "\n\n### Screenshots, video or a capture\n\n_No response_\n\n### Before you send it\n\n"
-               "- [X] I'm playing my own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch, updated to version 1.2.2\n"
+               "- [X] I'm playing my own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch, version 1.0.0 or 1.2.2\n"
                "- [X] The log I attached is from the run where the problem happened, not from a later start of "
                "3DWorldRecomp (if I started it again since, I attached 3dworldrecomp.previous.log)\n"
                "- [%c] I looked at the open issues, and this one isn't there yet\n\n"

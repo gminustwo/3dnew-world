@@ -286,19 +286,26 @@ static bool copy_dir(Dir *d, const char *dst, uint64_t *done, uint64_t total, vo
 
 int romfs_game_file_count(void) { return (int)(sizeof k_romfs_files / sizeof *k_romfs_files); }
 const char *romfs_game_file_path(int i) { return i >= 0 && i < romfs_game_file_count() ? k_romfs_files[i].path : NULL; }
+static int ver_index(int ver) { return ver == 1 ? 1 : 0; }  // (runtime/gamever.h GAMEVER_*: -1 = 1.2.2's)
+int romfs_game_file_count_of(int ver) {
+    int n = 0;
+    for (int i = 0; i < romfs_game_file_count(); i++) n += k_romfs_files[i].size[ver_index(ver)] != ROMFS_NONE;
+    return n;
+}
 
-int romfs_check_files(const char *dir, int *wrong_size, RomfsCheckFn each, void *ctx) {
-    int missing = 0, wrong = 0;
+int romfs_check_files(const char *dir, int ver, int *wrong_size, RomfsCheckFn each, void *ctx) {
+    int missing = 0, wrong = 0, v = ver_index(ver);
     for (int i = 0; i < romfs_game_file_count(); i++) {
+        if (k_romfs_files[i].size[v] == ROMFS_NONE) continue;  // (another version's file)
         char p[2048];
         snprintf(p, sizeof p, "%s/%s", dir, k_romfs_files[i].path);
         struct stat st;
         if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) {
             missing++;
-            if (each) each(ctx, k_romfs_files[i].path, -1, k_romfs_files[i].size);
-        } else if ((uint64_t)st.st_size != k_romfs_files[i].size) {
+            if (each) each(ctx, k_romfs_files[i].path, -1, k_romfs_files[i].size[v]);
+        } else if ((uint64_t)st.st_size != k_romfs_files[i].size[v]) {
             wrong++;
-            if (each) each(ctx, k_romfs_files[i].path, (long long)st.st_size, k_romfs_files[i].size);
+            if (each) each(ctx, k_romfs_files[i].path, (long long)st.st_size, k_romfs_files[i].size[v]);
         }
     }
     if (wrong_size) *wrong_size = wrong;

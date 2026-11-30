@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "gamelib.h"
+#include "gamever.h"
 #include "paths.h"
 #include "platform.h"
 #include "rt.h"
@@ -245,7 +246,13 @@ int gamebuild_x86_level(void) {
 #endif
 }
 
-const char *gamebuild_expected_id(void) { return gamebuild_x86_level() == 2 ? GAMELIB_ID "-v2" : GAMELIB_ID; }
+const char *gamebuild_expected_id(const char *game_dir) {
+    static __thread char id[96];
+    int v = game_dir ? gamever_of_dir(game_dir) : GAMEVER_122;
+    snprintf(id, sizeof id, "%s%s%s%s", GAMELIB_ID, gamebuild_x86_level() == 2 ? "-v2" : "", v > 0 ? "-g" : "",
+             v > 0 ? g_game_versions[v].name : "");
+    return id;
+}
 
 // The flags the game code was built with (GAMELIB_CFLAGS, part of its id) - on a CPU without AVX2 its x86-64-v3
 // becomes x86-64-v2 (gamebuild_x86_level). zig cc reads -march=<cpu> with its own CPU names (x86_64_v3) and takes
@@ -509,7 +516,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         char idp[1100];
         snprintf(idp, sizeof idp, "%s.id", lib);
         FILE *f = NULL;
-        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) || fprintf(f, "%s\n", gamebuild_expected_id()) < 0) {
+        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) ||
+            fprintf(f, "%s\n", gamebuild_expected_id(game_dir)) < 0) {
             snprintf(why, why_size, "the game code couldn't be saved");
             ok = false;
         }

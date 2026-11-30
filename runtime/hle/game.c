@@ -1,13 +1,14 @@
 // What the runtime asks about the running game: the renderers' frame logs, frame pacing and the window's framing.
 // Super Mario 3D World + Bowser's Fury's main has no symbols of its own (24 exports): its hooks are found by address
-// in v1.2.2 (build id 635FE25C7CB69847) as they're worked out. Until then the answers here are the neutral ones -
-// no area name, never "in play", no widescreen projection - and nothing reads or writes the game's memory.
+// (tools/patches.py; runtime/hle/smooth.c has the game's step, its frames and its cameras). What isn't found yet
+// gets the neutral answer: never "in play", no cutscene skipping.
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../gamever.h"
 #include "../hle.h"
 #include "../kernel.h"
 #include "../platform.h"
@@ -16,20 +17,49 @@
 
 int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before the first boot nothing is loaded
 
-// Current area, for the logs ("-": not known)
-const char *game_level_name(void) { return "-"; }
+// Where the player is, for the logs: the stage files the game loads (romfs StageData/<name>.szs, seen by
+// runtime/services/fs.c as they're read), each logged. The level is the last "...Stage" that isn't a cutscene's
+// ("Demo...", often loaded ahead): a course, a world map (CourseSelectStage), Bowser's Fury's field
+// (SingleModeOceanStage). A "...Zone" is an area inside a course; Bowser's Fury streams its "...Island"s as the player
+// nears them, so those don't change it. ("-": nothing loaded yet)
+static char g_stage[64] = "-", g_last[64];
+const char *game_level_name(void) { return g_stage; }
+void game_stage_file(const char *path) {
+    const char *p = strstr(path, "StageData/");
+    if (!p) return;
+    char name[64];
+    snprintf(name, sizeof name, "%s", p + 10);
+    char *dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    if (!strcmp(name, g_last)) return;
+    snprintf(g_last, sizeof g_last, "%s", name);
+    size_t n = strlen(name);
+    bool level = n > 5 && !strcmp(name + n - 5, "Stage") && strncmp(name, "Demo", 4);
+    if (level) {
+        snprintf(g_stage, sizeof g_stage, "%s", name);
+        LOG("[state] loaded level %s\n", name);
+    } else {
+        LOG("[state] loaded %s %s (in %s)\n", n > 4 && !strcmp(name + n - 4, "Zone") ? "area" : "stage file", name,
+            g_stage);
+    }
+}
+RT_ON_RESET(stage_reset) { snprintf(g_stage, sizeof g_stage, "-"); g_last[0] = 0; }
 
 // Frame rate: the frames presented per second. 3D World steps its simulation once a frame (Bowser's Fury's open
-// field presents every other vsync: 30), so presenting at another rate runs the whole game that much faster or
-// slower. Until its step is found it stays 60 whatever 3dworldrecomp.ini says (the Video tab offers no choice);
-// LARECOMP_FPS=30/90/120 still sets it for tests.
-int game_frame_rate(void) {
+// field presents every other vsync: 30), so more frames than 60 are drawn between its steps (runtime/hle/smooth.c);
+// without those hooks (an older game code library, a game version they don't know), in an online room or set to 60,
+// it is 60. LARECOMP_FPS=60/90/120/144 overrides the Video tab's choice for tests.
+int game_frame_rate_setting(void) {
     static int env = -2;
     if (env == -2) {
         int e = getenv("LARECOMP_FPS") ? atoi(getenv("LARECOMP_FPS")) : -1;
-        env = e == 30 || e == 60 || e == 90 || e == 120 ? e : -1;
+        env = e == 60 || e == 90 || e == 120 || e == 144 ? e : -1;
     }
-    return env > 0 ? env : 60;
+    return env > 0 ? env : g_settings.frame_rate;
+}
+int game_frame_rate(void) {
+    extern bool smooth_active(void);
+    return smooth_active() ? game_frame_rate_setting() : 60;
 }
 
 // The simulation's stats (runtime/nvn/vulkan/exec.c renderer_stats): not hooked yet, so presented frames stand in
@@ -135,6 +165,7 @@ static void aspect_test(void) {
 // waits for the frame's deadline the same way (runtime/nvn/objects.c nvnQueuePresentTexture). A frame later than a
 // few periods starts the schedule over instead of rushing to catch up. The present is also the game's one known
 // per-frame point on its own thread: the mods' Atmosphere cheats run there (runtime/hle/atmocheats.c).
+static uint64_t g_next_present;  // (the pacing's schedule: the next present's deadline)
 void game_pace_present(int interval) {
     static int once;
     if (!once++) {
@@ -145,8 +176,13 @@ void game_pace_present(int interval) {
     atmo_cheats_frame();
     aspect_test();
     rt_heap_check("present", NULL, (unsigned)g_ticks_total);
+    // (drawing between the game's steps: every frame at the frame rate, the game's own interval sets its step instead)
+    extern void smooth_present_interval(int);
+    extern bool smooth_active(void);
+    smooth_present_interval(interval);
     int fps = game_frame_rate();
-    static uint64_t next;
+    if (smooth_active()) interval = 1;
+    uint64_t next = g_next_present;
     uint64_t period = (uint64_t)(1e9 * (interval > 0 ? interval : 1) / fps), now = plat_now_ns();
     if (!next || now > next + 4 * period) next = now;
     else plat_sleep_until_ns(next);
@@ -154,9 +190,12 @@ void game_pace_present(int interval) {
     extern __thread uint64_t g_blocked_ns;
     g_blocked_ns += plat_now_ns() - now;
     next += period;
+    g_next_present = next;
     g_ticks_total++;
     g_sim_ns += period;
 }
+// When the next frame is due on screen (0: none yet): runtime/hle/smooth.c places its frames by it
+uint64_t game_present_due_ns(void) { return g_next_present; }
 
 // Cutscene skipping (LARECOMP_SKIP_CINEMATICS): not hooked yet
 int rt_skip_cinematics(void) { return 0; }
@@ -226,11 +265,28 @@ void rt_projection_aspect(Cpu *c) {
         }
     }
     // Not the HUD's: the layouts are drawn through a 16:9 perspective camera of their own (15 degrees, near 1, far
-    // 10000), set from 0x70009701f0 - widened, Bowser's Fury's HUD filled the window and its power-up stock, parked
-    // off the 16:9 screen's left edge, came into view. (LARECOMP_LOG_PROJ=1 logged every caller: 3D World's camera at
-    // 0x70009022e0 / 0x70009023b4, Bowser's Fury's at 0x700099e98c; the others pass 1:1 views or what's already wide.)
+    // 10000), set from 0x70009701f0 (1.2.2; runtime/gamever.c layout_projection_lr) - widened, Bowser's Fury's HUD
+    // filled the window and its power-up stock, parked off the 16:9 screen's left edge, came into view.
+    // (LARECOMP_LOG_PROJ=1 logged every caller: 3D World's camera at 0x70009022e0 / 0x70009023b4, Bowser's Fury's at
+    // 0x700099e98c - gamever.c camera_lr; the others pass 1:1 views or what's already wide.)
     // (It's made once, at boot, before the window's shape is known: runtime/hle/layout.c widens it where it's kept.)
-    if (c->x[30] == MAIN_BASE + 0x9701f0) return;
+    {   // the field of view (Video tab): the game's cameras' own angle times the setting (runtime/hle/smooth.c)
+        extern float smooth_fov_scale(uint64_t lr);
+        float k = smooth_fov_scale(c->x[30]);
+        if (k != 1) {
+            float fov;
+            uint32_t b = (uint32_t)c->v[2];
+            memcpy(&fov, &b, 4);
+            float lo = fov < 3.2f ? 0.1f : 5.0f, hi = fov < 3.2f ? 2.6f : 150.0f;  // (radians, or degrees)
+            fov *= k;
+            fov = fov < lo ? lo : fov > hi ? hi : fov;
+            memcpy(&b, &fov, 4);
+            c->v[2] = b;
+            static float said;
+            if (k != said) LOG("[smooth] field of view %.0f%% of the game's\n", k * 100), said = k;
+        }
+    }
+    if (g_ver && c->x[30] == MAIN_BASE + g_ver->layout_projection_lr) return;
     if (fabsf(a - base) > 1e-4f || !widescreen_allowed()) return;
     float want = base * (float)output_scale_shape();
     if (want == a) return;
@@ -241,6 +297,7 @@ void rt_projection_aspect(Cpu *c) {
 }
 
 void game_hooks_init(void) {  // (each boot, after dispatch_init)
+    gamever_init();  // (which version: the addresses everything below uses)
     extern void motion_hooks_init(void);  // runtime/hle/motion.c
     motion_hooks_init();
 }

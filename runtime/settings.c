@@ -33,6 +33,7 @@ Settings g_settings = {
     .movie_audio = true,
     .show_fps = false,
     .frame_rate = 60,
+    .fov_scale = 100,
     .vsync = true,
     .vsync_mode = VSYNC_MAILBOX,
     .fsr_sharpness = 90,
@@ -174,7 +175,7 @@ bool settings_on_steam_deck(void) {
 // The Deck's screen is 1280 x 800: the game's 16:9 image is 1280 x 720 at Match display. Its GPU shares the memory
 // bandwidth with the CPU, so the texture filtering comes down too, and SMAA stays off.
 void settings_steam_deck_preset(int fps) {
-    g_settings.frame_rate = fps == 30 ? 30 : 60;
+    g_settings.frame_rate = 60;  // (3D World steps once a frame: 30 would be half speed)
     g_settings.res_mode = fps == 30 ? RES_MATCH : RES_Q75;
     g_settings.upscaler = UPSCALE_FSR1;
     g_settings.antialias = AA_OFF;
@@ -240,8 +241,12 @@ void settings_load(void) {
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
         else if (!strcmp(key, "frame_rate")) {
             int r = atoi(val);
-            g_settings.frame_rate = r == 120 || r == 90 || r == 30 ? r : r == 0 ? 120 : 60;  // (0: Uncapped, gone since 2026-10-27)
+            g_settings.frame_rate = r == 144 || r == 120 || r == 90 ? r : r == 0 ? 120 : 60;  // (0: Uncapped, gone since 2026-10-27)
         }
+        else if (!strcmp(key, "fov_scale"))
+            g_settings.fov_scale = atoi(val) < FOV_SCALE_MIN ? FOV_SCALE_MIN : atoi(val) > FOV_SCALE_MAX ? FOV_SCALE_MAX : atoi(val);
+        else if (!strcmp(key, "wiiu_physics")) g_settings.wiiu_physics = atoi(val) != 0;
+        else if (!strcmp(key, "analog_360")) g_settings.analog_360 = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) {  // (before vsync_mode existed: on = mailbox)
             g_settings.vsync = atoi(val) != 0;
             g_settings.vsync_mode = !g_settings.vsync ? VSYNC_OFF : g_settings.vsync_mode != VSYNC_OFF ? g_settings.vsync_mode
@@ -424,6 +429,8 @@ static void write_settings(void *o) {
     put(o, "movie_audio = %d\n", g_settings.movie_audio);
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "frame_rate = %d\n", g_settings.frame_rate);
+    put(o, "fov_scale = %d\nwiiu_physics = %d\nanalog_360 = %d\n", g_settings.fov_scale, g_settings.wiiu_physics,
+        g_settings.analog_360);
     put(o, "vsync = %d\nvsync_mode = %s\n", g_settings.vsync_mode != VSYNC_OFF,
         vsync_names[g_settings.vsync_mode >= 0 && g_settings.vsync_mode < VSYNC_COUNT ? g_settings.vsync_mode : VSYNC_MAILBOX]);
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);

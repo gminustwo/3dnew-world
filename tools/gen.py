@@ -519,7 +519,8 @@ class Module:
         return out
 
 
-from patches import PATCHES
+from patches import PATCHES, patches_for
+PATCH_TRANSFORM = None  # (gen_window.py: the patches moved to another guest window)
 
 
 def write_if_changed(path, text):
@@ -551,6 +552,12 @@ def main():
 
     t0 = time.time()
     m = Module(args.name, args.nso, args.base, args.simd)
+    global PATCHES
+    if args.name == 'main':  # (the game version's own: tools/patches.py)
+        PATCHES = patches_for(m.nso.build_id)
+        print(f'main: build {m.nso.build_id[:16]}, {len(PATCHES)} patches', flush=True)
+    if PATCH_TRANSFORM:
+        PATCHES = PATCH_TRANSFORM(PATCHES)
     starts = m.boundaries()
     hle = {}
     if args.hle and os.path.exists(args.hle):

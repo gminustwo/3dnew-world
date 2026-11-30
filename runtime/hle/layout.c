@@ -32,10 +32,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../gamever.h"
 #include "../hle.h"
 #include "../settings.h"
 
-// nn::ui2d::Pane (v1.2.2): its fields
+// nn::ui2d::Pane (v1.2.2 and v1.0.0 alike): its fields
 enum {
     P_VT = 0x00, P_PARENT = 0x18, P_KIDS = 0x20 /* sentinel: last at +0x20, first at +0x28 */, P_NODE_NEXT = 0x10,
     P_T = 0x30, P_S = 0x48, P_SIZE = 0x50, P_FLAG = 0x58, P_BASE = 0x5b, P_GLB = 0x70, P_NAME = 0xb0,
@@ -43,7 +44,7 @@ enum {
 // The kind, by what the pane's class does: the game builds its layouts through a factory of its own (0x70007ee860)
 // with subclasses of nn::ui2d's panes (vtables of their own), which keep their base's implementation of the third
 // virtual function (vertex colors: Pane's, Picture's, TextBox's, Window's); a Parts pane keeps Parts' 27th, a Bounding
-// pane Bounding's 24th.
+// pane Bounding's 24th. (Their addresses per game version: runtime/gamever.c)
 #define FN(off) (MAIN_BASE + (off))
 enum { K_NONE, K_PAN, K_PIC, K_TXT, K_WND, K_PRT, K_BND };
 static int pane_kind(uint64_t p) {
@@ -53,11 +54,12 @@ static int pane_kind(uint64_t p) {
     unsigned h = (unsigned)((vt >> 3) * 0x9E3779B1u) & 63;
     if (seen_vt[h] == vt) return seen_k[h];
     int k = K_NONE;
-    if (vt >= MAIN_BASE && vt < MAIN_BASE + 0x2000000) {
+    if (g_ver && vt >= MAIN_BASE && vt < MAIN_BASE + 0x2000000) {
         uint64_t s3 = *(const uint64_t *)(uintptr_t)(vt + 3 * 8), s24 = *(const uint64_t *)(uintptr_t)(vt + 24 * 8),
                  s27 = *(const uint64_t *)(uintptr_t)(vt + 27 * 8);
-        k = s3 == FN(0x6a9c00) ? K_PIC : s3 == FN(0x6a40d0) ? K_TXT : s3 == FN(0x6ac640) ? K_WND :
-            s3 != FN(0x69c610) ? K_NONE : s27 == FN(0x6a91f0) ? K_PRT : s24 == FN(0x6abc10) ? K_BND : K_PAN;
+        k = s3 == FN(g_ver->ui2d_picture) ? K_PIC : s3 == FN(g_ver->ui2d_textbox) ? K_TXT
+            : s3 == FN(g_ver->ui2d_window) ? K_WND : s3 != FN(g_ver->ui2d_pane) ? K_NONE
+            : s27 == FN(g_ver->ui2d_parts) ? K_PRT : s24 == FN(g_ver->ui2d_bounding) ? K_BND : K_PAN;
     }
     if (k == K_NONE) {
         static int said;
@@ -277,8 +279,7 @@ static int log_on(void) {
 // out beside their texts): a capture is never moved - its own placement and what its ancestors' did are taken back
 // out of its matrix - and its picture is placed as the capture would have been (shifted with it; the picture's
 // ancestors are moved as usual).
-#define CAPTURE_VT (MAIN_BASE + 0x13e4848)
-static bool is_capture(uint64_t p) { return rd64(p + P_VT) == CAPTURE_VT; }
+static bool is_capture(uint64_t p) { return g_ver && rd64(p + P_VT) == MAIN_BASE + g_ver->capture_vt; }
 typedef struct { uint64_t root; char name[25]; int8_t cls; } CapCls;
 static CapCls caps[64];
 static int ncaps;

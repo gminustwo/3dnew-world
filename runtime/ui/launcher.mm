@@ -1,7 +1,7 @@
 // Start screen, shown before the game boots (from PrimeRecomp's; 3D World's look since 2026-11-28): Play, Settings,
 // Quit on a card like the game's own pause menu, game-files status under them. Nothing of the game ships with
-// 3DWorldRecomp: on first launch the user picks the folder with their own game files (v1.2.2), we check the main
-// module's build id, copy the files and build the game's data image; Play stays disabled until that worked. The
+// 3DWorldRecomp: on first launch the user picks the folder with their own game files (v1.0.0 or v1.2.2), we check
+// the main module's build id, copy the files and build the game's data image; Play stays disabled until that worked. The
 // background is the game's own title pictures (from the user's files): 3D World's and Bowser's Fury's, in turn.
 //
 // Skipped with --play, LARECOMP_NO_LAUNCHER=1, or any scripted test run (LARECOMP_INPUT): tests boot straight in.
@@ -29,6 +29,7 @@ extern "C" {
 #include "tegra.h"  // (the title pictures' block-linear layout)
 #include "platform.h"
 #include "paths.h"
+#include "gamever.h"
 #include "gamebuild.h"
 #include "launcher_cli.h"
 #include "gamelib.h"
@@ -53,7 +54,7 @@ bool vk_preload_progress(int *done, int *total);
 void vk_preload_seed_progress(int *done, int *total);  // (its first step: the shipped shader list's programs found)
 }
 
-static const uint8_t BUILD_ID[8] = {0x63, 0x5f, 0xe2, 0x5c, 0x7c, 0xb6, 0x98, 0x47};  // Super Mario 3D World + Bowser's Fury v1.2.2 main
+// (the game versions it runs: runtime/gamever.c, by main's build id)
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; 3DWorldRecomp has none yet,
 // so nothing is asked.)
@@ -81,15 +82,23 @@ static bool file_exists(const std::string &p) {
     return stat(p.c_str(), &st) == 0;
 }
 
+// The set-up game files' version ("1.2.2"; "?" when none), for the start screen's status: read again every few seconds
+static const char *game_files_version(void) {
+    static uint64_t at;
+    static const char *name = "?";
+    uint64_t now = SDL_GetTicksNS();
+    if (!at || now - at > 3000000000ull) {
+        at = now;
+        int v = gamever_of_dir(g_root.c_str());
+        name = v >= 0 ? g_game_versions[v].name : "?";
+    }
+    return name;
+}
+
 // The copied game files alone ("" = there), without the game code built from them
 static std::string check_copied_files(const std::string &root) {
-    FILE *f = fopen((root + "/exefs/main").c_str(), "rb");
-    if (!f) return "No game files";
-    uint8_t id[8] = {0};
-    fseek(f, 0x40, SEEK_SET);
-    size_t n = fread(id, 1, 8, f);
-    fclose(f);
-    if (n != 8 || memcmp(id, BUILD_ID, 8)) return "Wrong game version (needs v1.2.2)";
+    if (!file_exists(root + "/exefs/main")) return "No game files";
+    if (gamever_of_dir(root.c_str()) < 0) return "Wrong game version (needs v1.0.0 or v1.2.2)";
     if (!file_exists(root + "/romfs/StageData")) return "Game data missing";
     return "";
 }
@@ -98,13 +107,14 @@ static std::string check_copied_files(const std::string &root) {
 // yes, else how many are missing, with the first few (issue #34: a romfs 20 files short crashed as the game started)
 static std::string missing_game_data(const std::string &romfs) {
     struct Ctx { std::string names; int n; } c = {"", 0};
-    int missing = romfs_check_files(romfs.c_str(), NULL, [](void *p, const char *path, long long have, unsigned long long) {
+    int ver = gamever_of_dir((romfs + "/..").c_str());
+    int missing = romfs_check_files(romfs.c_str(), ver, NULL, [](void *p, const char *path, long long have, unsigned long long) {
         Ctx *c = (Ctx *)p;
         if (have >= 0 || c->n++ >= 3) return;
         c->names += (c->names.empty() ? "" : ", ") + std::string(path);
     }, &c);
     if (!missing) return "";
-    return std::to_string(missing) + " of the game's " + std::to_string(romfs_game_file_count()) + " files missing: " +
+    return std::to_string(missing) + " of the game's " + std::to_string(romfs_game_file_count_of(ver)) + " files missing: " +
            c.names + (missing > 3 ? "..." : "");
 }
 
@@ -242,15 +252,7 @@ static bool is_exefs_file(const char *n, bool dir) {
 }
 static bool not_exefs_file(const char *n, bool dir) { return !is_exefs_file(n, dir); }
 
-static bool build_id_ok(const std::string &main_path) {
-    FILE *f = fopen(main_path.c_str(), "rb");
-    if (!f) return false;
-    uint8_t id[8] = {0};
-    fseek(f, 0x40, SEEK_SET);
-    size_t n = fread(id, 1, 8, f);
-    fclose(f);
-    return n == 8 && !memcmp(id, BUILD_ID, 8);
-}
+static bool build_id_ok(const std::string &main_path) { return gamever_of_main(main_path.c_str()) >= 0; }
 
 // progress (the overlay's bar): the romfs copy (bytes)
 static std::atomic<unsigned long long> g_done, g_total;
@@ -1287,7 +1289,8 @@ static void prelaunch_tab(float sc) {
     ImGui::PushTextWrapPos(0);
     ImGui::Text("3DWorldRecomp %s - Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.",
                 tag_label(LARECOMP_VERSION).c_str());
-    ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.2.2); nothing of the game is included.");
+    ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.0.0 or v1.2.2); nothing of the game is "
+                        "included.");
     ImGui::PopTextWrapPos();
 }
 
@@ -1566,7 +1569,8 @@ extern "C" void launcher_run(const char *root) {
                 float bar_h = 76 * k, hh = 118 * k, ph = 72 * k, gap = 18 * k, pad = 50 * k;
                 float cw = fminf(540 * k, ds.x - 80 * k), cx = fminf(92 * k, (ds.x - cw) * 0.5f), pw = cw - 2 * pad;
                 std::string st1 = status.empty() ? "Game files ready" : busy ? "Setting up the game files..." : status;
-                const char *st2 = status.empty() ? "Nintendo Switch  \xc2\xb7  v1.2.2" : "Set up the game files to play.";
+                std::string st2s = "Nintendo Switch  \xc2\xb7  v" + std::string(game_files_version());
+                const char *st2 = status.empty() ? st2s.c_str() : "Set up the game files to play.";
                 float tick = status.empty() ? sfs * 1.15f : 0;  // (the drawn check mark before "ready")
                 float st1_h = sf->CalcTextSizeA(sfs, FLT_MAX, pw - tick, st1.c_str()).y;
                 float st_h = st1_h + 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st2).y;
@@ -1721,7 +1725,8 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
                 };
                 std::string src_d = "The folder with your own game folders (exefs/romfs) of Super Mario 3D World + Bowser's "
-                                    "Fury for Nintendo Switch, updated to version 1.2.2. The game isn't included with 3DWorldRecomp.";
+                                    "Fury for Nintendo Switch: version 1.0.0 (the cartridge's) or 1.2.2 (updated). The game isn't "
+                                    "included with 3DWorldRecomp.";
                 if (!src.empty()) src_d += "\n\nChosen: " + src;
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;

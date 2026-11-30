@@ -36,6 +36,7 @@ enum { FACE_LABELS = 0, FACE_NINTENDO = 1, FACE_XBOX = 2, FACE_COUNT };
 // (SDL's GameCube type: the Wii U adapter, Switch 2's GameCube controller); On: whatever the controller
 enum { GC_LAYOUT_OFF = 0, GC_LAYOUT_AUTO = 1, GC_LAYOUT_ON = 2, GC_LAYOUT_COUNT };
 enum { FOV_GAME = 55, FOV_MIN = 45, FOV_MAX = 90 };
+enum { FOV_SCALE_MIN = 70, FOV_SCALE_MAX = 150 };
 // Audio tab "Speakers" (runtime/services/audio.c out_channels): the game's 5.1 mix as the output device takes it
 // (Auto), folded to stereo, as it is, or spread over 7.1
 enum { SPEAKERS_AUTO = 0, SPEAKERS_STEREO = 1, SPEAKERS_51 = 2, SPEAKERS_71 = 3, SPEAKERS_COUNT };
@@ -101,9 +102,13 @@ typedef struct {
                          // 0 off): walking straight in the Classic scheme, where sideways turns (issue #59)
     bool movie_audio;
     bool show_fps;
-    int frame_rate;      // frames per second: 60 (the Switch's), 90 or 120 (the simulation too) or 30 (two 60 Hz steps a
-                         // frame)
-                         // (runtime/hle/game.c); LARECOMP_FPS overrides it
+    int frame_rate;      // frames per second: 60 (the Switch's), 90, 120 or 144 - the game still steps 60 times a second,
+                         // the frames between placed by runtime/hle/smooth.c (runtime/hle/game.c); LARECOMP_FPS
+                         // overrides it
+    int fov_scale;       // the field of view, percent of the game's cameras' own (FOV_SCALE_MIN..MAX; 100: as the game
+                         // sets it): runtime/hle/smooth.c smooth_fov_scale
+    bool wiiu_physics;   // Cheats: the game's own Wii U movement and physics switch (runtime/hle/smooth.c)
+    bool analog_360;     // Cheats: the left stick moves in any direction, not snapped toward the eight (smooth.c)
     bool vsync;          // no tearing (runtime/nvn/vulkan/device.c present_mode): vsync_mode != VSYNC_OFF
     int vsync_mode;      // VSYNC_*: how frames go to the screen
     bool texture_mods;   // the game's textures replaced by the files in mods/ (runtime/nvn/vulkan/texmods.c), from start
