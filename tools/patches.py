@@ -46,15 +46,20 @@ def patches_for(build):
     # perspective projection's set (1.2.2: 0x7000738630; near s0, far s1, vertical field of view s2, aspect s3 - each
     # frame, from 3D World's cameras and Bowser's Fury's) and its constructor with the same four (0x7000738550): a 16:9
     # aspect becomes the window's, before their first instruction (the d8 / d9 saves, done here after it).
+    # (Patch code uses cpu.h only - LD64 / ST64, the registers' low halves as (uint64_t)c->v[n] - never simd.h's
+    # VS64 / ST128: with --simd asm, the default on arm64 hosts such as Apple's, a chunk without C SIMD code doesn't
+    # include it.)
     p[v['projection_set']] = lambda gen, a: ('{ extern void rt_projection_aspect(Cpu *); rt_projection_aspect(c); '
-                                             'uint64_t ea = c->sp - 48; ST64(ea, VS64(9)); ST64(ea + 8, VS64(8)); c->sp = ea; }')
+                                             'uint64_t ea = c->sp - 48; ST64(ea, (uint64_t)c->v[9]); '
+                                             'ST64(ea + 8, (uint64_t)c->v[8]); c->sp = ea; }')
     p[v['projection_ctor']] = lambda gen, a: ('{ extern void rt_projection_aspect(Cpu *); rt_projection_aspect(c); '
-                                              'uint64_t ea = c->sp - 32; ST64(ea, VS64(8)); c->sp = ea; }')
+                                              'uint64_t ea = c->sp - 32; ST64(ea, (uint64_t)c->v[8]); c->sp = ea; }')
     # Ultrawide layouts (runtime/hle/layout.c rt_pane_matrix): nn::ui2d's Pane::CalculateGlobalMatrix (1.2.2:
     # 0x700069d130) ends each of its three ways (no rotation, z only, any) storing the pane's global matrix, last row
     # last: after that store the pane is placed for a window wider than 16:9 (moved to a side or stretched).
     for a in v['pane_matrix_stores']:
-        p[a] = lambda gen, a: ('{ uint64_t ea = c->x[0] + 0x90ull; ST128(ea, c->v[5]); '
+        p[a] = lambda gen, a: ('{ uint64_t ea = c->x[0] + 0x90ull; '
+                               '__builtin_memcpy((void *)(uintptr_t)ea, &c->v[5], 16); '
                                'extern void rt_pane_matrix(Cpu *); rt_pane_matrix(c); }')
     # The layouts' camera (runtime/hle/layout.c rt_layout_projection): 1.2.2's 0x7000970170 makes a 16:9 perspective
     # projection for them once and hands it to nn::ui2d's DrawInfo (x19; SetProjectionMtx keeps it at +0x10). After
