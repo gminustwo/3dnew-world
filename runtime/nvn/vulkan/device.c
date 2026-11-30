@@ -1042,6 +1042,14 @@ void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#ifdef _WIN32
+    // SDL looks at every HID device again whenever one comes or goes, and asks each for its name and serial number:
+    // a Bluetooth keyboard or mouse that sleeps and reconnects answers late, and the event loop - the controls
+    // with it - stood still 0.2-1 s at each (the 2026-11-30 report; the watchdog's stacks: hid.dll's
+    // HidD_GetProductString / GetSerialNumberString under SDL's scan). Only game controllers are looked at. (The
+    // gyro reader has its own HID code on Windows: runtime/platform/windows.c plat_hid_*)
+    SDL_SetHint(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS, "1");
+#endif
     settings_load();
     { extern void discord_start(void); discord_start(); }  // (the Discord status: runtime/discord.c)
     // 3dworldrecomp.ini steam_controller_direct = 1: SDL drives a Steam Controller itself (its gyro too: Steam Input's
@@ -1120,9 +1128,53 @@ void backend_clear_window(void) {
     if (g_vk.dev && vk_frame_begin(black)) vk_frame_end(NULL);
 }
 
+// The event loop's stall watchdog: while SDL_WaitEventTimeout runs over 150 ms (its timeout is 16), the loop's own
+// stack is taken (platform.h plat_thread_stack), and the [slow] line names where it was - module+offset - so a
+// stall in SDL's controller or window handling can be told apart (the 2026-11-30 report: 0.2-0.8 s stalls every
+// few minutes, controls held up meanwhile). The first 12 stalls' stacks are logged.
+static void *g_loop_thread;
+static _Atomic uint64_t g_wait_since;  // (0: not waiting)
+static uint64_t g_stall_pcs[24];
+static _Atomic int g_stall_n;          // (frames taken for the wait under way; -1 none yet)
+static void *stall_watch(void *arg) {
+    (void)arg;
+    plat_thread_background();
+    for (;;) {
+        SDL_Delay(25);
+        uint64_t since = atomic_load(&g_wait_since);
+        if (!since || atomic_load(&g_stall_n) >= 0 || SDL_GetTicksNS() - since < 150000000ull) continue;
+        uint64_t pcs[24];
+        int n = plat_thread_stack(g_loop_thread, pcs, 24);
+        if (atomic_load(&g_wait_since) != since) continue;  // (the wait ended meanwhile: another place)
+        memcpy(g_stall_pcs, pcs, sizeof pcs);
+        atomic_store(&g_stall_n, n);
+    }
+    return NULL;
+}
+static void log_stall_stack(void) {
+    static int said;
+    int n = atomic_load(&g_stall_n);
+    if (n <= 0 || said >= 12) return;
+    said++;
+    char line[2048];
+    size_t l = 0;
+    for (int i = 0; i < n && l + 80 < sizeof line; i++) {
+        uint64_t off = 0;
+        extern const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);
+        const char *m = plat_symbol(g_stall_pcs[i], &off);
+        if (!m) m = rt_host_fn_name(g_stall_pcs[i], &off);
+        l += (size_t)snprintf(line + l, sizeof line - l, "%s%s+%llx", i ? " < " : "", m ? m : "3dworldrecomp",
+                              (unsigned long long)(m ? off : g_stall_pcs[i]));
+    }
+    LOG("[slow]   where: %s\n", line);
+}
+
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
+    g_loop_thread = plat_thread_handle();
+    atomic_store(&g_stall_n, -1);
+    if (g_loop_thread) { pthread_t t; pthread_create(&t, NULL, stall_watch, NULL); pthread_detach(t); }
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
         SDL_Event e;
@@ -1134,10 +1186,15 @@ int ui_run(void) {
         // when the window gains or loses focus)
         static int nslow;
         uint64_t t0 = SDL_GetTicksNS();
+        atomic_store(&g_stall_n, -1);
+        atomic_store(&g_wait_since, t0);
         bool got = SDL_WaitEventTimeout(&e, 16);
+        atomic_store(&g_wait_since, 0);
         uint64_t t1 = SDL_GetTicksNS();
-        if (t1 - t0 > 100000000ull && nslow++ < 40)
+        if (t1 - t0 > 100000000ull && nslow++ < 40) {
             LOG("[slow] event loop: SDL took %llu ms to give the next event\n", (unsigned long long)((t1 - t0) / 1000000));
+            log_stall_stack();
+        }
         if (got) do {
             if (e.type == SDL_EVENT_QUIT) {
                 LOG("window closed\n");

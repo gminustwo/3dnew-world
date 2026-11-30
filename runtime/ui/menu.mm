@@ -718,7 +718,8 @@ static void tab_display(void) {
                "Keeps your graphics card at its top clocks by giving it a little work of its own all the time, as "
                "Eden's option does. A light game on a fast card leaves it idle most of each frame, and the card "
                "clocks down between frames - a busier frame then starts slow. With this on, frame times are steadier. "
-               "It costs power and heat; leave it off on a laptop or a Steam Deck.");
+               "It costs power and heat; leave it off on a laptop or a Steam Deck.\n\nOff in online co-op while "
+               "you're in a room, whatever this says: a graphics card fault there ends the session for everyone.");
     // (No "Pre-load shaders" any more: the pre-load always runs and the game waits for it - runtime/nvn/vulkan/exec.c
     // vk_preload_start; the user, 2026-11-28: "make sure shaders are compiled mandatory for this game")
     // (texture mods: the Mods tab; LAS Recomp's "Remove blur" and "Hide Hero Mode icon" are gone: Link's Awakening only)

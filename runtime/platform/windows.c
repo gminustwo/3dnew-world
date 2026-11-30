@@ -447,6 +447,39 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
 
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
 
+void *plat_thread_handle(void) {
+    HANDLE h = NULL;
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+    return h;
+}
+// (x64 unwinding by the functions' own unwind data - RtlLookupFunctionEntry / RtlVirtualUnwind, which take no locks
+// the stopped thread could hold; no dbghelp)
+int plat_thread_stack(void *thread, uint64_t *pcs, int max) {
+    if (!thread || SuspendThread((HANDLE)thread) == (DWORD)-1) return 0;
+    CONTEXT ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ctx.ContextFlags = CONTEXT_FULL;
+    int n = 0;
+    if (GetThreadContext((HANDLE)thread, &ctx)) {
+        while (n < max && ctx.Rip) {
+            pcs[n++] = ctx.Rip;
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+            if (!f) {  // (a leaf function: its return address on top of the stack)
+                ctx.Rip = *(DWORD64 *)(uintptr_t)ctx.Rsp;
+                ctx.Rsp += 8;
+                continue;
+            }
+            PVOID hd;
+            DWORD64 est;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, f, &ctx, &hd, &est, NULL);
+        }
+    }
+    ResumeThread((HANDLE)thread);
+    return n;
+}
+
 void plat_print_backtrace(void) {
     void *bt[64];
     USHORT n = RtlCaptureStackBackTrace(0, 64, bt, NULL);

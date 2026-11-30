@@ -93,6 +93,10 @@ void plat_fatal_notice(void) {
 // while the game's threads still submitted work.
 void plat_terminate(void) { _exit(0); }
 
+// (another thread's stack: Windows only so far - its event loop is where the stalls were seen)
+void *plat_thread_handle(void) { return NULL; }
+int plat_thread_stack(void *thread, uint64_t *pcs, int max) { (void)thread, (void)pcs, (void)max; return 0; }
+
 // Exported symbols only (Linux links with -rdynamic); frames in the generated code are left to the caller, which maps
 // them to guest functions (runtime/dispatch.c).
 const char *plat_symbol(uint64_t pc, uint64_t *offset) {

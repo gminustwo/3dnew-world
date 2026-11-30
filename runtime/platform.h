@@ -81,6 +81,12 @@ bool plat_replace_file(const char *from, const char *to);  // rename over an exi
 // Name of the host function containing pc (guest functions are f_<addr>), NULL if unknown.
 const char *plat_symbol(uint64_t pc, uint64_t *offset);
 void plat_print_backtrace(void);
+// Another thread's stack, taken while it runs (the event loop's stall watchdog: runtime/nvn/vulkan/device.c):
+// plat_thread_handle() on that thread, once; plat_thread_stack() from another - the thread stopped only for the
+// moment its registers are read and its frames walked (nothing allocated meanwhile). Return addresses into
+// pcs, how many (0: not on this platform)
+void *plat_thread_handle(void);
+int plat_thread_stack(void *thread, uint64_t *pcs, int max);
 void plat_fatal_notice(void);  // a fatal error is about to end the process: tell the user (Windows release: message box)
 void plat_crash_handler_install(void);  // per thread where the OS needs it (alternate signal stack)
 // Called by the crash handler (runtime/dispatch.c): true = fault handled (watchpoint), resume.

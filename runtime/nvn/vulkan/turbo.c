@@ -3,6 +3,9 @@
 // frame starts slow, and frame times wobble. While this is on, a thread of its own keeps the GPU a little busy all the
 // time (a small compute shader, about a third of the time) on a Vulkan device of its own, so nothing it does waits
 // for or holds up the game's rendering. It costs power: off by default, and the Steam Deck presets turn it off.
+// Not in an online co-op room (runtime/hle/netplay.c netplay_view_locked): it stops when a room opens and starts
+// again when it closes - a GPU fault there ends every player's session (the 2026-11-30 report: the driver reset
+// mid-course while hosting, with this on).
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -13,6 +16,11 @@
 #include "../maxwell/shader.h"
 #include "../../platform.h"
 #include "../../settings.h"
+
+static bool turbo_wanted(void) {
+    extern bool netplay_view_locked(void);
+    return g_settings.gpu_max_clocks && !netplay_view_locked();
+}
 
 static atomic_bool g_turbo_running, g_turbo_stop;
 
@@ -132,7 +140,7 @@ static void *turbo_main(void *arg) {
     LOG("[gpu] maximum clocks: on (queue family %d)\n", fam);
     {
         uint64_t busy = 0, t0 = plat_now_ns();
-        while (!atomic_load(&g_turbo_stop) && g_settings.gpu_max_clocks) {
+        while (!atomic_load(&g_turbo_stop) && turbo_wanted()) {
             uint64_t a = plat_now_ns();
             VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
             if (vkQueueSubmit(q, 1, &si, fence) != VK_SUCCESS) { why = "submit failed"; break; }
@@ -152,7 +160,7 @@ static void *turbo_main(void *arg) {
     vkDeviceWaitIdle(dev);
 out:
     if (why) LOG("[gpu] maximum clocks: not available (%s)\n", why);
-    else LOG("[gpu] maximum clocks: off\n");
+    else LOG("[gpu] maximum clocks: off%s\n", g_settings.gpu_max_clocks ? " while in an online room" : "");
     if (dev) {
         if (fence) vkDestroyFence(dev, fence, NULL);
         if (cp) vkDestroyCommandPool(dev, cp, NULL);
@@ -173,7 +181,7 @@ out:
 // goes off (and the failure to start is logged once, not retried every frame)
 void vk_turbo_update(void) {
     static bool failed_once;
-    if (!g_settings.gpu_max_clocks || atomic_load(&g_turbo_running) || !g_vk.phys || failed_once) return;
+    if (!turbo_wanted() || atomic_load(&g_turbo_running) || !g_vk.phys || failed_once) return;
     static int off = -1;  // (test) LARECOMP_NO_TURBO=1: never
     if (off < 0) off = getenv("LARECOMP_NO_TURBO") != NULL;
     if (off) return;
