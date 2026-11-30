@@ -498,6 +498,41 @@ static void extra_event(SDL_JoystickID which) {
         if (extra[i].gp && SDL_GetGamepadID(extra[i].gp) == which) recompute_extra(i);
 }
 
+// Player 1 is the controller in use. Controllers are numbered in the order they come, so one lying on the desk can be
+// player 1 while the one in hand is player 2, whose input a single player's game ignores (a Steam Controller listed
+// after an Elite 2: the 2026-11-29 report). A press on another controller makes it player 1 - at once while player
+// 1's hasn't been touched this session, else once it has sat for 30 s (in local co-op both are in use: no swaps) -
+// and the one it replaces takes its player number.
+#define P1_IDLE_NS 30000000000ull
+static uint64_t p1_used_ns;  // (0: not touched this session)
+static void log_pad(void);
+static void note_family(void);
+static void recompute_pad(void);
+static void p1_follow(SDL_JoystickID which) {
+    uint64_t now = SDL_GetTicksNS();
+    if (pad && SDL_GetGamepadID(pad) == which) { p1_used_ns = now; return; }
+    if (scripted_run()) return;
+    for (int i = 0; i < EXTRA; i++) {
+        if (!extra[i].gp || SDL_GetGamepadID(extra[i].gp) != which) continue;
+        if (pad && p1_used_ns && now - p1_used_ns < P1_IDLE_NS) return;
+        SDL_Gamepad *was = pad;
+        pad = extra[i].gp, extra[i].gp = was;
+        memset(extra[i].menu, 0, sizeof extra[i].menu), extra[i].was = 0;
+        pad_was = 0;
+        p1_used_ns = now;
+        if (was) LOG("[input] player 1 is now the controller in use, %s; %s is player %d\n", SDL_GetGamepadName(pad),
+                     SDL_GetGamepadName(was), i + 2);
+        else LOG("[input] player 1 is now the controller in use, %s\n", SDL_GetGamepadName(pad));
+        log_pad();
+        note_family();
+        motion_pad(pad);
+        recompute_extra(i);
+        recompute_pad();
+        if (!was) style_changed(i + 1);  // (player 1 had none: that player's slot is empty now)
+        return;
+    }
+}
+
 // The game's vibration for player 2..4 (runtime/hle/rumble.c): their controller's two motors, low and high
 void input_extra_vibration(int id, float low, float high) {
     if (id < 1 || id > EXTRA) return;
@@ -777,8 +812,10 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 20000))
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 20000)) {
             glyphs_note_device(GLYPH_DEV_PAD);
+            p1_follow(e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? e->gaxis.which : e->gbutton.which);
+        }
         recompute_pad();
         extra_event(e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? e->gaxis.which : e->gbutton.which);
         break;
