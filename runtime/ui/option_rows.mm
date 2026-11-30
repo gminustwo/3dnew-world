@@ -217,7 +217,11 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
             font->CalcTextSizeA(fs, fmaxf(maxw - dots, 0), 0, shown.c_str(), NULL, &rest);
             shown = std::string(shown.c_str(), rest) + "...";
         }
-        if (row(label, shown, false, desc) == 2) editing = id, focus = 2;
+        if (row(label, shown, false, desc) == 2) {
+            editing = id, focus = 2;
+            // (clicked or tapped: typed in, though the focus below is a keyboard focus request - see ui_input_text)
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ui_input_text_pointer();
+        }
         return false;
     }
     ImGui::PushID(label);
