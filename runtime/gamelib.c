@@ -18,8 +18,9 @@ static const GameLibTables *g_tables;
 static char g_error[256];
 
 // The library's id file (<library>.id, written next to it by the build): its GAMELIB_ID, read without loading it - with
-// "-v2" after it for one built for x86-64-v2, which a CPU without AVX2 needs (gamebuild_expected_id)
-static bool id_matches(const char *lib) {
+// "-v2" after it for one built for x86-64-v2, which a CPU without AVX2 needs, and the game version of the files in
+// game_dir (gamebuild_expected_id)
+static bool id_matches(const char *lib, const char *game_dir) {
     char path[1100], id[128] = {0};
     snprintf(path, sizeof path, "%s.id", lib);
     FILE *f = fopen(path, "rb");
@@ -27,7 +28,7 @@ static bool id_matches(const char *lib) {
     size_t n = fread(id, 1, sizeof id - 1, f);
     fclose(f);
     while (n && (id[n - 1] == '\n' || id[n - 1] == '\r')) id[--n] = 0;
-    return !strcmp(id, gamebuild_expected_id());
+    return !strcmp(id, gamebuild_expected_id(game_dir));
 }
 
 static bool exists(const char *p) {
@@ -48,14 +49,21 @@ static int candidates(const char *game_dir, char out[3][1100]) {
     return n;
 }
 
-bool gamelib_current(const char *path) { return exists(path) && id_matches(path); }
+bool gamelib_current(const char *path) {  // (a library in a game folder: that folder's game files)
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *s = strrchr(dir, '/'), *b = strrchr(dir, '\\');
+    if (b > s) s = b;
+    if (s) *s = 0;
+    return exists(path) && id_matches(path, s ? dir : NULL);
+}
 
 bool gamelib_present(const char *game_dir) {
     if (g_tables) return true;
     char c[3][1100];
     int n = candidates(game_dir, c);
     for (int i = 0; i < n; i++)
-        if (gamelib_current(c[i])) return true;
+        if (exists(c[i]) && id_matches(c[i], game_dir)) return true;
     return false;
 }
 
@@ -128,7 +136,7 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
         for (int i = 0; i < n && !g_tables; i++) {
             if (!exists(c[i])) continue;
             bool given = i == 0 && env && *env;  // LARECOMP_GAME_LIB: loaded as given, the library's own id decides
-            if (!given && !id_matches(c[i])) {
+            if (!given && !id_matches(c[i], game_dir)) {
                 snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
                 continue;
             }

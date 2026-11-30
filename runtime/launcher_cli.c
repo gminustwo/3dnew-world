@@ -70,8 +70,8 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
 void app_cli_help(void) {
     puts("3DWorldRecomp\n"
          "  --prepare --game=<folder>\n"
-         "      Set up Super Mario 3D World + Bowser's Fury v1.2.2 from its extracted exefs and romfs folders without a\n"
-         "      window; exit 0 when ready. Prints progress <0..1> <message>. Details: 3dworldrecomp-setup.log in\n"
+         "      Set up Super Mario 3D World + Bowser's Fury (v1.0.0 or v1.2.2) from its extracted exefs and romfs folders\n"
+         "      without a window; exit 0 when ready. Prints progress <0..1> <message>. Details: 3dworldrecomp-setup.log in\n"
          "      the data folder.\n"
          "  --play               Start the prepared game directly (once its shaders are built).\n"
          "  --preload-shaders    The same as --play.\n"

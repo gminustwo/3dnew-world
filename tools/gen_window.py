@@ -28,5 +28,5 @@ if __name__ == '__main__':
     delta = int(sys.argv[3], 0) - PC_BASES[sys.argv[1]]
     if delta % 0x1000:
         sys.exit('gen_window.py: the base must move by whole pages')
-    gen.PATCHES = moved(gen.PATCHES, delta)
+    gen.PATCH_TRANSFORM = lambda p: moved(p, delta)
     gen.main()

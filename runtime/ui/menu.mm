@@ -493,8 +493,23 @@ static void tab_display(void) {
                "Shows the frame rate in the top right corner, and below it what each frame takes, in milliseconds: "
                "RENDER the game's drawing and 3DWorldRecomp's translation of it (the CPU), GPU the graphics card's "
                "work. The larger is what holds the frame rate back - a frame at 60 fps has 16.7 ms.");
-    // (No Frame rate choice yet: 3D World steps its world once a frame, so any rate but 60 changes the game's speed -
-    // runtime/hle/game.c game_frame_rate)
+    {   // (runtime/hle/smooth.c: the game still steps 60 times a second, the frames between are placed)
+        static const int rates[] = {60, 90, 120, 144};
+        static const char *const names[] = {"60 (the Switch's)", "90", "120", "144"};
+        int i = 0;
+        for (int k = 0; k < 4; k++)
+            if (g_settings.frame_rate == rates[k]) i = k;
+        char d[900];
+        snprintf(d, sizeof d,
+                 "Frames a second. The game itself still runs at its own 60 steps a second (Bowser's Fury's open "
+                 "field at 30), so its speed, physics and timing stay the Switch's: the frames in between show the "
+                 "camera and the characters partway to the next step. Above 60 the world's other moving parts (the "
+                 "HUD, effects, things that aren't characters) still move at 60.\n\nA screen at that refresh rate "
+                 "shows it best (with V-Sync, 120 on a 60 Hz screen shows 60).\n\nIn online co-op the game runs at 60 "
+                 "while you're in a room: every player's game has to step the same.%s",
+                 netplay_view_locked() && g_settings.frame_rate > 60 ? "\n\nNow: in a room - 60." : "");
+        if (opt_choice("Frame rate", &i, names, 4, 0, d)) g_settings.frame_rate = rates[i];
+    }
     // (runtime/nvn/vulkan/device.c present_mode; the swapchain is remade on a change)
     {   // (Eden's four present modes)
         static const char *const vs[VSYNC_COUNT] = {"Off", "On (Mailbox)", "On (FIFO)", "FIFO Relaxed"};
@@ -728,10 +743,20 @@ extern "C" const char *motion_direct(void);
 extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
-// Gameplay (runtime/hle/motion.c), live. (PrimeRecomp's field of view, cutscene skipping, Discord status and suit
-// colors aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
+// Gameplay (runtime/hle/motion.c, smooth.c), live. (PrimeRecomp's cutscene skipping, Discord status and suit colors
+// aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
 static void tab_gameplay(void) {
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
+    opt_section("Camera");
+    {   // (runtime/hle/smooth.c smooth_fov_scale: the game's own in an online room)
+        const char *room = netplay_view_locked() ? "\n\nNow: in a room - the game's own." : "";
+        char d[700];
+        snprintf(d, sizeof d,
+                 "How much the camera takes in, as a share of the game's own view: above 100%% wider, below "
+                 "narrower. The game's cameras change their view as you play, and this scales whatever they "
+                 "choose.\n\nIn online co-op it is the game's own while you're in a room.%s", room);
+        opt_int("Field of view", &g_settings.fov_scale, FOV_SCALE_MIN, FOV_SCALE_MAX, 5, 100, "%d%%", d);
+    }
     opt_section("Motion");
     {
         char d[1100], src[96];
@@ -806,7 +831,8 @@ static void tab_mods(void) {
         "GameBanana and similar sites, and Atmosphere cheat files.\n\nTo add one, open the mods folder (below) and "
         "unpack the mod's archive into a folder of its own there. Its romfs or cheats folder can be right inside that "
         "folder, or where an archive for the Switch's SD card has it (atmosphere\\contents\\010028600EBDA000\\romfs); "
-        "3DWorldRecomp finds it either way. Mods made for version 1.2.2 of Super Mario 3D World + Bowser's Fury.";
+        "3DWorldRecomp finds it either way. Mods made for your version of Super Mario 3D World + Bowser's Fury "
+        "(1.0.0 or 1.2.2: a code mod is made for one).";
     int n = mods_count(), move_from = -1, move_to = -1;  // (a move: after the rows - the row keeps its id, and the cursor)
     if (!n) opt_action("No mods in the mods folder", "", how, false);
     for (int i = 0; i < n; i++) {
@@ -882,7 +908,7 @@ static void cheat_files_section(void) {
     char how[900];
     snprintf(how, sizeof how,
              "Atmosphere cheat files - the cheats made for a modded Switch and the emulators - in an emulator mod's "
-             "cheats folder (above), named %s for this game (version 1.2.2). Cheats that change memory work; "
+             "cheats folder (above), named %s for your version of the game. Cheats that change memory work; "
              "those that change the game's code can't, as it's compiled ahead of time here.\n\nNew files are read "
              "when this tab opens; cheats run 12 times a second while you play.",
              atmo_cheats_file()[0] ? atmo_cheats_file() : "<build id>.txt");
@@ -924,6 +950,21 @@ extern "C" void amiibo_touch(int i);
 extern "C" void amiibo_status(char *out, size_t n);
 static void tab_cheats(void) {
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
+    opt_section("Movement");
+    {   // (runtime/hle/smooth.c step_options / player_hook: the game's own in an online room)
+        const char *room = netplay_view_locked() ? "\n\nNow: in a room - off." : "";
+        char d[700];
+        snprintf(d, sizeof d,
+                 "Mario and friends run, jump and fall as in the Wii U original: the Switch version made them "
+                 "faster. The switch is the game's own.\n\nOff in online co-op while you're in a room: every "
+                 "player's game has to move the same.%s", room);
+        opt_toggle("Wii U movement and physics", &g_settings.wiiu_physics, false, d);
+        snprintf(d, sizeof d,
+                 "The left stick moves the character in any direction you point it. The game otherwise pulls a "
+                 "direction close to one of the eight (up, down, the sides and the diagonals) onto it.\n\nOff in "
+                 "online co-op while you're in a room.%s", room);
+        opt_toggle("360-degree movement", &g_settings.analog_360, false, d);
+    }
     opt_section("amiibo");
     char st[128];
     amiibo_status(st, sizeof st);
@@ -1184,8 +1225,8 @@ static void tab_report(bool in_game) {
     }
 
     opt_section("Before you send it");
-    if (opt_check("My own copy of the game, v1.2.2", own_copy, "", "I'm playing my own copy of Super Mario 3D "
-                  "World + Bowser's Fury for Nintendo Switch, updated to version 1.2.2."))
+    if (opt_check("My own copy of the game", own_copy, "", "I'm playing my own copy of Super Mario 3D World + "
+                  "Bowser's Fury for Nintendo Switch, version 1.0.0 or 1.2.2."))
         own_copy = !own_copy;
     if (opt_check("The log is from the problem's run", log_ok, "", "The log chosen above is from the run where the "
                   "problem happened, not from a later start of 3DWorldRecomp."))

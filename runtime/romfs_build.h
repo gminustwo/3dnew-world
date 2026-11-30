@@ -28,12 +28,14 @@ void romfs_layout_free(RomfsLayout *l);
 // Bytes of file data under dir (the image is about this plus its tables).
 uint64_t romfs_dir_bytes(const char *dir);
 
-// The romfs folder dir against the game's own files (v1.2.2's, runtime/romfs_files.h): how many of them are missing.
-// *wrong_size (if given): how many are there at another size (modded, or cut short). each (if given) is called for
-// every one missing (have -1) or at another size (have: its size there; want: the game's).
+// The romfs folder dir against the game's own files in version ver (runtime/gamever.h GAMEVER_*, -1: 1.2.2's;
+// runtime/romfs_files.h): how many of them are missing. *wrong_size (if given): how many are there at another size
+// (modded, or cut short). each (if given) is called for every one missing (have -1) or at another size (have: its
+// size there; want: the game's).
 typedef void (*RomfsCheckFn)(void *ctx, const char *path, long long have, unsigned long long want);
-int romfs_check_files(const char *dir, int *wrong_size, RomfsCheckFn each, void *ctx);
-int romfs_game_file_count(void);  // (3728)
+int romfs_check_files(const char *dir, int ver, int *wrong_size, RomfsCheckFn each, void *ctx);
+int romfs_game_file_count_of(int ver);  // the files of version ver (1.2.2: 3728, 1.0.0: 3747)
+int romfs_game_file_count(void);  // the paths of any version's (3779)
 const char *romfs_game_file_path(int i);  // the i-th of them ("StageData/AnyplaceMysteryBoxBeachIsland.szs")
 
 // Copies the folder tree src to dst (hard links where the file system allows: no second copy of 6 GB). progress as

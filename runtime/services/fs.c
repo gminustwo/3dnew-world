@@ -9,6 +9,7 @@
 
 #include <pthread.h>
 
+#include "../gamever.h"
 #include "../achievements.h"
 #include "../hle.h"
 #include "../ipc.h"
@@ -117,12 +118,17 @@ static void base_open(void) {
     struct stat sb;
     if (stat(path, &sb) == 0 && romfs_layout(g_romfs_dir, &g_base, why, sizeof why)) {
         LOG("[fs] romfs: %d files served from %s\n", g_base.nfiles, g_romfs_dir);
-        int odd = 0, wrong = 0, missing = romfs_check_files(g_romfs_dir, &wrong, log_odd_file, &odd);
+        char up[1100];  // (the game folder: its exefs/main says which version's files to expect)
+        snprintf(up, sizeof up, "%s/..", g_romfs_dir);
+        int ver = gamever_of_dir(up);
+        int odd = 0, wrong = 0, missing = romfs_check_files(g_romfs_dir, ver, &wrong, log_odd_file, &odd);
         if (missing)
             LOG("[fs] romfs: %d of the game's %d files missing - the game can't start without them: set the game "
                 "files up again on the start screen (from a new extract of the game's romfs)\n",
-                missing, romfs_game_file_count());
-        if (wrong) LOG("[fs] romfs: %d of the game's files at another size than v1.0.0's (changed, or cut short)\n", wrong);
+                missing, romfs_game_file_count_of(ver));
+        if (wrong)
+            LOG("[fs] romfs: %d of the game's files at another size than v%s's (changed, or cut short)\n", wrong,
+                ver >= 0 ? g_game_versions[ver].name : "1.2.2");
         if (getenv("LARECOMP_ROMFS_VERIFY")) {  // (debug) the served image against a romfs.bin built before, byte for byte
             snprintf(path, sizeof path, "%s.bin", g_romfs_dir);
             int fd = open(path, O_RDONLY);
@@ -526,6 +532,8 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (path && path != last) {
                 last = path;
                 if (getenv("LARECOMP_LOG_FILES")) LOG("[fs] read %s\n", path);
+                extern void game_stage_file(const char *path);  // runtime/hle/game.c: where the player is
+                game_stage_file(path);
             }
         }
         static uint64_t reads, bytes;
