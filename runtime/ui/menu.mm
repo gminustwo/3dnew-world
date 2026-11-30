@@ -496,10 +496,20 @@ static void tab_display(void) {
     // (No Frame rate choice yet: 3D World steps its world once a frame, so any rate but 60 changes the game's speed -
     // runtime/hle/game.c game_frame_rate)
     // (runtime/nvn/vulkan/device.c present_mode; the swapchain is remade on a change)
-    opt_toggle("V-Sync", &g_settings.vsync, true,
-               "On: no tearing - the screen only ever shows whole frames.\n\nOff: each frame goes to the screen "
-               "the moment it's done - a little less input lag, but tearing (a line across the image where two "
-               "frames meet).");
+    {   // (Eden's four present modes)
+        static const char *const vs[VSYNC_COUNT] = {"Off", "On (Mailbox)", "On (FIFO)", "FIFO Relaxed"};
+        int m = g_settings.vsync ? g_settings.vsync_mode : VSYNC_OFF;
+        if (opt_choice("V-Sync", &m, vs, VSYNC_COUNT, VSYNC_MAILBOX,
+                       "On (Mailbox): no tearing - the screen only ever shows whole frames, the newest one. The best "
+                       "choice for most.\n\nOn (FIFO): no tearing, and every frame waits its turn for the screen, as on "
+                       "the Switch. If the frame rate drops while you record, stream or have an overlay open, use "
+                       "Mailbox.\n\nFIFO Relaxed: as FIFO, but a frame that's late goes to the screen at once - a tear "
+                       "instead of a stutter.\n\nOff: each frame goes to the screen the moment it's done - a little less "
+                       "input lag, but tearing (a line across the image where two frames meet).", false)) {
+            g_settings.vsync_mode = m;
+            g_settings.vsync = m != VSYNC_OFF;
+        }
+    }
     opt_section("HDR");
     {   // (runtime/nvn/vulkan/hdr.c; device.c makes the swapchain again on a change)
         int st = vk_hdr_status();
@@ -562,13 +572,14 @@ static void tab_display(void) {
             if (g_settings.res_mode == RES_FIXED && g_settings.res_lines == g_res_lines[i]) ri = 5 + i;
         double rw, rh;
         output_scale_render_size(&rw, &rh);
-        char d[600];
+        char d[700];
         int n = snprintf(d, sizeof d, "How sharp the 3D image is. Match display: your screen's own resolution (a 4K "
                                       "screen renders 4K; a wider screen renders at its own height). Dynamic: as sharp "
-                                      "as your GPU keeps at full speed. 1080p: the Switch's own (docked). 720p-8K: that "
-                                      "many lines, whatever the window - more than the screen has is scaled down "
-                                      "(supersampling, smoother edges). 75%% / 50%% / 25%%: a share of the display, for "
-                                      "slower machines.\n\nRendering at %.0f x %.0f.", rw, rh);
+                                      "as your GPU keeps at full speed. 1x 1080p: the Switch's own (docked); 1.5x-4x: "
+                                      "that many times its lines, as Eden counts its resolution (2x = 4K), whatever the "
+                                      "window - more than the screen has is scaled down (supersampling, smoother edges: "
+                                      "the Area scaling filter does that best). 75%% / 50%% / 25%%: a share of the "
+                                      "display, for slower machines.\n\nRendering at %.0f x %.0f.", rw, rh);
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, " Dynamic: %.0f%% of the display right now.", output_scale_dynamic_factor() * 100);
         if (opt_choice("Internal resolution", &ri, res, NRES, RES_MATCH_AT, d, false)) {
@@ -595,24 +606,36 @@ static void tab_display(void) {
     // AMD FSR 1 next to bilinear, and FSR 3 / FSR 4 where AMD's runtime runs them on this GPU (runtime/nvn/fsr.h): those
     // take over from the anti-aliasing below too, and work at Match display (anti-aliasing only, like DLAA)
     bool fsr_t = false;  // (FSR 3 / 4 takes the frames)
+    bool fsr1 = false;   // (FSR 1 chosen, or FSR 3 / 4 in its place: its sharpness applies)
     {
-        const char *ups[4];
-        int upv[4], nu = 0;
+        // (Eden's window adapting filters: exec.c post_process / shaders.c scale_*)
+        const char *ups[12];
+        int upv[12], nu = 0;
         bool f3 = fsr_available(3), f4 = fsr_available(4);
         ups[nu] = "Bilinear", upv[nu++] = UPSCALE_BILINEAR;
+        ups[nu] = "Nearest neighbor", upv[nu++] = UPSCALE_NEAREST;
+        ups[nu] = "Bicubic", upv[nu++] = UPSCALE_BICUBIC;
+        ups[nu] = "Gaussian", upv[nu++] = UPSCALE_GAUSSIAN;
+        ups[nu] = "Lanczos", upv[nu++] = UPSCALE_LANCZOS;
+        ups[nu] = "Area", upv[nu++] = UPSCALE_AREA;
         ups[nu] = "AMD FSR 1", upv[nu++] = UPSCALE_FSR1;
         if (f3) ups[nu] = "AMD FSR 3", upv[nu++] = UPSCALE_FSR3;
         if (f4) ups[nu] = "AMD FSR 4", upv[nu++] = UPSCALE_FSR4;
         int eff = g_settings.upscaler;  // (what runs: FSR 4 -> FSR 3 -> FSR 1 where one isn't there, as exec.c tu_kind)
         if (eff == UPSCALE_FSR4 && !f4) eff = UPSCALE_FSR3;
         if (eff == UPSCALE_FSR3 && !f3) eff = UPSCALE_FSR1;
-        int ui = 1;
+        int ui = 6;
         for (int i = 0; i < nu; i++) if (upv[i] == eff) ui = i;
         fsr_t = !dl_on && (eff == UPSCALE_FSR3 || eff == UPSCALE_FSR4);
-        char udm[1800];
+        fsr1 = !dl_on && (eff == UPSCALE_FSR1 || eff == UPSCALE_FSR3 || eff == UPSCALE_FSR4);
+        char udm[2400];
         size_t n = (size_t)snprintf(udm, sizeof udm,
-                 "How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                 "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft.");
+                 "How the game image is scaled to the window when its resolution isn't the window's (Eden's window "
+                 "adapting filter). AMD FSR 1: edge-aware upscaling and sharpening, the sharpest; its sharpness is "
+                 "below. Bilinear: plain and soft. Nearest neighbor: blocky, every pixel kept. Bicubic: sharper than "
+                 "bilinear. Gaussian: soft and smooth. Lanczos: the sharpest of the plain filters, with a faint halo "
+                 "along hard edges. Area: the best for scaling down (an internal resolution above your screen's) - "
+                 "each pixel the average of what it covers.");
         if (f3 && n < sizeof udm)
             n += (size_t)snprintf(udm + n, sizeof udm - n,
                  "\n\nAMD FSR 3: builds each frame from several rendered ones, so a lower internal resolution still "
@@ -632,24 +655,33 @@ static void tab_display(void) {
         if (dl_on) {
             if (n < sizeof udm) snprintf(udm + n, sizeof udm - n, "\n\nNot used while NVIDIA DLSS is on.");
             opt_disable_next();
-        } else if (g_settings.res_mode == RES_MATCH && !f3 && !f4) {  // (renders at the window's size: nothing to scale up)
-            if (n < sizeof udm)
-                snprintf(udm + n, sizeof udm - n, "\n\nNot used at Match display: the game already renders at your display's resolution.");
-            opt_disable_next();
         } else if (g_settings.res_mode == RES_MATCH && n < sizeof udm) {
-            snprintf(udm + n, sizeof udm - n, "\n\nAt Match display only FSR 3 / 4 do something: they anti-alias.");
+            snprintf(udm + n, sizeof udm - n, "\n\nAt Match display the image isn't scaled: only FSR 1's sharpening "
+                     "(when Sharpen at native resolution is on)%s does something.", f3 || f4 ? " and FSR 3 / 4 (they anti-alias)" : "");
         }
-        if (opt_choice("Upscaler", &ui, ups, nu, 1, udm)) g_settings.upscaler = upv[ui];
+        if (opt_choice("Scaling filter", &ui, ups, nu, 6, udm, false)) g_settings.upscaler = upv[ui];
     }
+    if (!fsr1) opt_disable_next();
+    opt_int("FSR sharpness", &g_settings.fsr_sharpness, 0, 100, 5, 90, "%d%%",
+            "How much AMD FSR 1 sharpens (its RCAS pass): 100% the most, 0% the least. 90% is AMD's own setting. Eden "
+            "calls it FSR Sharpness too.");
+    if (!fsr1) opt_disable_next();
+    opt_toggle("Sharpen at native resolution", &g_settings.sharpen_native, false,
+               "FSR 1's sharpening also when the image isn't scaled - at Match display, or an internal resolution that "
+               "fills the window exactly (4K on a 4K screen) - as Eden's FSR filter does at any resolution.");
     if (dl_on || fsr_t) opt_disable_next();
-    {   // (SMAA or nothing: a check box)
-        bool aa = g_settings.antialias == AA_SMAA;
-        char ad[400];
+    {   // (Eden's three: exec.c post_process)
+        static const char *const aan[] = {"Off", "FXAA", "SMAA"};
+        static const int aav[] = {AA_OFF, AA_FXAA, AA_SMAA};
+        int ai = 0;
+        for (int i = 0; i < 3; i++) if (aav[i] == g_settings.antialias) ai = i;
+        char ad[700];
         snprintf(ad, sizeof ad, "Smooths jagged edges of the game image before it is scaled to the window. SMAA finds the edges "
-                 "and blends only along them, so textures stay sharp. Most useful at a lower internal resolution.%s",
+                 "and blends only along them, so textures stay sharp. FXAA: quicker and softer - it blurs a little "
+                 "along every edge it finds, fine detail too. Most useful at a lower internal resolution; Eden's "
+                 "\"2x SMAA\" is 2x 4K with SMAA.%s",
                  dl_on ? "\n\nNot used while NVIDIA DLSS is on." : fsr_t ? "\n\nNot used while AMD FSR 3 / 4 is on: it anti-aliases." : "");
-        if (opt_toggle("Anti-aliasing (SMAA)", &aa, false, ad))
-            g_settings.antialias = aa ? AA_SMAA : AA_OFF;
+        if (opt_choice("Anti-aliasing", &ai, aan, 3, 0, ad, false)) g_settings.antialias = aav[ai];
     }
     {
         static const char *const af[] = {"Game's own", "2x", "4x", "8x", "16x"};
@@ -662,6 +694,16 @@ static void tab_display(void) {
                        "Game's own: the Switch's filtering.", false))
             g_settings.aniso = levels[ai];
     }
+    opt_section("Advanced");
+    // (runtime/nvn/vulkan/turbo.c. Eden's other advanced and extra graphics options - GPU accuracy, dynamic state,
+    // descriptor indexing, unswizzling, buffer history, the rescale and bloom hacks, ASTC decoding, VRAM use, DRAM size,
+    // fast GPU time - tune how an emulator turns the Switch's GPU work into the PC's; 3DWorldRecomp renders the game's
+    // work natively, so they have nothing to act on here)
+    opt_toggle("Force maximum GPU clocks", &g_settings.gpu_max_clocks, false,
+               "Keeps your graphics card at its top clocks by giving it a little work of its own all the time, as "
+               "Eden's option does. A light game on a fast card leaves it idle most of each frame, and the card "
+               "clocks down between frames - a busier frame then starts slow. With this on, frame times are steadier. "
+               "It costs power and heat; leave it off on a laptop or a Steam Deck.");
     // (No "Pre-load shaders" any more: the pre-load always runs and the game waits for it - runtime/nvn/vulkan/exec.c
     // vk_preload_start; the user, 2026-11-28: "make sure shaders are compiled mandatory for this game")
     // (texture mods: the Mods tab; LAS Recomp's "Remove blur" and "Hide Hero Mode icon" are gone: Link's Awakening only)

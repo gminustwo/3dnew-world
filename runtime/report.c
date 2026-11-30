@@ -491,11 +491,16 @@ void report_setup_text(char *buf, size_t n) {
     const SDL_DisplayMode *dm = w ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w)) : NULL;
     if (dm) str_printf(&b, "; display %dx%d at %.0f Hz%s", dm->w, dm->h, dm->refresh_rate,
                        w && (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) ? ", fullscreen" : ", windowed");
-    static const char *const ups[] = {"bilinear", "?", "FSR 1", "FSR 3", "FSR 4"};
-    int u = g_settings.upscaler >= 0 && g_settings.upscaler <= 4 ? g_settings.upscaler : 1;
+    static const char *const ups[] = {"bilinear", "?", "FSR 1", "FSR 3", "FSR 4", "nearest", "bicubic", "Gaussian",
+                                      "Lanczos", "area"};
+    static const char *const vsn[VSYNC_COUNT] = {"off", "mailbox", "FIFO", "FIFO relaxed"};
+    static const char *const aan[] = {"off", "SMAA", "FXAA"};
+    int u = g_settings.upscaler >= 0 && g_settings.upscaler <= UPSCALE_AREA ? g_settings.upscaler : 1;
+    int vm = g_settings.vsync && g_settings.vsync_mode >= 0 && g_settings.vsync_mode < VSYNC_COUNT ? g_settings.vsync_mode : 0;
+    int aa = g_settings.antialias >= 0 && g_settings.antialias <= AA_FXAA ? g_settings.antialias : 0;
     extern int game_frame_rate(void);
-    str_printf(&b, "; %d FPS, V-Sync %s, HDR %s, upscaler %s", game_frame_rate(), g_settings.vsync ? "on" : "off",
-               g_settings.hdr ? "on" : "off", ups[u]);
+    str_printf(&b, "; %d FPS, V-Sync %s, HDR %s, scaling %s, AA %s%s", game_frame_rate(), vsn[vm],
+               g_settings.hdr ? "on" : "off", ups[u], aan[aa], g_settings.gpu_max_clocks ? ", max GPU clocks" : "");
     int mods = mods_count(), tex = texmods_count();
     if (mods || tex) str_printf(&b, "; %d mods, %d replacement textures", mods, tex);
     else str_cat(&b, "; no mods");

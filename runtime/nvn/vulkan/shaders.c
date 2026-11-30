@@ -435,6 +435,128 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(min(mx, max(mn, ac / aw)), 1.0);\n"
                "}\n";
     }
+    // FXAA (Video tab Anti-aliasing "FXAA"): luma edges, the edge's direction and its ends searched along it, the pixel
+    // blended across it by where it lies on the edge, plus a sub-pixel blend - FXAA 3.11's PC quality algorithm, written
+    // here. a.xy = 1 / size. Gamma-encoded input and output, like SMAA.
+    if (!strcmp(name, "fxaa.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float L(vec2 uv) { return dot(textureLod(t, uv, 0.0).rgb, vec3(0.299, 0.587, 0.114)); }\n"
+               "const float STEP[12] = float[](1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0);\n"
+               "void main() {\n"
+               "  vec2 rcp = pc.a.xy, uv = gl_FragCoord.xy * rcp;\n"
+               "  vec3 rgbM = textureLod(t, uv, 0.0).rgb;\n"
+               "  float lM = dot(rgbM, vec3(0.299, 0.587, 0.114));\n"
+               "  float lN = L(uv + vec2(0.0, -rcp.y)), lS = L(uv + vec2(0.0, rcp.y));\n"
+               "  float lW = L(uv + vec2(-rcp.x, 0.0)), lE = L(uv + vec2(rcp.x, 0.0));\n"
+               "  float mx = max(max(max(lN, lS), max(lW, lE)), lM), mn = min(min(min(lN, lS), min(lW, lE)), lM);\n"
+               "  float range = mx - mn;\n"
+               "  if (range < max(0.0312, mx * 0.125)) { o = vec4(rgbM, 1.0); return; }\n"
+               "  float lNW = L(uv - rcp), lSE = L(uv + rcp);\n"
+               "  float lNE = L(uv + vec2(rcp.x, -rcp.y)), lSW = L(uv + vec2(-rcp.x, rcp.y));\n"
+               "  float sub = clamp(abs((2.0 * (lN + lS + lW + lE) + lNW + lNE + lSW + lSE) / 12.0 - lM) / range, 0.0, 1.0);\n"
+               "  sub = smoothstep(0.0, 1.0, sub);\n"
+               "  float subF = sub * sub * 0.75;\n"
+               "  float eH = abs(lNW + lSW - 2.0 * lW) + 2.0 * abs(lN + lS - 2.0 * lM) + abs(lNE + lSE - 2.0 * lE);\n"
+               "  float eV = abs(lNW + lNE - 2.0 * lN) + 2.0 * abs(lW + lE - 2.0 * lM) + abs(lSW + lSE - 2.0 * lS);\n"
+               "  bool horz = eH >= eV;\n"
+               "  float len = horz ? rcp.y : rcp.x;\n"
+               "  float l1 = horz ? lN : lW, l2 = horz ? lS : lE;\n"
+               "  float g1 = l1 - lM, g2 = l2 - lM;\n"
+               "  bool steep1 = abs(g1) >= abs(g2);\n"
+               "  float gs = 0.25 * max(abs(g1), abs(g2));\n"
+               "  float lAvg = 0.5 * ((steep1 ? l1 : l2) + lM);\n"
+               "  if (steep1) len = -len;\n"
+               "  vec2 posB = uv + (horz ? vec2(0.0, 0.5 * len) : vec2(0.5 * len, 0.0));\n"
+               "  vec2 off = horz ? vec2(rcp.x, 0.0) : vec2(0.0, rcp.y);\n"
+               "  vec2 posN = posB - off, posP = posB + off;\n"
+               "  float eN = L(posN) - lAvg, eP = L(posP) - lAvg;\n"
+               "  bool dN = abs(eN) >= gs, dP = abs(eP) >= gs;\n"
+               "  for (int i = 1; i < 12 && !(dN && dP); i++) {\n"
+               "    if (!dN) { posN -= off * STEP[i]; eN = L(posN) - lAvg; dN = abs(eN) >= gs; }\n"
+               "    if (!dP) { posP += off * STEP[i]; eP = L(posP) - lAvg; dP = abs(eP) >= gs; }\n"
+               "  }\n"
+               "  float dstN = horz ? uv.x - posN.x : uv.y - posN.y, dstP = horz ? posP.x - uv.x : posP.y - uv.y;\n"
+               "  bool mLess = lM - lAvg < 0.0;\n"
+               "  bool good = dstN < dstP ? ((eN < 0.0) != mLess) : ((eP < 0.0) != mLess);\n"
+               "  float pix = good ? 0.5 - min(dstN, dstP) / (dstN + dstP) : 0.0;\n"
+               "  float f = max(pix, subF);\n"
+               "  vec2 uvF = uv + (horz ? vec2(0.0, f * len) : vec2(f * len, 0.0));\n"
+               "  o = vec4(textureLod(t, uvF, 0.0).rgb, 1.0);\n"
+               "}\n";
+    }
+    // Scaling filters (Video tab "Scaling filter", as Eden's window adapting filters): the game image (a.xy its size)
+    // to its size in the window (a.zw). Nearest: the covering texel. Area: the texels under the pixel's footprint,
+    // weighted by how much of them it covers (box: for scaling down). Bicubic (Catmull-Rom), Gaussian (sigma 0.55
+    // texels) and Lanczos (3 lobes): a kernel around the pixel's centre, widened by the scale when scaling down (no
+    // aliasing), at most 16 taps a side.
+    if (!strncmp(name, "scale_", 6)) {
+        *stage = STAGE_FRAGMENT;
+        static char *src[5];
+        static const char *const names[5] = {"scale_nearest.frag", "scale_area.frag", "scale_bicubic.frag",
+                                             "scale_gaussian.frag", "scale_lanczos.frag"};
+        int k = -1;
+        for (int i = 0; i < 5; i++) if (!strcmp(name, names[i])) k = i;
+        if (k < 0) return NULL;
+        if (!src[k]) {
+            static const char *head =
+                "#version 450\n"
+                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+                "layout(push_constant) uniform P { vec4 a; vec4 b; } pc;\n"
+                "layout(location = 0) out vec4 o;\n"
+                "vec3 tap(ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), ivec2(pc.a.xy) - 1), 0).rgb; }\n";
+            static const char *kernel_main =
+                "void main() {\n"
+                "  vec2 k = max(vec2(1.0), pc.a.xy / pc.a.zw);\n"
+                "  vec2 c = gl_FragCoord.xy * pc.a.xy / pc.a.zw;\n"
+                "  vec2 r = RADIUS * k;\n"
+                "  ivec2 lo = ivec2(floor(c - r)), hi = min(ivec2(ceil(c + r)), lo + 15);\n"
+                "  vec3 s = vec3(0.0);\n"
+                "  float ws = 0.0;\n"
+                "  for (int y = lo.y; y <= hi.y; y++) {\n"
+                "    float wy = W((float(y) + 0.5 - c.y) / k.y);\n"
+                "    if (wy == 0.0) continue;\n"
+                "    for (int x = lo.x; x <= hi.x; x++) {\n"
+                "      float w = W((float(x) + 0.5 - c.x) / k.x) * wy;\n"
+                "      if (w != 0.0) { s += tap(ivec2(x, y)) * w; ws += w; }\n"
+                "    }\n"
+                "  }\n"
+                "  o = vec4(max(s / (abs(ws) > 1e-6 ? ws : 1.0), 0.0), 1.0);\n"
+                "}\n";
+            static const char *body[5] = {
+                "void main() { o = vec4(tap(ivec2(floor(gl_FragCoord.xy * pc.a.xy / pc.a.zw))), 1.0); }\n",
+                "void main() {\n"
+                "  vec2 sc = pc.a.xy / pc.a.zw;\n"
+                "  vec2 p0 = (gl_FragCoord.xy - 0.5) * sc, p1 = p0 + sc;\n"
+                "  ivec2 lo = ivec2(floor(p0)), hi = min(ivec2(ceil(p1)) - 1, lo + 15);\n"
+                "  vec3 s = vec3(0.0);\n"
+                "  float ws = 0.0;\n"
+                "  for (int y = lo.y; y <= hi.y; y++) {\n"
+                "    float wy = min(float(y + 1), p1.y) - max(float(y), p0.y);\n"
+                "    for (int x = lo.x; x <= hi.x; x++) {\n"
+                "      float w = (min(float(x + 1), p1.x) - max(float(x), p0.x)) * wy;\n"
+                "      if (w > 0.0) { s += tap(ivec2(x, y)) * w; ws += w; }\n"
+                "    }\n"
+                "  }\n"
+                "  o = vec4(s / max(ws, 1e-6), 1.0);\n"
+                "}\n",
+                "#define RADIUS 2.0\n"
+                "float W(float x) { x = abs(x); return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0; }\n",
+                "#define RADIUS 2.0\n"
+                "float W(float x) { return abs(x) < 2.0 ? exp(-x * x / (2.0 * 0.55 * 0.55)) : 0.0; }\n",
+                "#define RADIUS 3.0\n"
+                "float sinc(float x) { x *= 3.14159265; return abs(x) < 1e-4 ? 1.0 : sin(x) / x; }\n"
+                "float W(float x) { return abs(x) < 3.0 ? sinc(x) * sinc(x / 3.0) : 0.0; }\n"};
+            size_t n = strlen(head) + strlen(body[k]) + (k >= 2 ? strlen(kernel_main) : 0) + 1;
+            char *s = malloc(n);
+            snprintf(s, n, "%s%s%s", head, body[k], k >= 2 ? kernel_main : "");
+            src[k] = s;
+        }
+        return src[k];
+    }
     // FSR 1 RCAS: contrast-adaptive sharpening of the EASU output (same size). a.x = sharpness (exp2(-stops)),
     // b.xy = image size. The lobe is limited so the result stays inside the neighbours' range; noise is damped.
     if (!strcmp(name, "rcas.frag")) {

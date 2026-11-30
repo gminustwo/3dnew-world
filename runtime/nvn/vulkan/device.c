@@ -492,7 +492,10 @@ static VkPresentModeKHR present_mode(void) {
     VkPresentModeKHR want = VK_PRESENT_MODE_MAILBOX_KHR, then = VK_PRESENT_MODE_FIFO_KHR;
     if (e) want = !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
                                                                          : VK_PRESENT_MODE_FIFO_KHR;
-    else if (!g_settings.vsync) want = VK_PRESENT_MODE_IMMEDIATE_KHR, then = VK_PRESENT_MODE_MAILBOX_KHR;
+    else if (g_settings.vsync_mode == VSYNC_OFF || !g_settings.vsync)
+        want = VK_PRESENT_MODE_IMMEDIATE_KHR, then = VK_PRESENT_MODE_MAILBOX_KHR;
+    else if (g_settings.vsync_mode == VSYNC_FIFO) want = then = VK_PRESENT_MODE_FIFO_KHR;  // (Video tab V-Sync: as Eden offers)
+    else if (g_settings.vsync_mode == VSYNC_FIFO_RELAXED) want = VK_PRESENT_MODE_FIFO_RELAXED_KHR, then = VK_PRESENT_MODE_FIFO_KHR;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
@@ -520,7 +523,7 @@ static bool g_frame_wants_hdr;
 static bool hdr_wanted(void) { return g_frame_wants_hdr && g_vk.colorspace_ext; }
 
 // what create_swapchain chose from: V-Sync, HDR (a change makes a new swapchain: vk_frame_begin)
-static int present_key(void) { return g_settings.vsync | hdr_wanted() << 1; }
+static int present_key(void) { return (g_settings.vsync ? g_settings.vsync_mode : VSYNC_OFF) | hdr_wanted() << 3; }
 static int sc_present_key = -1;
 
 static void create_swapchain(void) {
@@ -728,6 +731,8 @@ void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRendering(cb);
+    extern void vk_turbo_update(void);  // (turbo.c: Video tab "Force maximum GPU clocks")
+    vk_turbo_update();
     VkSpan shot = {0}, sc_check = {0};
     bool hdr = cur_frame.hdr;
     if (hdr) {  // the composite into the window image, in the swapchain's colour space (a shot: the composite)
