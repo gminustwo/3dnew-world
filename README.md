@@ -7,7 +7,7 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
 **3DWorldRecomp** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
-(Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled; its graphics run on Vulkan.
+(Apple Silicon) and Linux, including the Steam Deck, with an experimental Android version. The game's code is statically recompiled; its graphics run on Vulkan.
 
 Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
 
@@ -127,6 +127,23 @@ your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 3. Add it to Steam: Games -> Add a Non-Steam Game to My Library -> Browse (set the file type to "All Files") -> the
    AppImage. It then starts from Game Mode.
 
+### Android (experimental)
+
+The Android app can't set the game up on the phone, and for now the game code for the phone is built from this
+repository's source on a computer: [docs/android.md](docs/android.md) has the steps (the generator in Android's
+mode on your own `exefs`, then `make PLATFORM=android build/android/build/3dwgame.so`). Then:
+
+1. Install `3DWorldRecomp-v1.0.0-android.apk` from the release on the phone, and open it once.
+2. Copy the game files (`exefs`, `romfs`) and the game code library (`3dwgame.so` and `3dwgame.so.id`) into
+   `Android/data/io.github.sm3dwrecomp/files/extracted` on the phone (about 3 GB; `tools/android/deploy.sh` does
+   it over USB).
+3. Open 3DWorldRecomp on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
+
+It hasn't been tried on a real phone yet: if it doesn't start, please report it on the
+[Issues page](https://github.com/gminustwo/3dnew-world/issues) with `3dworldrecomp.log` from
+`Android/data/io.github.sm3dwrecomp/files`. Building the game code for the phone from the start screen, as for the
+other platforms, is to come.
+
 ### Updating
 
 The start screen checks for a new version and offers it: **UPDATE TO ...** under PLAY. On Windows and with the
@@ -171,6 +188,7 @@ report one problem per issue. What to have at hand:
   - Windows: next to `3dworldrecomp.exe`
   - Linux and Steam Deck: `~/.local/share/3dworldrecomp`
   - macOS: `~/Library/Application Support/io.github.sm3dwrecomp`
+  - Android: `Android/data/io.github.sm3dwrecomp/files`
 
   It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame
   rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DWorldRecomp uses,
