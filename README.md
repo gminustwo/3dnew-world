@@ -1,4 +1,4 @@
-# 3DWorldRecomp
+# 3DNewWorld
 
 [![release](https://img.shields.io/github/v/release/gminustwo/3dnew-world?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/3dnew-world/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/gminustwo/3dnew-world/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/3dnew-world/releases)
@@ -6,8 +6,10 @@
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rengar12707)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
-**3DWorldRecomp** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
-(Apple Silicon) and Linux, including the Steam Deck, with an experimental Android version. The game's code is statically recompiled; its graphics run on Vulkan.
+**3DNewWorld** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
+(Apple Silicon) and Linux, including the Steam Deck, with an experimental Android version. The game's code is
+statically recompiled; its graphics run on Vulkan. The program itself, its downloads and its files are named
+**3DWorldRecomp**.
 
 Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
 
