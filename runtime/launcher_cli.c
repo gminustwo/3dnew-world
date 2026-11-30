@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -60,8 +61,10 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
         return 2;
     }
     struct stat st;
-    if (o->game[0] && (stat(o->game, &st) || !S_ISDIR(st.st_mode))) {
-        fprintf(stderr, "The selected game folder is unavailable.\n");
+    size_t gl = strlen(o->game);  // (a folder, or a .nup game file: runtime/nup.h)
+    bool nup = gl > 4 && !strcasecmp(o->game + gl - 4, ".nup");
+    if (o->game[0] && (stat(o->game, &st) || (nup ? !S_ISREG(st.st_mode) : !S_ISDIR(st.st_mode)))) {
+        fprintf(stderr, nup ? "The selected .nup file is unavailable.\n" : "The selected game folder is unavailable.\n");
         return 2;
     }
     return 0;
@@ -69,10 +72,10 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
 
 void app_cli_help(void) {
     puts("3DWorldRecomp\n"
-         "  --prepare --game=<folder>\n"
+         "  --prepare --game=<folder or .nup file>\n"
          "      Set up Super Mario 3D World + Bowser's Fury (v1.0.0 or v1.2.2) from its extracted exefs and romfs folders\n"
-         "      without a window; exit 0 when ready. Prints progress <0..1> <message>. Details: 3dworldrecomp-setup.log in\n"
-         "      the data folder.\n"
+         "      (or a .nup file of it) without a window; exit 0 when ready. Prints progress <0..1> <message>.\n"
+         "      Details: 3dworldrecomp-setup.log in the data folder.\n"
          "  --play               Start the prepared game directly (once its shaders are built).\n"
          "  --preload-shaders    The same as --play.\n"
          "  --data-root=<path>    Use this data folder for setup, settings and saves.\n"

@@ -1,0 +1,1 @@
+zstd 1.5.7 (github.com/facebook/zstd, BSD - LICENSE): its decoder, as its build/single_file_libs/zstddeclib-in.c takes it; built by runtime/zstd_decoder.c (runtime/nup.c reads .nup game files with it).
