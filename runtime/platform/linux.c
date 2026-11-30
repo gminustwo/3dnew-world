@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <time.h>
@@ -225,7 +226,22 @@ void plat_init(void) {
     }
     return;
 #endif
-    // (the AppImage is read-only): $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default (runtime/paths.c)
+    // A folder set up beside the AppImage (its extracted/: Setup's --prepare run there, or a set-up folder moved over)
+    // is the data root - game files, saves, settings, the log - wherever the AppImage is started from: a Steam shortcut
+    // with no start folder started it in another, and the start screen asked for the game files (2026-11-30). Taken
+    // from LARECOMP_DATA_ROOT by the log (posix_log_to_file) and by runtime/paths.c; also by a re-executed process.
+    const char *ai = getenv("APPIMAGE"), *ai_end = ai ? strrchr(ai, '/') : NULL;
+    if (ai_end && ai_end > ai && !getenv("LARECOMP_DATA_ROOT")) {
+        char beside[900];
+        struct stat st;
+        snprintf(beside, sizeof beside, "%.*s/extracted", (int)(ai_end - ai), ai);
+        if (stat(beside, &st) == 0 && S_ISDIR(st.st_mode)) {
+            beside[ai_end - ai] = 0;
+            setenv("LARECOMP_DATA_ROOT", beside, 1);
+        }
+    }
+    // (else, the AppImage being read-only: $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default -
+    // runtime/paths.c)
     const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
     char dir[900];
     if (xdg && *xdg == '/') snprintf(dir, sizeof dir, "%s/3dworldrecomp", xdg);
