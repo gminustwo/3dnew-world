@@ -13,13 +13,20 @@ enum { RES_MATCH = 0, /* 1..8: LAS's 1x..8x, now RES_FIXED */ RES_DYNAMIC = 9, R
        RES_FIXED = 13 /* g_settings.res_lines lines */ };
 // (11 was 67% of the display: "67%" in the settings file now loads as RES_Q75)
 // The fixed render heights the Video tab offers (lines; 900 = the Switch's docked image) and their names
-enum { N_RES_LINES = 5 };
+enum { N_RES_LINES = 7 };
 extern const int g_res_lines[N_RES_LINES];
 extern const char *const g_res_names[N_RES_LINES];
 // (1: LAS Recomp's MetalFX.) AMD FSR 3 / FSR 4 (runtime/nvn/fsr.h): temporal, where AMD's runtime runs them (else FSR 4
 // -> FSR 3 -> FSR 1); FSR 1 also scales the frames they can't take (menus, movies)
-enum { UPSCALE_BILINEAR = 0, UPSCALE_FSR1 = 2 /* AMD FSR 1 */, UPSCALE_FSR3 = 3, UPSCALE_FSR4 = 4 };
-enum { AA_OFF = 0, AA_SMAA = 1 };
+// The others scale the game image to its size in the window with a filter of their own (exec.c scale_filter, as
+// Eden's "window adapting filter"): nearest neighbour, bicubic (Catmull-Rom), Gaussian, Lanczos (3 lobes), area (box:
+// for scaling down)
+enum { UPSCALE_BILINEAR = 0, UPSCALE_FSR1 = 2 /* AMD FSR 1 */, UPSCALE_FSR3 = 3, UPSCALE_FSR4 = 4, UPSCALE_NEAREST = 5,
+       UPSCALE_BICUBIC = 6, UPSCALE_GAUSSIAN = 7, UPSCALE_LANCZOS = 8, UPSCALE_AREA = 9 };
+enum { AA_OFF = 0, AA_SMAA = 1, AA_FXAA = 2 };
+// V-Sync (runtime/nvn/vulkan/device.c present_mode): off (immediate), mailbox (no tearing, the newest frame), FIFO (no
+// tearing, every frame waits its turn), FIFO relaxed (FIFO, but a late frame goes at once: a tear instead of a wait)
+enum { VSYNC_OFF = 0, VSYNC_MAILBOX = 1, VSYNC_FIFO = 2, VSYNC_FIFO_RELAXED = 3, VSYNC_COUNT };
 // Face buttons (runtime/input_bind.h): Labels = menus by the controller's labels (A confirms on any controller), play
 // by the bindings (by position); Nintendo = by position everywhere, as on a Switch; Xbox = A at the bottom everywhere
 // (the bindings swapped: runtime/hle/bindings.c)
@@ -75,6 +82,11 @@ typedef struct {
     bool dlss;           // NVIDIA DLSS in place of the upscaler and anti-aliasing where it runs (runtime/nvn/dlss.h);
                          // elsewhere, or when it can't, the upscaler and anti-aliasing above
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
+    int fsr_sharpness;   // AMD FSR 1's sharpening (RCAS), percent: 0 = 2 stops (soft) .. 100 = 0 stops (sharpest); 90 =
+                         // AMD's default, 0.2 stops
+    bool sharpen_native; // FSR 1 chosen: its sharpening also when the image isn't scaled (as Eden's FSR filter does)
+    bool gpu_max_clocks; // keep the GPU at its top clocks with a little work of its own (runtime/nvn/vulkan/turbo.c, as
+                         // Eden's "Force maximum clocks"): steadier frame times on a GPU that clocks down between frames
     int aniso;           // texture filtering: anisotropic level forced on the game's mipmapped samplers (2..16), 0 =
                          // the game's own (runtime/nvn/vulkan/textures.c vk_sampler)
     float volume;        // master volume, 1 = 100%
@@ -92,7 +104,8 @@ typedef struct {
     int frame_rate;      // frames per second: 60 (the Switch's), 90 or 120 (the simulation too) or 30 (two 60 Hz steps a
                          // frame)
                          // (runtime/hle/game.c); LARECOMP_FPS overrides it
-    bool vsync;          // no tearing (runtime/nvn/vulkan/device.c present_mode)
+    bool vsync;          // no tearing (runtime/nvn/vulkan/device.c present_mode): vsync_mode != VSYNC_OFF
+    int vsync_mode;      // VSYNC_*: how frames go to the screen
     bool texture_mods;   // the game's textures replaced by the files in mods/ (runtime/nvn/vulkan/texmods.c), from start
     bool dump_textures;  // each texture the game loads written to dump/textures/, named for mods/ (texmods.c)
     char mods_order[2048];     // emulator mods (runtime/mods.c): their folder names, highest priority first, '|' between

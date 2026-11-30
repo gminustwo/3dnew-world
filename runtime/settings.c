@@ -34,6 +34,8 @@ Settings g_settings = {
     .show_fps = false,
     .frame_rate = 60,
     .vsync = true,
+    .vsync_mode = VSYNC_MAILBOX,
+    .fsr_sharpness = 90,
     .hint_on_l3 = true,
     .crosshair = true,
     .texture_mods = true,
@@ -92,8 +94,15 @@ int settings_hint_wait_index(int seconds) {
     return best;
 }
 
-const int g_res_lines[N_RES_LINES] = {720, 1080, 1440, 2160, 4320};
-const char *const g_res_names[N_RES_LINES] = {"720p", "1080p (Switch)", "1440p", "4K", "8K"};
+// (the Switch's 1080p is "1x", as Eden counts its resolution scale)
+const int g_res_lines[N_RES_LINES] = {720, 1080, 1440, 1620, 2160, 3240, 4320};
+const char *const g_res_names[N_RES_LINES] = {"720p", "1x 1080p (Switch)", "1440p", "1.5x 1620p", "2x 4K", "3x 3240p",
+                                              "4x 8K"};
+
+// the settings file's names: upscaler (UPSCALE_*, index = value; NULL: unused), V-Sync mode (VSYNC_*)
+static const char *const upscaler_names[] = {"bilinear", NULL, "fsr1", "fsr3", "fsr4", "nearest", "bicubic", "gaussian",
+                                             "lanczos", "area"};
+static const char *const vsync_names[VSYNC_COUNT] = {"off", "mailbox", "fifo", "fifo_relaxed"};
 
 // the offered height nearest to `lines` (a hand-edited larecomp.ini, LAS's "2x")
 static int res_snap(int lines) {
@@ -170,6 +179,8 @@ void settings_steam_deck_preset(int fps) {
     g_settings.upscaler = UPSCALE_FSR1;
     g_settings.antialias = AA_OFF;
     g_settings.aniso = fps == 30 ? 4 : 2;
+    g_settings.sharpen_native = false;
+    g_settings.gpu_max_clocks = false;  // (it costs battery for nothing on a handheld)
     LOG("[settings] Steam Deck preset: %d fps\n", g_settings.frame_rate);
 }
 
@@ -231,7 +242,18 @@ void settings_load(void) {
             int r = atoi(val);
             g_settings.frame_rate = r == 120 || r == 90 || r == 30 ? r : r == 0 ? 120 : 60;  // (0: Uncapped, gone since 2026-10-27)
         }
-        else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "vsync")) {  // (before vsync_mode existed: on = mailbox)
+            g_settings.vsync = atoi(val) != 0;
+            g_settings.vsync_mode = !g_settings.vsync ? VSYNC_OFF : g_settings.vsync_mode != VSYNC_OFF ? g_settings.vsync_mode
+                                                                                                     : VSYNC_MAILBOX;
+        }
+        else if (!strcmp(key, "vsync_mode")) {
+            for (int i = 0; i < VSYNC_COUNT; i++) if (!strcmp(val, vsync_names[i])) g_settings.vsync_mode = i;
+            g_settings.vsync = g_settings.vsync_mode != VSYNC_OFF;
+        }
+        else if (!strcmp(key, "fsr_sharpness")) { int s = atoi(val); g_settings.fsr_sharpness = s < 0 ? 0 : s > 100 ? 100 : s; }
+        else if (!strcmp(key, "sharpen_native")) g_settings.sharpen_native = atoi(val) != 0;
+        else if (!strcmp(key, "gpu_max_clocks")) g_settings.gpu_max_clocks = atoi(val) != 0;
         else if (!strcmp(key, "preload_shaders")) {}  // (gone 2026-11-28: the pre-load always runs, exec.c vk_preload_start)
         else if (!strcmp(key, "texture_mods")) g_settings.texture_mods = atoi(val) != 0;
         else if (!strcmp(key, "dump_textures")) g_settings.dump_textures = atoi(val) != 0;
@@ -290,13 +312,14 @@ void settings_load(void) {
                 g_settings.res_lines = res_snap(unit == 'p' ? n : unit == 'k' ? n * 540 : n * 1080);
         }
         else if (!strcmp(key, "upscaler")) {  // (fsr1, LAS's metalfx; "dlss": an early DLSS build's, the checkbox now)
-            g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : !strcmp(val, "fsr3") ? UPSCALE_FSR3
-                                : !strcmp(val, "fsr4") ? UPSCALE_FSR4 : UPSCALE_FSR1;
+            g_settings.upscaler = UPSCALE_FSR1;
+            for (int i = 0; i < (int)(sizeof upscaler_names / sizeof *upscaler_names); i++)
+                if (upscaler_names[i] && !strcmp(val, upscaler_names[i])) g_settings.upscaler = i;
             if (!strcmp(val, "dlss")) g_settings.dlss = true;
         }
         else if (!strcmp(key, "dlss")) g_settings.dlss = atoi(val) != 0;
         else if (!strcmp(key, "aniso")) { int a = atoi(val); g_settings.aniso = a >= 16 ? 16 : a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 0; }
-        else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
+        else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : !strcmp(val, "fxaa") ? AA_FXAA : AA_SMAA;
         // (before the bind_pad_* lines, which settings_save writes last: they're the differences from its defaults)
         else if (!strcmp(key, "face_buttons")) {  // (anything else: labels)
             int m = FACE_LABELS;
@@ -401,7 +424,8 @@ static void write_settings(void *o) {
     put(o, "movie_audio = %d\n", g_settings.movie_audio);
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "frame_rate = %d\n", g_settings.frame_rate);
-    put(o, "vsync = %d\n", g_settings.vsync);
+    put(o, "vsync = %d\nvsync_mode = %s\n", g_settings.vsync_mode != VSYNC_OFF,
+        vsync_names[g_settings.vsync_mode >= 0 && g_settings.vsync_mode < VSYNC_COUNT ? g_settings.vsync_mode : VSYNC_MAILBOX]);
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);
     if (g_settings.mods_order[0]) put(o, "mods_order = %s\n", g_settings.mods_order);
     if (g_settings.mods_disabled[0]) put(o, "mods_disabled = %s\n", g_settings.mods_disabled);
@@ -429,10 +453,15 @@ static void write_settings(void *o) {
     put(o, "wiimote = %d\nwiimote_mid = %.4f %.4f\nwiimote_area = %.2f\nwiimote_smooth = %.2f\n", g_settings.wiimote,
             g_settings.wiimote_mid[0], g_settings.wiimote_mid[1], g_settings.wiimote_area, g_settings.wiimote_smooth);
     if (g_settings.steam_controller_direct) put(o, "steam_controller_direct = 1\n");  // (written only when set)
-    put(o, "upscaler = %s\n", g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR3 ? "fsr3"
-                             : g_settings.upscaler == UPSCALE_FSR4 ? "fsr4" : "fsr1");
+    {
+        int u = g_settings.upscaler;
+        bool ok = u >= 0 && u < (int)(sizeof upscaler_names / sizeof *upscaler_names) && upscaler_names[u];
+        put(o, "upscaler = %s\n", ok ? upscaler_names[u] : "fsr1");
+    }
+    put(o, "fsr_sharpness = %d\nsharpen_native = %d\n", g_settings.fsr_sharpness, g_settings.sharpen_native);
     put(o, "dlss = %d\n", g_settings.dlss);
-    put(o, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
+    put(o, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : g_settings.antialias == AA_FXAA ? "fxaa" : "off");
+    put(o, "gpu_max_clocks = %d\n", g_settings.gpu_max_clocks);
     put(o, "aniso = %d\n", g_settings.aniso);
     if (g_settings.res_mode == RES_DYNAMIC) put(o, "resolution = dynamic\n");
     else if (g_settings.res_mode == RES_Q75) put(o, "resolution = 75%%\n");
