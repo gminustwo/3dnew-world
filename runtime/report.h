@@ -59,7 +59,7 @@ void report_sign_out(void);          // forgets the sign-in (it's only kept in m
 // REP_SIGNED_IN: sends the log, then the issue that links it (on a thread of its own); false if it can't start
 bool report_send(const ReportForm *f);
 void report_sent_done(void);         // REP_SENT: back to REP_SIGNED_IN, for another report
-const char *report_repo(void);       // "gminustwo/3dworld-recomp"
+const char *report_repo(void);       // "gminustwo/3dnew-world"
 const char *report_platform(void);   // the Bug report form's Platform answer for this copy
 // What 3DWorldRecomp knows of the setup, for the form's Your setup (the controller, Steam, the display, the frame rate,
 // HDR, the upscaler, mods, the GPU)

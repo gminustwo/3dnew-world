@@ -33,7 +33,8 @@
 
 extern const char *rt_version(void);  // runtime/ui/launcher.mm
 
-#define LATEST "https://api.github.com/repos/gminustwo/3dworld-recomp/releases/latest"
+// The newest release, pre-releases too (GitHub's releases/latest leaves those out): the list, newest first, one long
+#define LATEST "https://api.github.com/repos/gminustwo/3dnew-world/releases?per_page=1"
 
 #if defined(_WIN32)
 #define ASSET_END "-windows.zip"

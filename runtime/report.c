@@ -16,7 +16,7 @@
 // those).
 //
 // The GitHub App it signs in to: REPORT_CLIENT_ID below (a client id isn't a secret), registered with Device Flow
-// enabled, Issues: read and write on gminustwo/3dworld-recomp (installed there) and Gists: read and write for the user;
+// enabled, Issues: read and write on gminustwo/3dnew-world (installed there) and Gists: read and write for the user;
 // SM3DW_GITHUB_CLIENT_ID overrides it. Tests: SM3DW_REPORT_REPO=<owner>/<repo> sends to another repository.
 #include "gamever.h"
 #include "report.h"
@@ -44,7 +44,7 @@
 #ifndef REPORT_CLIENT_ID
 #define REPORT_CLIENT_ID "Iv23liCxs7FQV9jAtvsd"  // (empty: the tab offers the form on GitHub instead)
 #endif
-#define REPORT_REPO "gminustwo/3dworld-recomp"
+#define REPORT_REPO "gminustwo/3dnew-world"
 #define LOG_MAX (10 * 1024 * 1024)  // a log sent: at most this much (a bigger one: its start and its end)
 
 extern const char *rt_version(void);     // runtime/ui/launcher.mm
@@ -625,7 +625,10 @@ static void *send_thread(void *arg) {
     set_step("Sending the report...");
     const char *v = rt_version();
     Str body = {0};
-    str_printf(&body, "### 3DWorldRecomp version\n\n%s\n\n### Platform\n\n%s\n\n### What happened?\n\n", *v == 'v' ? v + 1 : v,
+    str_printf(&body, "### 3DWorldRecomp version\n\n%s\n\n### Game version\n\n%s\n\n### Platform\n\n%s\n\n"
+               "### What happened?\n\n", *v == 'v' ? v + 1 : v,
+               !g_ver ? "I don't know" : g_ver == &g_game_versions[GAMEVER_100] ? "1.0.0 (the cartridge's, no updates)"
+                                                                              : "1.2.2 (updated)",
                report_platform());
     str_cat(&body, f->what);
     str_cat(&body, "\n\n### Where, and how to make it happen\n\n");
