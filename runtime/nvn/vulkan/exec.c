@@ -1232,6 +1232,8 @@ void vk_end_pass(void) { vk_end_pass_at(0); }
 #define vk_end_pass() vk_end_pass_at(__LINE__)
 static NvnTexture *pass_color0;  // (debug frame) the colour target the open pass renders to: st.rt may hold the next
                                  // pass's targets already when it ends
+static uint32_t pass_color0_lv;  // (debug frame) its level the pass renders to
+static void dump_level_raw(TexBackend *b, uint32_t lv, const char *path);
 static void vk_end_pass_at(int line) {
     if (!in_pass) return;
     if (prof && line < 4096) prof_end_line[line]++;
@@ -1252,10 +1254,33 @@ static void vk_end_pass_at(int line) {
         if (alpha < 0) alpha = getenv("LARECOMP_DEBUG_ALPHA") != NULL;
         if (alpha) renderer_save_texture_alpha(pass_color0->backend, path);
         else renderer_save_texture_tex(pass_color0->backend, path);
+        if (getenv("LARECOMP_DEBUG_RAW")) {  // (debug) the level the pass rendered to, raw texels: <pass>.lv<N>.raw
+            char rp[300];
+            snprintf(rp, sizeof rp, "%s.lv%u.raw", path, pass_color0_lv);
+            dump_level_raw(pass_color0->backend, pass_color0_lv, rp);
+        }
     }
 }
 
 static uint32_t level_extent(uint32_t v, uint32_t lv) { v >>= lv; return v ? v : 1; }
+
+// (debug) one level of a colour image, raw texels, tightly packed (LARECOMP_DEBUG_RAW in a debug frame)
+static void dump_level_raw(TexBackend *b, uint32_t lv, const char *path) {
+    if (!b || !b->image || (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || lv >= b->levels) return;
+    uint32_t bpp = b->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : b->format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16
+                 : b->format == VK_FORMAT_R8_UNORM ? 1 : b->format == VK_FORMAT_R32G32_SFLOAT ? 8 : 4;
+    uint32_t w = level_extent(b->width, lv), h = level_extent(b->height, lv);
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    VkSpan out = vk_readback((uint64_t)w * h * bpp);
+    VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1},
+                           .imageExtent = {w, h, 1}};
+    vkCmdCopyImageToBuffer(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
+    renderer_flush();
+    FILE *f = fopen(path, "wb");
+    if (f) { fwrite(out.ptr, 1, (size_t)w * h * bpp, f); fclose(f); }
+    LOG("[vk] raw %s (%ux%u level %u, vk format %d, %u bytes a texel)\n", path, w, h, lv, (int)b->format, bpp);
+}
 
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
@@ -1307,6 +1332,7 @@ static void begin_pass(void) {
                       ? vk_format(st.rt.cview[i].format) : b->format;
         uint32_t lv = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 1) ? st.rt.cview[i].base_level : 0;
         uint32_t ew = level_extent(b->width, lv), eh = level_extent(b->height, lv);
+        if (i == 0) pass_color0_lv = lv;
         if (g_debug_frame)
             LOG("[pass] color%d %p @%llx %ux%u f%#x flags %#x levels %u stride %llu target %u%s: image %ux%u lv %u -> %ux%u, %s\n",
                 i, (void *)t, (unsigned long long)t->addr, t->width, t->height, t->format, t->flags, t->levels,
@@ -3301,7 +3327,8 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src) {
         s->key = t;
     }
     TexBackend *d = &s->copy;
-    if (d->image && (d->width != src->width || d->height != src->height || d->format != src->format)) {
+    uint32_t levels = src->levels ? src->levels : 1;
+    if (d->image && (d->width != src->width || d->height != src->height || d->format != src->format || d->levels != levels)) {
         vk_views_forget(d);  // (resolution change)
         vk_defer_image(d->image, d->mem);
         d->image = VK_NULL_HANDLE;
@@ -3309,12 +3336,12 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src) {
     }
     if (!d->image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = src->format,
-                                .extent = {src->width, src->height, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .extent = {src->width, src->height, 1}, .mipLevels = levels, .arrayLayers = 1,
                                 .samples = (VkSampleCountFlagBits)src->samples, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
-        d->format = src->format; d->width = src->width; d->height = src->height; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->format = src->format; d->width = src->width; d->height = src->height; d->depth = 1; d->layers = 1; d->levels = levels;
         d->samples = src->samples; d->aspect = src->aspect; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
     }
@@ -3551,9 +3578,10 @@ static void resolve_feedback(Prog *pr) {
             for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t && snaps[k].copy.image) existing = &snaps[k];
             VkImageAspectFlags sa = src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : src->aspect;
             static const VkComponentMapping id = {0};
-            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing) {
+            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing && existing->copy.levels == (src->levels ? src->levels : 1)) {
                 feedback_tex[nfeedback] = t;
-                feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
+                feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0,
+                                                           existing->copy.levels, 0, 1, id, sa);
                 continue;
             }
             stat_feedback_copies++;
@@ -3563,9 +3591,17 @@ static void resolve_feedback(Prog *pr) {
             VkCommandBuffer cb = vk_cmd();
             vk_full_barrier(cb);
             gp_mark(cb, "feedback snapshot %ux%u fmt %d", src->width, src->height, src->format);
-            VkImageCopy rg = {.srcSubresource = {src->aspect, 0, 0, 1}, .dstSubresource = {src->aspect, 0, 0, 1},
-                              .extent = {src->width, src->height, 1}};
-            vkCmdCopyImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+            // Every mip level: a draw may render into one level of a texture while it samples others - 3D World's
+            // bloom renders each level of its chain from the next one down (and then up again), the sampler's LOD
+            // clamped to that level. A snapshot of level 0 alone gave those draws the bright-pass image in place of
+            // the blurred levels: the wide, soft part of the glow never built up (title screen ~2/3 of the Switch's
+            // bloom, 2026-11-29).
+            VkImageCopy rg[16];
+            uint32_t nlv = dst->levels < 16 ? dst->levels : 16;
+            for (uint32_t lv = 0; lv < nlv; lv++)
+                rg[lv] = (VkImageCopy){.srcSubresource = {src->aspect, lv, 0, 1}, .dstSubresource = {src->aspect, lv, 0, 1},
+                                       .extent = {level_extent(src->width, lv), level_extent(src->height, lv), 1}};
+            vkCmdCopyImage(cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, nlv, rg);
             if (g_debug_frame && (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
                 static int nd;
                 char path[128];
@@ -3576,7 +3612,7 @@ static void resolve_feedback(Prog *pr) {
                 cb = vk_cmd();
             }
             feedback_tex[nfeedback] = t;
-            feedback_view[nfeedback++] = vk_image_view(dst, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
+            feedback_view[nfeedback++] = vk_image_view(dst, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, nlv, 0, 1, id, sa);
             if (si < 0) { static int rr; si = rr++ & 7; snap_tex[si] = t; }
             snap_ok[si] = true;
             st.rt_dirty = true;
@@ -6034,7 +6070,8 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
         st.channel_mask, st.raster_discard ? " RASTERIZER-DISCARD" : "");
     if (st.color_state[0] & 1) {  // blending on target 0: its state (target, src/dst color, src/dst alpha, eq color/alpha, advanced)
         const uint8_t *bl = st.blend[0];
-        LOG("[draw]   blend0: %u | c %u %u a %u %u | eq %u %u | adv %u\n", bl[0], bl[1], bl[2], bl[3], bl[4], bl[5], bl[6], bl[7]);
+        LOG("[draw]   blend0: %u | c %u %u a %u %u | eq %u %u | adv %u | color %g %g %g %g\n", bl[0], bl[1], bl[2], bl[3], bl[4],
+            bl[5], bl[6], bl[7], st.blend_color[0], st.blend_color[1], st.blend_color[2], st.blend_color[3]);
     }
     if (pr->vi->attr_mask) {  // vertex attributes: NVN format, stream, offset
         LOG("[draw]   attrs:");
@@ -7113,6 +7150,13 @@ static void exec_list(uint64_t handle, int depth) {
             if (on < 0) on = getenv("LARECOMP_DEBUG_CMDS") != NULL;
             if (on) LOG("[cmd] %llx op %u x %llx %llx %llx %llx\n", (unsigned long long)p, r->op, (unsigned long long)r->x[0],
                         (unsigned long long)r->x[1], (unsigned long long)r->x[2], (unsigned long long)r->x[3]);
+            if (on && (r->op == CMD_SET_BLEND_COLOR || r->op == CMD_UPDATE_UNIFORM_BUFFER)) {  // (their data)
+                const float *f = (const float *)r->extra;
+                uint64_t n = r->op == CMD_SET_BLEND_COLOR ? 4 : (r->x[3] / 4 > 40 ? 40 : r->x[3] / 4);
+                LOG("[cmd]   data:");
+                for (uint64_t i = 0; i < n; i++) LOG(" %g", (double)f[i]);
+                LOG("\n");
+            }
         }
         switch (r->op) {
         case CMD_END: return;
