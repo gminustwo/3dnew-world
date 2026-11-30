@@ -30,6 +30,7 @@ extern "C" {
 #include "platform.h"
 #include "paths.h"
 #include "gamever.h"
+#include "nup.h"
 #include "gamebuild.h"
 #include "launcher_cli.h"
 #include "gamelib.h"
@@ -197,11 +198,11 @@ static void set_failure(int k, const std::string &detail = "") {
                                        "Found the exefs, but no romfs"};
     static const char *const hint[] = {
         "",
-        "Choose the folder that holds the game's extracted exefs and romfs folders.",
+        "Choose the folder that holds the game's extracted exefs and romfs folders, or a .nup file of the game.",
         "Game packages (NSP, XCI) can't be used: choose the folder that holds the game's extracted exefs and romfs "
-        "folders.",
+        "folders, or a .nup file.",
         "Make sure there's about 16 GB free and try again.",
-        "3DWorldRecomp needs version 1.0.0 of the game, without updates.",
+        "3DWorldRecomp needs version 1.0.0 (the cartridge's) or 1.2.2 (updated) of the game.",
         "Some of the game's files are missing. Extract the game's romfs again (in Ryujinx: right-click the game, "
         "Extract Data -> RomFS) and choose that folder.",
         "Make sure there's about 2 GB free and try again. If it keeps happening, report it on GitHub.",
@@ -224,7 +225,15 @@ static bool is_dir(const std::string &p) {
 // exefs: the folder with main and main.npdm; romfs: the folder with Worlds (the game's data root). Found
 // in the picked folder or a few levels below it (some folder layouts nest them). unusable: game packages there (NSP,
 // XCI, NSZ, XCZ, NCA), which 3DWorldRecomp doesn't read.
-static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable) {
+// (a .nup game file - runtime/nup.h - in the folders it looks through: the first, in *nup)
+static bool is_nup(const std::string &path) {
+    std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
+    struct stat st;
+    return ext == ".nup" && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable,
+                      std::string *nup = NULL) {
     if (depth > 4 || (!exefs.empty() && !romfs.empty())) return;
     if (exefs.empty() && file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) exefs = dir;
     if (romfs.empty() && is_dir(dir + "/StageData")) romfs = dir;
@@ -237,11 +246,12 @@ static void find_game(const std::string &dir, int depth, std::string &exefs, std
         std::string ext = n.size() > 4 ? n.substr(n.size() - 4) : "";
         for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
         if (ext == ".xci" || ext == ".nsp" || ext == ".nca" || ext == ".nsz" || ext == ".xcz") unusable = true;
+        if (nup && nup->empty() && is_nup(dir + "/" + n)) *nup = dir + "/" + n;
         if (n != "StageData" && is_dir(dir + "/" + n)) sub.push_back(dir + "/" + n);
     }
     closedir(d);
     std::sort(sub.begin(), sub.end());
-    for (auto &s : sub) find_game(s, depth + 1, exefs, romfs, unusable);
+    for (auto &s : sub) find_game(s, depth + 1, exefs, romfs, unusable, nup);
 }
 
 // The ExeFS's own files (main, main.npdm, rtld, sdk, subsdk0-9): an exefs and a romfs extracted into one folder are
@@ -340,6 +350,26 @@ static bool take_copy(const std::string &from) {
     return build_game_code();
 }
 
+// A .nup game file (runtime/nup.h): the newest game version in it this port runs, unpacked into the game folder
+// (an update's romfs over the base's), then the game code built from it as from copied files
+static void nup_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
+static bool unpack_nup(const std::string &nup) {
+    rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
+    mkdir(g_root.c_str(), 0755);
+    set_job("Unpacking the game files...");
+    fprintf(stderr, "[launcher] game files from the .nup %s\n", nup.c_str());
+    char ver[16], why[512] = "";
+    if (!nup_unpack(nup.c_str(), g_root.c_str(), nup_progress, ver, sizeof ver, why, sizeof why)) {
+        fprintf(stderr, "[launcher] .nup: %s\n", why);
+        set_failure(!ver[0] && strstr(why, "no version") ? FAIL_VERSION : FAIL_UNUSABLE, why);
+        return false;
+    }
+    std::string m = missing_game_data(g_root + "/romfs");
+    if (!m.empty()) { set_failure(FAIL_MISSING, m); return false; }
+    g_phase_base = g_total.load(), g_done = g_total.load();
+    return build_game_code();
+}
+
 static void prepare_game(void) {
     std::string src;
     pthread_mutex_lock(&g_lock);
@@ -364,7 +394,15 @@ static void prepare_game(void) {
         goto check;
     }
     set_job("Looking for the game files...");
-    find_game(src, 0, exefs, romfs, unusable);
+    {
+        std::string nup;
+        if (is_nup(src)) nup = src;
+        else find_game(src, 0, exefs, romfs, unusable, &nup);
+        if (!nup.empty() && (exefs.empty() || romfs.empty())) {  // (a .nup: unpacked, instead of copied)
+            if (!unpack_nup(nup)) goto done;
+            goto check;
+        }
+    }
     // one of the two chosen itself (romfs/ or exefs/): the other is usually beside it (not another game's beside it)
     if (exefs.empty() != romfs.empty()) {
         std::string e = exefs, r = romfs;
@@ -1757,6 +1795,14 @@ extern "C" void launcher_run(const char *root) {
                         SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
                     check_left_of_value(src_v);
                     first_row();
+                    {   // (runtime/nup.h: one file holding the game, its updates and add-ons)
+                        static const SDL_DialogFileFilter nup_filter[] = {{".nup game file", "nup"}};
+                        if (busy) opt_disable_next();
+                        if (opt_action("Game file (.nup)", "", "Or a .nup file of the game: one file holding a dump "
+                                       "of it with its updates. 3DWorldRecomp unpacks the newest version in it that "
+                                       "it runs (1.2.2, else 1.0.0).", true))
+                            SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
+                    }
                     opt_section("Set up");
                     if (busy || (src.empty() && g_earlier.empty() &&
                                  (!check_copied_files(g_root).empty() || status == FILES_INCOMPLETE)))

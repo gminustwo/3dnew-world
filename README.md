@@ -72,7 +72,8 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
   plus about 1 GB while the setup builds the game's code
 - Your own Super Mario 3D World + Bowser's Fury game files, version 1.0.0 or 1.2.2, **extracted**: a folder holding
   `exefs` and `romfs` (extract both from your own dump with your usual Switch tools; for 1.2.2, with the update
-  applied). 3DWorldRecomp never asks for keys.
+  applied), or a [`.nup`](https://github.com/a55uka/nup) file of your dump (the base game and its updates in one
+  file: 3DWorldRecomp unpacks the newest version in it that it runs). 3DWorldRecomp never asks for keys.
 
 ## Getting started
 
@@ -81,7 +82,7 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 1. Download `3DWorldRecomp-v1.0.0-windows.zip` from [Releases](https://github.com/gminustwo/3dnew-world/releases)
    and extract it somewhere you can write to (e.g. Documents or a games folder - not Program Files).
 2. Run `3dworldrecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
-   `romfs`, then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
+   `romfs` (or your `.nup` file: **Game file (.nup)**), then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
    a few minutes.
 3. Press **Play**.
 
