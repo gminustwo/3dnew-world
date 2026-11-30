@@ -94,7 +94,8 @@ void rt_paths_init(void) {
 #ifdef _WIN32
         snprintf(root, sizeof root, "%s", g_exe_dir);
 #elif defined(__linux__)
-        // (the AppImage is read-only): $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default
+        // (the AppImage is read-only): $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default. (A
+        // folder set up beside the AppImage came as LARECOMP_DATA_ROOT: runtime/platform/linux.c plat_init.)
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
         if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/3dworldrecomp", xdg);
         else snprintf(root, sizeof root, "%s/.local/share/3dworldrecomp", home && *home ? home : "/tmp");
