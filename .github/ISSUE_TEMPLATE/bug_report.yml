@@ -1,0 +1,105 @@
+name: Bug report
+description: Something crashes, freezes, looks wrong, sounds wrong or doesn't respond.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! A few details make a problem much quicker to find and fix. One problem per issue, please.
+        **Attach the log of the run where the problem happened**: a bug report can't be sent without it. "Log" below says which file it is and where.
+
+  - type: input
+    id: version
+    attributes:
+      label: 3DWorldRecomp version
+      description: In the lower right corner of the start screen, e.g. "Version 1.0.0", and on the log's first line ("[version] 3DWorldRecomp v1.0.0").
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: game_version
+    attributes:
+      label: Game version
+      description: Your Super Mario 3D World + Bowser's Fury files' version (on the start screen under "Game files ready", and in the log's "[game] version" line).
+      options:
+        - 1.2.2 (updated)
+        - 1.0.0 (the cartridge's, no updates)
+        - I don't know
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows (the release zip)
+        - Steam Deck (the AppImage)
+        - Linux desktop, x86_64 (the AppImage)
+        - Built from source
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw or heard, and what you expected instead.
+      placeholder: "The game froze for a few seconds when I went into the pipe, and the sound stuttered."
+    validations:
+      required: true
+
+  - type: textarea
+    id: where
+    attributes:
+      label: Where, and how to make it happen
+      description: Super Mario 3D World or Bowser's Fury, the world and course (or the menu, map, cutscene or start screen), and the moment. Does it happen every time? The steps to get there help a lot.
+      placeholder: |
+        World 1-1 (Super Bell Hill), the first warp pipe. Every time.
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (required)
+      description: |
+        **A bug report needs the log of the run where the problem happened.** 3DWorldRecomp writes it to `3dworldrecomp.log`. Each start of 3DWorldRecomp renames the last one to `3dworldrecomp.previous.log` and begins a new `3dworldrecomp.log`, so:
+        - if you haven't started 3DWorldRecomp since the problem, attach `3dworldrecomp.log`
+        - if you started it once since, attach `3dworldrecomp.previous.log`
+        - after a second start, the log of the problem is gone: next time, copy it somewhere before you start 3DWorldRecomp again
+
+        Drag it into this box. Both are in 3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder opens it):
+        - **Windows**: next to `3dworldrecomp.exe`
+        - **Steam Deck / Linux**: `~/.local/share/3dworldrecomp`
+
+        It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame rate, and how the run ended (a crash, a freeze, the GPU lost). It shows the folders 3DWorldRecomp uses, which can include your user name.
+      placeholder: "Drop 3dworldrecomp.log (or 3dworldrecomp.previous.log) here"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Your controller (and whether you start 3DWorldRecomp through Steam, RecompLauncher or another launcher), your display and the aspect ratio you play at, the frame rate, mods or a texture pack, your PC's CPU and graphics card.
+      placeholder: "DualSense over Bluetooth, started from Steam; 3440x1440, 21:9, 120 FPS; no mods; Ryzen 7 7800X3D, RX 7900 XT"
+
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots, video or a capture
+      description: |
+        For anything you can see, a screenshot or a short clip (drag it in) shows it best. For a graphics problem, press **F9** at the spot: it saves a capture of that frame in `build/f9_<frame>/` in 3DWorldRecomp's folder; zip it up and drag it in. A zip of your `save` folder (in the same folder) helps too.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I'm playing my own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch, version 1.0.0 or 1.2.2
+          required: true
+        - label: The log I attached is from the run where the problem happened, not from a later start of 3DWorldRecomp (if I started it again since, I attached 3dworldrecomp.previous.log)
+          required: true
+        - label: I looked at the open issues, and this one isn't there yet

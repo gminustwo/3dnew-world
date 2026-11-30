@@ -1,0 +1,220 @@
+# 3DWorldRecomp
+
+[![release](https://img.shields.io/github/v/release/gminustwo/3dnew-world?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/3dnew-world/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/gminustwo/3dnew-world/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/3dnew-world/releases)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/rengar1)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rengar12707)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
+
+**3DWorldRecomp** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows and Linux,
+including the Steam Deck. The game's code is statically recompiled; its graphics run on Vulkan.
+
+Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
+
+> [!NOTE]
+> **No game files are included.** You need your own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch,
+> version **1.0.0** (the cartridge's) or **1.2.2** (updated), dumped from your own console. Nothing from the game is in
+> this repository or in the release downloads; the game is recompiled on your PC from your files the first time you
+> set it up.
+
+> [!IMPORTANT]
+> **Bug reports:**
+>
+> Use the **Bug report** form on [Issues](https://github.com/gminustwo/3dnew-world/issues/new/choose) and attach the
+> log of the run where the problem happened: `3dworldrecomp.log`, or `3dworldrecomp.previous.log` if you've started
+> 3DWorldRecomp again since. [Reporting a problem](#reporting-a-problem) says where it is on each platform.
+
+## Features
+
+- Super Mario 3D World and Bowser's Fury, game versions 1.0.0 and 1.2.2
+- 60, 90, 120 or 144 frames per second (F1 menu, Video tab: Frame rate). The game itself still runs at its own 60
+  steps a second, so its speed, physics and timing stay the Switch's: the frames in between show the camera and the
+  characters partway to the next step
+- Any resolution up to 8K, with Eden's scaling filters (bilinear, nearest neighbor, bicubic, Gaussian, Lanczos, area)
+  and AMD FSR 1 with a sharpness setting; SMAA or FXAA anti-aliasing; anisotropic texture filtering; V-Sync off,
+  mailbox, FIFO or FIFO relaxed; an option to keep the GPU at its full clock speed
+- Ultrawide and any aspect ratio: the world fills the screen, and the HUD, menus and speech bubbles are placed for
+  it, not stretched (Original 16:9 is an option)
+- Field of view (F1 menu, Gameplay tab)
+- Local co-op for up to four players: each controller after the first is the next player. The controller you play
+  with is player 1, even when another one is connected
+- Online co-op: the game's Local Wireless Play carried over the internet. One player hosts (the router's port is
+  opened for them), the others join by address (F1 menu, Gameplay tab: Online co-op)
+- Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
+  360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
+  on player 1's controller, no figure needed
+- Motion controls: your controller's gyro is the game's motion sensor (hold R and the touch cursor follows where you
+  point), also through Steam Input; or the left stick moves the cursor
+- Rumble with a strength setting, and HD rumble: the game's own two-tone vibration on a Switch Pro Controller,
+  a single Joy-Con or a DualSense over USB
+- The game's button prompts drawn for your controller - Xbox, PlayStation, Switch or keyboard - in the game's style
+- 5.1 and 7.1 surround sound: the game's own 5.1 mix on as many speakers as your output has
+- Emulator mods (F1 menu, Mods tab): game file (RomFS) mods made for Ryujinx / yuzu or a modded Switch, and
+  Atmosphere cheat files; texture mods (PNG or DDS) and a texture dump to make them from
+- Save import: the start screen lists the saves Ryujinx, yuzu, suyu, Sudachi, Citron, Eden and torzu keep on this
+  computer
+- Shaders built on the start screen before the game starts, so nothing hitches the first time it's drawn
+- The start screen shows the game's own title pictures (from your files) and checks for updates
+- Report a bug from inside 3DWorldRecomp (F1 menu: Report a bug): your answers and the log go to
+  [Issues](https://github.com/gminustwo/3dnew-world/issues) under your own GitHub account
+
+## Requirements
+
+- **Windows:** Windows 10 or 11, 64-bit
+- **Linux:** a 64-bit x86 distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, SteamOS on
+  the Steam Deck, ...)
+- A graphics card with a Vulkan 1.3 driver (any current NVIDIA, AMD or Intel driver; on Linux, Mesa's RADV / ANV or
+  NVIDIA's). A 64-bit x86 CPU with SSE4.2; AVX2 (2013 or newer) runs the game code faster
+- 8 GB of RAM (16 GB recommended), and about 4 GB of disk once set up (the game files and the recompiled game),
+  plus about 1 GB while the setup builds the game's code
+- Your own Super Mario 3D World + Bowser's Fury game files, version 1.0.0 or 1.2.2, **extracted**: a folder holding
+  `exefs` and `romfs` (extract both from your own dump with your usual Switch tools; for 1.2.2, with the update
+  applied). 3DWorldRecomp never asks for keys.
+
+## Getting started
+
+### Windows
+
+1. Download `3DWorldRecomp-v1.0.0-windows.zip` from [Releases](https://github.com/gminustwo/3dnew-world/releases)
+   and extract it somewhere you can write to (e.g. Documents or a games folder - not Program Files).
+2. Run `3dworldrecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
+   `romfs`, then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
+   a few minutes.
+3. Press **Play**.
+
+Everything 3DWorldRecomp writes - game files, saves, settings (`3dworldrecomp.ini`), logs - stays in its own folder,
+apart from a short note of where that folder is (`%LOCALAPPDATA%\3DWorldRecomp\copies.txt`) so that newer versions
+find it.
+
+### Linux
+
+1. Download `3DWorldRecomp-v1.0.0-linux-x86_64.AppImage` from
+   [Releases](https://github.com/gminustwo/3dnew-world/releases) and make it executable (`chmod +x`, or in your file
+   manager: Properties -> Permissions -> executable).
+2. Run it. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`, **Set up**, then
+   **Play**.
+
+Everything it writes goes to `~/.local/share/3dworldrecomp`. If the AppImage won't start with a FUSE error, install
+your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
+
+### Steam Deck
+
+1. In Desktop Mode, put the AppImage in your home folder (e.g. `~/Games/3DWorldRecomp/`), right-click it ->
+   Properties -> Permissions -> "Is executable", and copy your game files (the folder with `exefs` and `romfs`) onto
+   the Deck or its SD card.
+2. Run the AppImage, choose the game folder and **Set up** (once; it takes a while on the Deck). Do this in Desktop
+   Mode: the file picker is a desktop file dialog.
+3. Add it to Steam: Games -> Add a Non-Steam Game to My Library -> Browse (set the file type to "All Files") -> the
+   AppImage. It then starts from Game Mode.
+
+### Updating
+
+The start screen checks for a new version and offers it: **UPDATE TO ...** under PLAY. On Windows and with the
+AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
+keep working - and 3DWorldRecomp restarts by itself. Your game files, saves and settings stay; if the new version
+needs the game code built again, the start screen does that from the game files already there. The check only asks
+GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates).
+
+### Starting from a launcher (Playnite, Steam, ...)
+
+Two arguments start 3DWorldRecomp without its start screen, for a game launcher's shortcut (Playnite: the game's
+Actions; Steam: Properties -> Launch Options; the AppImage takes them too): `--play` builds the shaders and goes
+straight into the game; `--preload-shaders` does the same. Until the game files are set up, both open the start
+screen as usual.
+
+**3DWorldRecomp's own menu** (graphics, controls, audio, cheats, quitting): **F1**, or on a controller both sticks
+pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
+
+## Reporting a problem
+
+The quickest way is from 3DWorldRecomp itself: **Report a bug** in the F1 menu (or in Settings on the start screen)
+asks the form's questions, fills in your setup, and sends the report to
+[Issues](https://github.com/gminustwo/3dnew-world/issues) with the log of the run you pick - this run's, or the run
+before's after a crash. You sign in with your GitHub account (a code to enter at github.com/login/device), so the
+report is yours: GitHub tells you of replies, and you can add screenshots there. In the log it sends, your home folder
+is written as `~` (`%USERPROFILE%` on Windows).
+
+Or open an issue on the [Issues](https://github.com/gminustwo/3dnew-world/issues/new/choose) page and pick **Bug
+report** (or **Feature request** for an idea): the form asks for what helps. Please check the open issues first, and
+report one problem per issue. What to have at hand:
+
+- **The version**: in the lower right corner of the start screen, e.g. "Version 1.0.0", and your game's version (1.0.0
+  or 1.2.2, under the start screen's status). A newer version may already fix it: the start screen offers it.
+- **What happened and where**: the world and course (or the menu, map, cutscene or start screen), the moment, whether
+  it happens every time, and how to get there.
+- **The log (required)**: a bug report needs the log of the run where the problem happened. 3DWorldRecomp writes it to
+  `3dworldrecomp.log`, and each start renames the last one to `3dworldrecomp.previous.log` and begins a new one. So if
+  you started 3DWorldRecomp again after the problem, attach `3dworldrecomp.previous.log`; after a second start the log
+  of the problem is gone, so copy it somewhere before you play again. Drag it into the issue. Both are in
+  3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder):
+  - Windows: next to `3dworldrecomp.exe`
+  - Linux and Steam Deck: `~/.local/share/3dworldrecomp`
+
+  It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame
+  rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DWorldRecomp uses,
+  which can include your user name.
+- **Your setup**: the controller (and whether you start 3DWorldRecomp through Steam or another launcher), your display,
+  aspect ratio and frame rate, mods or a texture pack, your CPU and graphics card.
+- **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it
+  saves a capture of that frame in `build/f9_<frame>/` in 3DWorldRecomp's folder (zip it up).
+- **Your save** can help too: zip up the `save` folder, in the same folder.
+
+## Credits
+
+- 3DWorldRecomp is built on [PrimeRecomp](https://github.com/gminustwo/primerecomp) (MIT), itself a fork of
+  [LAS Recomp](https://github.com/peiikai/LASRecomp) (MIT).
+- The high frame rates and the Wii U movement and 360-degree movement options follow
+  [Super3D](https://github.com/vfjoo888/Super3D) (MIT, copyright vfjoo888: `third_party/super3d/LICENSE`), whose hooks
+  and the game's structure layouts they use.
+- The scaling filters follow the [Eden](https://git.eden-emu.dev/eden-emu/eden) emulator's.
+
+## Legal
+
+3DWorldRecomp is a fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. *Super Mario 3D World*,
+*Bowser's Fury* and *Mario* are trademarks of Nintendo. No game files, game code, assets or fonts are included - not
+in this repository and not in release builds. You must provide your own legally obtained copy of the game.
+
+## License
+
+3DWorldRecomp's code - LAS Recomp's, PrimeRecomp's and the changes made for Super Mario 3D World + Bowser's Fury - is
+open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT), Vulkan
+Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
+Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
+(MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 font (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
+(LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
+LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
+listed below (Unicorn is under the GPL: the helper is a separate program the setup runs, and its sources are this
+repository plus Unicorn's published sources). The license covers 3DWorldRecomp's code only - it grants nothing for
+Nintendo's game, which you must supply yourself.
+
+### Source code of bundled third-party components
+
+The Windows release includes these components; their source code for the exact versions shipped is available here:
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| FFmpeg (LGPL configuration: only the codecs the game's movies use) | 9.0.2 | LGPL 2.1+ | https://ffmpeg.org/releases/ |
+| SDL 3 | @SDL_WIN@ | zlib | https://github.com/libsdl-org/SDL/releases/tag/release-@SDL_WIN@ |
+| shaderc (GLSL to SPIR-V) | @SHADERC_WIN@ | Apache 2.0 | https://github.com/google/shaderc |
+| libiconv (used by SDL 3) | @ICONV_WIN@ | LGPL 2.1+ | https://ftp.gnu.org/pub/gnu/libiconv/ |
+| GCC runtime: libgcc, libstdc++ | @GCC_WIN@ | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |
+| winpthreads (mingw-w64) | @WINPTHREADS_WIN@ | MIT / BSD | https://www.mingw-w64.org/ |
+| Zig (builds the game code during setup; includes LLVM, Clang, LLD) | 0.17.0 | MIT; LLVM: Apache 2.0 with LLVM exceptions | https://ziglang.org/download/0.17.0/zig-0.17.0.tar.xz |
+| PyInstaller (packs the game code generator) | 6.22.3 | GPL 2.0+ with bootloader exception | https://github.com/pyinstaller/pyinstaller/releases/tag/v6.22.3 |
+| CPython (game code generator) | @PY_WIN@ | PSF | https://github.com/python/cpython |
+| Capstone (game code generator) | 5.0.9 | BSD 3-clause | https://pypi.org/project/capstone/5.0.9/ |
+| Unicorn (game code generator) | 2.1.4 | GPL 2.0 (Python bindings: BSD) | https://pypi.org/project/unicorn/2.1.4/, https://github.com/unicorn-engine/unicorn |
+| python-lz4 (game code generator; includes LZ4) | 4.4.5 | BSD 3-clause; LZ4: BSD 2-clause | https://pypi.org/project/lz4/4.4.5/ |
+| Baloo 2 font (SemiBold) | 1.640 | SIL OFL 1.1 | https://github.com/EkType/Baloo2 |
+| SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
+| miniz (its inflater, built in) | 3.1.2 | MIT | https://github.com/richgel999/miniz |
+| AMD FSR SDK runtime: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` (AMD's signed binaries; FSR 3 / 4) | 2.4.0 | AMD's license (binary redistribution; `AMD-FSR-LICENSE.md`) | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0 (`tools/fetch_ffx.sh`) |
+
+The build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_windows.sh`
+and `tools/3dwgen.spec`. The Windows build takes SDL 3, shaderc, libiconv and the compiler runtime from MSYS2's
+UCRT64 packages (https://packages.msys2.org, which links each package's source).
+
+The Linux AppImage bundles the same kinds of components (SDL 3, the same LGPL FFmpeg configuration, shaderc, Zig and
+the game code generator helper with CPython, PyInstaller, Capstone, Unicorn and python-lz4, and the Baloo 2 font),
+built by `tools/linux/build_deps.sh` and `tools/linux/gen_helper.sh`. The C / C++ runtime (glibc, libstdc++), the
+Vulkan loader and the GPU drivers are the system's and are not bundled.
