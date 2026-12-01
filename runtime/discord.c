@@ -1,16 +1,17 @@
-// Discord status ("Rich Presence", issue #96): the player's Discord profile says they're playing, where Samus is and
-// the share of items found ("Phendrana Drifts", "Items 47%"), and for how long, as games with Discord's own SDK do.
+// Discord status ("Rich Presence"): the player's Discord profile says they're playing, where - the course in the
+// game's own words ("World 1-3: Mount Beanpole", "Lake Lapcat"), the world map, an online room - and for how long, as
+// games with Discord's own SDK do.
 //
 // Only the Discord app on this computer is talked to, through its local IPC endpoint: \\.\pipe\discord-ipc-N on
 // Windows; a Unix socket discord-ipc-N in $XDG_RUNTIME_DIR, $TMPDIR or /tmp on Linux and macOS (also where the Flatpak
 // and Snap Discords and Vesktop put theirs). Each frame is an opcode and a length (two little-endian u32s), then JSON:
 // a handshake with the application id, then SET_ACTIVITY commands; the app answers PINGs. Nothing goes out to the
 // network from here. Without the app running it looks again every 20 s. Gameplay tab "Discord status" turns it off,
-// and the status is cleared at once. Not on Android (no Discord app endpoint), nor in scripted test runs.
+// and the status is cleared at once. Not on Android (no Discord app endpoint), nor in scripted test runs
+// (LARECOMP_DISCORD_DRYRUN=1 logs what it would say there, without the app).
 //
-// What the status says (status_now): the start screen, the game's title menus, or in a game the world and the item
-// percentage (runtime/hle/playlog.c playlog_presence). Discord takes 5 updates in 20 s: a change goes out at most
-// every 5 s, the latest one winning.
+// What the status says (status_now): the start screen, or the game's place (runtime/hle/presence.c game_presence).
+// Discord takes 5 updates in 20 s: a change goes out at most every 5 s, the latest one winning.
 #include "discord.h"
 
 #include <stdatomic.h>
@@ -248,18 +249,29 @@ static void json_escape(char *out, size_t cap, const char *s) {
 
 // ------------------------------------------------------------------ the status
 extern int g_start_screen;  // (runtime/hle/game.c)
-bool playlog_presence(char *world, size_t cap, int *items_pct);  // (runtime/hle/playlog.c)
+bool game_presence(char *details, size_t dcap, char *state, size_t scap);  // (runtime/hle/presence.c)
 const char *rt_version(void);  // (runtime/ui/launcher.mm)
 
 static void status_now(char *details, char *state, size_t cap) {
-    char world[96];
-    int pct = -1;
     state[0] = 0;
     if (g_start_screen) snprintf(details, cap, "Start screen");
-    else if (playlog_presence(world, sizeof world, &pct)) {
-        snprintf(details, cap, "%s", world);
-        if (pct >= 0) snprintf(state, cap, "Items %d%%", pct);
-    } else snprintf(details, cap, "Main menu");
+    else if (!game_presence(details, cap, state, cap)) snprintf(details, cap, "Title screen");  // (nothing loaded yet)
+}
+
+// (test runs: LARECOMP_DISCORD_DRYRUN=1 - each change of what the status would say, logged; the app isn't touched)
+static void *dryrun_thread(void *arg) {
+    (void)arg;
+    char details[128], state[128], last[260] = "", now[260];
+    for (;;) {
+        status_now(details, state, sizeof details);
+        snprintf(now, sizeof now, "%s%s%s", details, *state ? " | " : "", state);
+        if (strcmp(now, last)) {
+            LOG("[discord] (dry run) status: %s\n", now);
+            snprintf(last, sizeof last, "%s", now);
+        }
+        nap(250);
+    }
+    return NULL;
 }
 
 static bool send_status(const char *details, const char *state, long long start_ms, int nonce) {
@@ -384,6 +396,8 @@ void discord_start(void) {
     // (scripted test runs leave the player's Discord alone, unless a test names an application)
     if ((getenv("LARECOMP_INPUT") || getenv("LARECOMP_HIDDEN")) && !getenv("LARECOMP_DISCORD_APP_ID")) {
         g_state = ST_TEST;
+        pthread_t t;
+        if (getenv("LARECOMP_DISCORD_DRYRUN") && pthread_create(&t, NULL, dryrun_thread, NULL) == 0) pthread_detach(t);
         return;
     }
     if (!*app_id()) LOG("[discord] no Discord application in this build: no Discord status\n");

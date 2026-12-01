@@ -3,6 +3,7 @@
 // (tools/patches.py; runtime/hle/smooth.c has the game's step, its frames and its cameras). What isn't found yet
 // gets the neutral answer: never "in play", no cutscene skipping.
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,16 @@ int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before 
 // (SingleModeOceanStage). A "...Zone" is an area inside a course; Bowser's Fury streams its "...Island"s as the player
 // nears them, so those don't change it. ("-": nothing loaded yet)
 static char g_stage[64] = "-", g_last[64];
+static char g_area[64];  // the last "...Zone" loaded since the level (a few courses are zones: the slot rooms)
+static pthread_mutex_t g_place_lock = PTHREAD_MUTEX_INITIALIZER;  // (the Discord status reads them on its thread)
 const char *game_level_name(void) { return g_stage; }
+// (runtime/hle/presence.c: the Discord status)
+void game_place(char *level, size_t ln, char *area, size_t an) {
+    pthread_mutex_lock(&g_place_lock);
+    snprintf(level, ln, "%s", g_stage);
+    snprintf(area, an, "%s", g_area);
+    pthread_mutex_unlock(&g_place_lock);
+}
 void game_stage_file(const char *path) {
     const char *p = strstr(path, "StageData/");
     if (!p) return;
@@ -35,15 +45,21 @@ void game_stage_file(const char *path) {
     snprintf(g_last, sizeof g_last, "%s", name);
     size_t n = strlen(name);
     bool level = n > 5 && !strcmp(name + n - 5, "Stage") && strncmp(name, "Demo", 4);
-    if (level) {
-        snprintf(g_stage, sizeof g_stage, "%s", name);
-        LOG("[state] loaded level %s\n", name);
-    } else {
-        LOG("[state] loaded %s %s (in %s)\n", n > 4 && !strcmp(name + n - 4, "Zone") ? "area" : "stage file", name,
-            g_stage);
-    }
+    bool zone = n > 4 && !strcmp(name + n - 4, "Zone");
+    pthread_mutex_lock(&g_place_lock);
+    if (level) snprintf(g_stage, sizeof g_stage, "%s", name), g_area[0] = 0;
+    else if (zone) snprintf(g_area, sizeof g_area, "%s", name);
+    pthread_mutex_unlock(&g_place_lock);
+    if (level) LOG("[state] loaded level %s\n", name);
+    else LOG("[state] loaded %s %s (in %s)\n", zone ? "area" : "stage file", name, g_stage);
 }
-RT_ON_RESET(stage_reset) { snprintf(g_stage, sizeof g_stage, "-"); g_last[0] = 0; }
+RT_ON_RESET(stage_reset) {
+    pthread_mutex_lock(&g_place_lock);
+    snprintf(g_stage, sizeof g_stage, "-");
+    g_area[0] = 0;
+    pthread_mutex_unlock(&g_place_lock);
+    g_last[0] = 0;
+}
 
 // Frame rate: the frames presented per second. 3D World steps its simulation once a frame (Bowser's Fury's open
 // field presents every other vsync: 30), so more frames than 60 are drawn between its steps (runtime/hle/smooth.c);
