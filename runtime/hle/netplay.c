@@ -1537,6 +1537,14 @@ void netplay_status(char *out, size_t n) {
     pthread_mutex_unlock(&g_net);
 }
 
+// For the Discord status (runtime/hle/presence.c): the systems in the room this one hosts or is in, 0 outside one
+int netplay_room_members(void) {
+    pthread_mutex_lock(&g_net);
+    int m = (g_hosting && L.state == ST_AP_CREATED) || L.state == ST_STATION_CONNECTED ? L.info.ldn.node_count : 0;
+    pthread_mutex_unlock(&g_net);
+    return m;
+}
+
 RT_ON_RESET(netplay_reset) {
     pthread_mutex_lock(&g_net);
     host_close(), member_close();

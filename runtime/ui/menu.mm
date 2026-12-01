@@ -762,8 +762,10 @@ extern "C" const char *motion_direct(void);
 extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
-// Gameplay (runtime/hle/motion.c, smooth.c), live. (PrimeRecomp's cutscene skipping, Discord status and suit colors
-// aren't shown: their hooks are Metroid Prime's, and 3D World's aren't found yet)
+extern "C" const char *discord_status_text(void);  // runtime/discord.c
+
+// Gameplay (runtime/hle/motion.c, smooth.c), live. (PrimeRecomp's cutscene skipping and suit colors aren't shown:
+// their hooks are Metroid Prime's, and 3D World's aren't found yet)
 static void tab_gameplay(void) {
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
     opt_section("Camera");
@@ -825,6 +827,15 @@ static void tab_gameplay(void) {
                                   "Copies your internet address and port - what your friends enter as \"Host to join\" "
                                   "- to the clipboard. It isn't shown here, so it stays out of screenshots and videos."))
             SDL_SetClipboardText(addr);
+    }
+    opt_section("Discord");
+    {   // (runtime/discord.c; the words: runtime/hle/presence.c)
+        char d[700];
+        snprintf(d, sizeof d,
+                 "Your Discord profile shows that you're playing and where - the course (\"World 1-3: Mount "
+                 "Beanpole\"), the world map, Bowser's Fury's Lake Lapcat, an online co-op room - and for how long. "
+                 "Only the Discord app on this computer is told.\n\nNow: %s", discord_status_text());
+        opt_toggle("Discord status", &g_settings.discord, true, d);
     }
     opt_end();
 }
