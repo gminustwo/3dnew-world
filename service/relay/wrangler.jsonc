@@ -1,0 +1,32 @@
+// The online co-op room service (README.md). Secrets (never here): TURN_KEY_ID, TURN_API_TOKEN, ANALYTICS_TOKEN,
+// ACCOUNT_ID - set with `npx wrangler secret put <NAME>`.
+{
+  "name": "relay",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "Room" },
+      { "name": "DIRECTORY", "class_name": "Directory" },
+      { "name": "BUDGET", "class_name": "Budget" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room", "Directory", "Budget"] }],
+  "ratelimits": [
+    { "name": "ADMIT", "namespace_id": "31001", "simple": { "limit": 20, "period": 60 } },
+    { "name": "LOOK", "namespace_id": "31002", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "triggers": { "crons": ["17 * * * *"] },
+  "vars": {
+    // the games served (title ids): Super Mario 3D World + Bowser's Fury
+    "GAMES": "010028600ebda000",
+    "PROTO": "1",
+    "CREATE_LIMIT": "500",
+    "TURN_LIMIT": "2000",
+    "TURN_TTL": "21600",
+    "TURN_ENABLED": "true",
+    "GUARD_GB": "900"
+  }
+}
