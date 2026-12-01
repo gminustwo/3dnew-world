@@ -15,7 +15,7 @@
 #include "rt.h"
 
 static const GameLibTables *g_tables;
-static char g_error[256];
+static char g_error[512];  // (the Android messages say what to do: up to ~350 characters)
 
 // The library's id file (<library>.id, written next to it by the build): its GAMELIB_ID, read without loading it - with
 // "-v2" after it for one built for x86-64-v2, which a CPU without AVX2 needs, and the game version of the files in
@@ -124,9 +124,12 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
     static bool tried;
     if (!tried) {
         tried = true;
-#ifdef __ANDROID__  // (no start screen setup on a phone yet: the library is built on a computer, docs/android.md)
-        snprintf(g_error, sizeof g_error, "the game code hasn't been copied over: build 3dwgame.so on a computer and "
-                 "put it in %s with the game files (docs/android.md, tools/android/deploy.sh)", game_dir);
+#ifdef __ANDROID__  // (no setup on a phone: the computer version's Build for Android makes it, docs/android.md)
+        // (one line: the error box shows the log's last FATAL line - runtime/platform/posix.c plat_fatal_notice)
+        snprintf(g_error, sizeof g_error, "the game isn't on this phone yet. On a computer, open 3DWorldRecomp (the "
+                 "same version as this app) with your game set up, and choose Settings > Prelaunch > Build for Android. "
+                 "Then copy the \"extracted\" folder it makes into Android/data/io.github.sm3dwrecomp/files on this "
+                 "phone, and open 3DWorldRecomp again.");
 #else
         snprintf(g_error, sizeof g_error, "the game code hasn't been built: set up the game files on the start screen");
 #endif
@@ -137,7 +140,14 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             if (!exists(c[i])) continue;
             bool given = i == 0 && env && *env;  // LARECOMP_GAME_LIB: loaded as given, the library's own id decides
             if (!given && !id_matches(c[i], game_dir)) {
+#ifdef __ANDROID__  // (another version of the app's, or game files of the other game version copied over it)
+                snprintf(g_error, sizeof g_error, "the game code on this phone doesn't match this app or these game "
+                         "files. On a computer, use the same version as this app: Settings > Prelaunch > Build for "
+                         "Android, then copy the \"extracted\" folder it makes into "
+                         "Android/data/io.github.sm3dwrecomp/files on this phone again.");
+#else
                 snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+#endif
                 continue;
             }
             g_tables = open_lib(c[i]);

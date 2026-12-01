@@ -2,7 +2,8 @@
 # tools/android/apk.sh: build/android/3DWorldRecomp-<version>-android.apk - the runtime (make PLATFORM=android) with its
 # libraries (tools/android/build_deps.sh) and SDL's Java activity, packaged by Gradle (android/, which Android Studio
 # opens too). No game code inside: like the PC builds, the game code library is built from the player's own game files
-# (make PLATFORM=android build/android/build/3dwgame.so, for now on a PC) and copied to the device with the game files.
+# - on a computer, by its start screen's Build for Android (runtime/gamebuild.c gamebuild_run_android) or by
+# make PLATFORM=android build/android/build/3dwgame.so - and copied to the device with the game files.
 # Uses Android Studio's SDK / NDK / JDK, or setup_sdk.sh's under build/android (tools/android/env.sh). Run from an
 # MSYS2 shell on Windows.
 set -euo pipefail

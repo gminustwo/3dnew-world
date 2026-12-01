@@ -21,6 +21,27 @@
 #ifndef GAMELIB_SHARED
 #define GAMELIB_SHARED "-shared"
 #endif
+// ... and Android's (gamebuild_run_android): `make PLATFORM=android`'s id and flags, also from the Makefile
+#ifndef GAMELIB_ID_ANDROID
+#define GAMELIB_ID_ANDROID "dev"
+#endif
+#ifndef GAMELIB_CFLAGS_ANDROID
+#define GAMELIB_CFLAGS_ANDROID "-O1 -fno-strict-aliasing -fvisibility=hidden -DGUEST_WINDOW=0x1000000000ull"
+#endif
+#define ANDROID_WINDOW 0x1000000000ull  // (rt.h GUEST_WINDOW on Android)
+// zig has no headers of Android's C library (bionic): the game code is compiled against its musl ones, which declare
+// the same for what it uses (string.h, math.h, fenv.h; no thread-locals, no C library structures - the library's
+// imports are checked against the NDK build's: docs/android.md). Outline atomics would need compiler-rt's helpers
+// inside the library: off (load / store-exclusive loops, as on any ARMv8). No debug info (zig cc's default has it:
+// 500 MB instead of 100 to copy to the phone, and slower to build).
+static const char *const ANDROID_CC_FLAGS[] = {"-target", "aarch64-linux-musl", "-fPIC", "-mno-outline-atomics", "-g0"};
+
+// What's built: this machine's own game code (gamebuild_run), or the Android app's (gamebuild_run_android)
+typedef struct {
+    bool android;
+    const char *lib_name, *id;  // the library's file name; its id (-DGAMELIB_ID, the .id file)
+    struct { const char *name; uint64_t base; } mods[GAME_NMODULES];
+} Target;
 
 #ifdef _WIN32
 #define SEP "\\"
@@ -122,9 +143,10 @@ static bool find_tools(Tools *t) {
     memset(t, 0, sizeof *t);
     const char *e = getenv("LARECOMP_GEN");
     if (e && *e) snprintf(t->gen, sizeof t->gen, "%s", e);
+    // (gen_window.py: gen.py for any guest window - this machine's, as gen.py, or Android's; 3dwgen is frozen from it)
     else if (!rt_resource("3dwgen" SEP "3dwgen" PLAT_EXE_SUFFIX, NULL, t->gen, sizeof t->gen) &&
              !(rt_resource(NULL, "tools/" PLAT_VENV_PYTHON, t->gen, sizeof t->gen) &&
-               rt_resource(NULL, "tools/gen.py", t->gen_script, sizeof t->gen_script)))
+               rt_resource(NULL, "tools/gen_window.py", t->gen_script, sizeof t->gen_script)))
         return false;
     e = getenv("LARECOMP_CC");
     if (e && *e) snprintf(t->cc, sizeof t->cc, "%s", e);
@@ -274,14 +296,20 @@ static void add_cflags(Args *a, const Tools *t) {
     }
 }
 
-static PlatProc start_compile(const Tools *t, const Unit *u) {
+static PlatProc start_compile(const Tools *t, const Target *tg, const Unit *u) {
     Args a = {0};
     compiler(&a, t);
-    add_cflags(&a, t);
-    char inc[1200];
+    if (tg->android) {
+        for (size_t i = 0; i < sizeof ANDROID_CC_FLAGS / sizeof *ANDROID_CC_FLAGS; i++) add(&a, ANDROID_CC_FLAGS[i]);
+        add_split(&a, GAMELIB_CFLAGS_ANDROID);
+    } else {
+        add_cflags(&a, t);
+    }
+    char inc[1200], id[64];
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);
-    add(&a, "-DGAMELIB_ID=\"" GAMELIB_ID "\"");
+    snprintf(id, sizeof id, "-DGAMELIB_ID=\"%s\"", tg->id);
+    add(&a, id);
     add(&a, "-c");
     static int flaky = -1;  // (test) LARECOMP_GAMEBUILD_FLAKY=1: each file's first compile fails (the retry)
     if (flaky < 0) flaky = getenv("LARECOMP_GAMEBUILD_FLAKY") != NULL;
@@ -293,8 +321,78 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
     return p;
 }
 
+// ------------------------------------------------------------------ linking for Android
+// The library is linked by zig's own lld against two empty stand-ins made here: "libmain.so" (the app's runtime -
+// `make PLATFORM=android` links the game code against the real one, which is where the runtime functions it calls
+// are found when the app loads it) and Android's "libc.so". Only their names go into the library (as what it needs);
+// its other symbols are left to be found there when the app loads it.
+static bool android_stubs(const Tools *t, const char *work) {
+    char src[1100], obj[1100], log[1100];
+    snprintf(src, sizeof src, "%s" SEP "stub.c", work);
+    snprintf(obj, sizeof obj, "%s" SEP "stub.o", work);
+    snprintf(log, sizeof log, "%s" SEP "stub.log", work);
+    FILE *f = fopen(src, "wb");
+    if (!f) return false;
+    fputs("typedef int stub_unused;\n", f);  // (an empty translation unit: an object with no symbols)
+    fclose(f);
+    Args a = {0};
+    compiler(&a, t);
+    add(&a, "-target");
+    add(&a, ANDROID_CC_FLAGS[1]);
+    add(&a, "-c");
+    add(&a, src);
+    add(&a, "-o");
+    add(&a, obj);
+    PlatProc p = spawn(a.v, log);
+    args_free(&a);
+    bool ok = p && wait_for(p) == 0;
+    static const char *const names[][2] = {{"libmain.so", "stub_main.so"}, {"libc.so", "stub_c.so"}};
+    for (int i = 0; i < 2 && ok; i++) {
+        char out[1100];
+        snprintf(out, sizeof out, "%s" SEP "%s", work, names[i][1]);
+        add(&a, t->cc);
+        add(&a, "ld.lld");
+        add(&a, "-shared");
+        add(&a, "-soname");
+        add(&a, names[i][0]);
+        add(&a, "-o");
+        add(&a, out);
+        add(&a, obj);
+        p = spawn(a.v, log);
+        args_free(&a);
+        ok = p && wait_for(p) == 0;
+    }
+    if (!ok) {
+        char last[300];
+        log_tail(log, last, sizeof last);
+        LOG("[gamebuild] for Android: the stand-in libraries failed: %s\n", last);
+    }
+    return ok;
+}
+
+// The link itself, as the NDK's clang links it for Android 11+ (API 30): bound at load, read-only after relocation,
+// GNU hash, 16 KB pages (Android 15's), relative relocations packed (Android's RELR tags, API 28+), the unwind table's
+// index (crash backtraces)
+static void android_link_args(Args *a, const Tools *t, const char *work, const char *at, const char *tmp) {
+    static const char *const flags[] = {"-shared", "-z", "now", "-z", "relro", "-z", "noexecstack",
+                                        "--hash-style=gnu", "-z", "max-page-size=16384", "--build-id=sha1",
+                                        "--pack-dyn-relocs=relr", "--use-android-relr-tags", "--eh-frame-hdr"};
+    add(a, t->cc);
+    add(a, "ld.lld");
+    for (size_t i = 0; i < sizeof flags / sizeof *flags; i++) add(a, flags[i]);
+    add(a, "-o");
+    add(a, tmp);
+    add(a, at);
+    char p[1100];
+    snprintf(p, sizeof p, "%s" SEP "stub_main.so", work);
+    add(a, p);
+    snprintf(p, sizeof p, "%s" SEP "stub_c.so", work);
+    add(a, p);
+}
+
 // ------------------------------------------------------------------ the build
-bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
+static bool build(const char *game_dir, const char *out_dir, const Target *tg, const GameBuildOpts *o, char *why,
+                  size_t why_size) {
     uint64_t t0 = plat_now_ns();
     static bool registered;
     if (!registered) registered = true, atexit(end_all);
@@ -303,13 +401,18 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game code builder is missing from this copy of 3DWorldRecomp");
         return false;
     }
-    char work[1100], lib[1100], tmp[1100];
-    snprintf(work, sizeof work, "%s" SEP ".gamebuild", game_dir);
-    snprintf(lib, sizeof lib, "%s" SEP "%s", game_dir, GAMELIB_NAME);
-    snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, ".gamebuild");
-    rt_remove_game_file(game_dir, GAMELIB_NAME);
-    rt_remove_game_file(game_dir, GAMELIB_NAME ".id");
+    if (tg->android && !t.zig) {  // (its linker and its musl headers: LARECOMP_CC's compiler has neither)
+        snprintf(why, why_size, "building for Android needs 3DWorldRecomp's own compiler (zig)");
+        return false;
+    }
+    char work[1100], lib[1100], tmp[1100], idname[64];
+    snprintf(work, sizeof work, "%s" SEP ".gamebuild", out_dir);
+    snprintf(lib, sizeof lib, "%s" SEP "%s", out_dir, tg->lib_name);
+    snprintf(tmp, sizeof tmp, "%s" SEP "%s.tmp", work, tg->lib_name);
+    snprintf(idname, sizeof idname, "%s.id", tg->lib_name);
+    rt_remove_game_file(out_dir, ".gamebuild");
+    rt_remove_game_file(out_dir, tg->lib_name);
+    rt_remove_game_file(out_dir, idname);
     mkdir(work, 0755);
     if (t.zig) {  // its caches in the work folder too (deleted below), not ~/.cache: hundreds of MB, used once
         char zc[1200];
@@ -322,18 +425,17 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         setenv("ZIG_LOCAL_CACHE_DIR", zc, 1);
 #endif
     }
-    LOG("[gamebuild] generator %s%s%s, compiler %s%s, %d jobs\n", t.gen, t.gen_script[0] ? " " : "", t.gen_script,
-        t.cc, t.zig ? " cc" : "", o->jobs);
+    LOG("[gamebuild] %sgenerator %s%s%s, compiler %s%s, %d jobs\n", tg->android ? "for Android (" GAMELIB_ID_ANDROID "): " : "",
+        t.gen, t.gen_script[0] ? " " : "", t.gen_script, t.cc, t.zig ? " cc" : "", o->jobs);
 
     // 1. the generator, every module at once; their finished files are compiled while it goes on
-    static const struct { const char *name; uint64_t base; } mods[] = GAME_MODULES;
     Gen gens[GAME_NMODULES] = {0};
     char base[GAME_NMODULES][24];
     bool ok = true;
     for (int i = 0; i < GAME_NMODULES && ok; i++) {
         Gen *g = &gens[i];
-        g->name = mods[i].name;
-        snprintf(base[i], sizeof base[i], "0x%llx", (unsigned long long)mods[i].base);
+        g->name = tg->mods[i].name;
+        snprintf(base[i], sizeof base[i], "0x%llx", (unsigned long long)tg->mods[i].base);
         g->exit = -1;
         snprintf(g->log, sizeof g->log, "%s" SEP "gen_%s.log", work, g->name);
         snprintf(g->out, sizeof g->out, "%s" SEP "%s", work, g->name);
@@ -347,6 +449,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         add(&a, base[i]);
         add(&a, g->out);
         if (!strcmp(g->name, "sdk")) { add(&a, "--hle"); add(&a, t.hle); }
+        if (tg->android) { add(&a, "--simd"); add(&a, "asm"); }  // (arm64: the guest's FP / SIMD as inline asm)
         g->p = spawn(a.v, g->log);
         args_free(&a);
         if (!g->p) { snprintf(why, why_size, "the game code builder didn't start"); ok = false; }
@@ -406,7 +509,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
 
         // compiles
         while (nrun < jobs && next < units.n) {
-            PlatProc p = start_compile(&t, &units.u[next]);
+            PlatProc p = start_compile(&t, tg, &units.u[next]);
             if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = next++;
             nrun++;
@@ -427,7 +530,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                     u->tries++;
                     LOG("[gamebuild] compiling %s failed (%s), trying again (%d of 4)\n", u->src,
                         crashed ? "the compiler crashed" : last, u->tries);
-                    PlatProc p = start_compile(&t, u);
+                    PlatProc p = start_compile(&t, tg, u);
                     if (p) { run[k].p = p; continue; }
                 }
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, crashed ? "the compiler crashed" : last);
@@ -475,6 +578,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         Args a = {0};
         char at[1200];
         snprintf(at, sizeof at, "@%s", rsp);
+        if (tg->android) {
+            android_link_args(&a, &t, work, at, tmp);
+        } else
 #ifdef _WIN32
         if (t.zig_rt[0]) {  // the linker itself, with the runtime built ahead of time (its flags and libraries: link.rsp)
             char opt[1200];
@@ -500,7 +606,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             add(&a, t.implib);
 #endif
         }
-        PlatProc p = f ? spawn(a.v, log) : 0;
+        // (Android: its stand-in libraries first - android_link_args)
+        PlatProc p = f && (!tg->android || android_stubs(&t, work)) ? spawn(a.v, log) : 0;
         args_free(&a);
         int r = p ? wait_for(p) : 255;
         if (r != 0) {
@@ -516,16 +623,38 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         char idp[1100];
         snprintf(idp, sizeof idp, "%s.id", lib);
         FILE *f = NULL;
-        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) ||
-            fprintf(f, "%s\n", gamebuild_expected_id(game_dir)) < 0) {
+        const char *id = tg->android ? gamebuild_android_id(game_dir) : gamebuild_expected_id(game_dir);
+        if (rename(tmp, lib) != 0 || !(f = fopen(idp, "wb")) || fprintf(f, "%s\n", id) < 0) {
             snprintf(why, why_size, "the game code couldn't be saved");
             ok = false;
         }
         if (f) fclose(f);
     }
     free(units.u);
-    rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
-    LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
+    rt_remove_game_file(out_dir, ".gamebuild");  // the C, the objects, the logs
+    LOG("[gamebuild] %s%s in %.0fs\n", tg->android ? "for Android: " : "", ok ? "done" : "failed",
+        (double)(plat_now_ns() - t0) / 1e9);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;
+}
+
+bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
+    Target tg = {false, GAMELIB_NAME, GAMELIB_ID, GAME_MODULES};
+    return build(game_dir, game_dir, &tg, o, why, why_size);
+}
+
+bool gamebuild_run_android(const char *game_dir, const char *out_dir, const GameBuildOpts *o, char *why,
+                           size_t why_size) {
+    Target tg = {true, "3dwgame.so", GAMELIB_ID_ANDROID, {{"main", ANDROID_WINDOW}, {"sdk", ANDROID_WINDOW + 0x6000000ull}}};
+    mkdir(out_dir, 0755);
+    return build(game_dir, out_dir, &tg, o, why, why_size);
+}
+
+// (as gamebuild_expected_id: the game version after it, "-g1.0.0" for 1.0.0's main - what the Android app expects of
+// these game files, the same function there)
+const char *gamebuild_android_id(const char *game_dir) {
+    static __thread char id[96];
+    int v = game_dir ? gamever_of_dir(game_dir) : GAMEVER_122;
+    snprintf(id, sizeof id, "%s%s%s", GAMELIB_ID_ANDROID, v > 0 ? "-g" : "", v > 0 ? g_game_versions[v].name : "");
+    return id;
 }

@@ -152,8 +152,13 @@ static void base_open(void) {
     } else {
         snprintf(path, sizeof path, "%s.bin", g_romfs_dir);  // (an older version's image)
         g_base_fd = open(path, O_RDONLY);
+#ifdef __ANDROID__  // (the files come from a computer's Build for Android: runtime/ui/launcher.mm)
+        if (g_base_fd < 0) FATAL("cannot read the game data in %s %s(copy the whole \"extracted\" folder that Build "
+                                 "for Android made on your computer to the phone again)\n", g_romfs_dir, why);
+#else
         if (g_base_fd < 0) FATAL("cannot read the game data in %s %s(set up the game files on the start screen)\n",
                                  g_romfs_dir, why);
+#endif
         LOG("[fs] romfs: %s (no romfs folder)\n", path);
     }
     g_base_open = true;

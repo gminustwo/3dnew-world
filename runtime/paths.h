@@ -30,10 +30,15 @@ bool rt_dev_mode(void);           // dev / portable mode (rule 2 above): e.g. a 
 // starting directory or the executable's parent; NULL = shipped builds only). Absolute path in out; false = none.
 bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n);
 
+// The Android app's copy of the game files, made on a computer for the player to copy to the phone (Settings >
+// Prelaunch > Build for Android: runtime/ui/launcher.mm): <data root>/for-android/extracted, the phone's extracted/ -
+// the game files (links to extracted/'s) and the Android game code (runtime/gamebuild.h gamebuild_run_android).
+#define RT_ANDROID_COPY "for-android"
+
 // The only way the app deletes game files. Removes the named entry of game_dir (an extracted/ folder) only if
-// game_dir is <data root>/extracted itself (symlinks resolved; a symlinked extracted/ is refused) and the entry is
-// one the setup creates (exefs, romfs, leftover folders - romfs.bin from older versions) and not a link. The folder the user picked
-// never gets here. true = removed or not there.
+// game_dir is <data root>/extracted itself, or <data root>/for-android/extracted (symlinks resolved; a symlinked
+// extracted/ is refused) and the entry is one the setup creates (exefs, romfs, the game code, leftover folders -
+// romfs.bin from older versions) and not a link. The folder the user picked never gets here. true = removed or not there.
 bool rt_remove_game_file(const char *game_dir, const char *name);
 // All the game files set up there (rt_remove_game_file on each, then the empty folder). Saves and settings stay.
 bool rt_remove_game_files(const char *game_dir);

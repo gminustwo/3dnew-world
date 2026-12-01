@@ -3,6 +3,7 @@ input/
 extracted/
 generated/
 generated-*/
+/for-android/
 # Nintendo fonts (users import their own; only the README ships)
 /fonts/*
 !/fonts/README.md

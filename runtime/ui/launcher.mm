@@ -303,16 +303,19 @@ static bool note_setup_source(void) {
     return ok && plat_replace_file(".3dworldrecomp-setup-source.tmp", ".3dworldrecomp-setup-source");
 }
 
-static bool build_game_code(void) {
-    // Only record a source after its staged files passed validation. A failed pick must never certify old files.
-    if (!note_setup_source()) { set_failure(FAIL_COPY); return false; }
+static int build_jobs(void) {
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
     int jobs = cores / 2;
     if (jobs > 16) jobs = 16;
     if (jobs > ram_gb - 2) jobs = ram_gb - 2;
     if (const char *e = getenv("LARECOMP_BUILD_JOBS")) jobs = atoi(e);
-    if (jobs < 1) jobs = 1;
-    GameBuildOpts o = {build_progress, jobs};
+    return jobs < 1 ? 1 : jobs;
+}
+
+static bool build_game_code(void) {
+    // Only record a source after its staged files passed validation. A failed pick must never certify old files.
+    if (!note_setup_source()) { set_failure(FAIL_COPY); return false; }
+    GameBuildOpts o = {build_progress, build_jobs()};
     char why[256] = "";
     g_build_frac = 0;
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
@@ -321,6 +324,78 @@ static bool build_game_code(void) {
         set_failure(FAIL_BUILD);
     }
     return ok;
+}
+
+// ------------------------------------------------------------------ Build for Android (Settings > Prelaunch)
+// The Android app can't build the game code on the phone (no compiler there): it's built here, from the game files set
+// up here, into <data root>/for-android/extracted (paths.h RT_ANDROID_COPY) with links to those game files - the
+// phone's extracted/ folder, ready to copy to Android/data/io.github.sm3dwrecomp/files over USB (docs/android.md).
+enum { ANDROID_IDLE, ANDROID_BUILDING, ANDROID_FAILED };
+static std::atomic<int> g_android{ANDROID_IDLE};
+static std::atomic<float> g_android_frac{0};
+static std::string g_android_step, g_android_why;  // (g_lock)
+static const std::string g_android_dir = std::string(RT_ANDROID_COPY) + "/extracted";  // (from the data root)
+
+static void android_step(const char *s) {
+    pthread_mutex_lock(&g_lock);
+    g_android_step = s;
+    pthread_mutex_unlock(&g_lock);
+}
+static void android_copy_progress(uint64_t done, uint64_t total) {
+    g_android_frac = total ? 0.05f * (float)((double)done / (double)total) : 0;
+}
+static void android_build_progress(double f, const char *step) {
+    g_android_frac = 0.05f + 0.95f * (float)f;
+    android_step(step);
+}
+
+// A build of this version there, with the game files beside it (what the phone needs)
+static bool android_copy_ready(void) {
+    FILE *f = fopen((g_android_dir + "/3dwgame.so.id").c_str(), "rb");
+    char id[64] = "";
+    if (f) {
+        if (!fgets(id, sizeof id, f)) id[0] = 0;
+        fclose(f);
+    }
+    id[strcspn(id, "\r\n")] = 0;
+    return !strcmp(id, gamebuild_android_id(g_root.c_str())) && file_exists(g_android_dir + "/3dwgame.so") &&
+           file_exists(g_android_dir + "/exefs/main") && file_exists(g_android_dir + "/romfs");
+}
+
+static void *android_thread(void *) {
+    uint64_t t0 = plat_now_ns();
+    std::string why;
+    fprintf(stderr, "[launcher] Build for Android: %s/%s\n", rt_data_root(), g_android_dir.c_str());
+    // the game files first: links to this copy's (no second copy where the file system allows), then the game code
+    rt_remove_game_files(g_android_dir.c_str());  // (an earlier one's: only what this makes)
+    mkdir(RT_ANDROID_COPY, 0755);
+    mkdir(g_android_dir.c_str(), 0755);
+    android_step("Bringing the game files over...");
+    if (!romfs_copy_tree((g_root + "/exefs").c_str(), (g_android_dir + "/exefs").c_str(), NULL) ||
+        !romfs_copy_tree((g_root + "/romfs").c_str(), (g_android_dir + "/romfs").c_str(), android_copy_progress)) {
+        why = "the game files couldn't be copied next to it (is the disk full?)";
+    } else {
+        GameBuildOpts o = {android_build_progress, build_jobs()};
+        char w[256] = "";
+        if (!gamebuild_run_android(g_root.c_str(), g_android_dir.c_str(), &o, w, sizeof w)) why = w;
+    }
+    double secs = (double)(plat_now_ns() - t0) / 1e9;
+    fprintf(stderr, "[launcher] Build for Android: %s (%.0f s)\n", why.empty() ? "done" : why.c_str(), secs);
+    pthread_mutex_lock(&g_lock);
+    g_android_why = why;
+    pthread_mutex_unlock(&g_lock);
+    g_android = why.empty() ? ANDROID_IDLE : ANDROID_FAILED;
+    return NULL;
+}
+
+static void android_build_start(void) {
+    if (g_android == ANDROID_BUILDING) return;
+    g_android_frac = 0;
+    android_step("Starting...");
+    g_android = ANDROID_BUILDING;
+    pthread_t th;
+    pthread_create(&th, NULL, android_thread, NULL);
+    pthread_detach(th);
 }
 
 // The game files of another copy (an earlier version's game dir, `from`) as they were set up there: hard links where
@@ -1081,6 +1156,57 @@ static void reveal_folder(const std::string &dir) {
     SDL_OpenURL(url.c_str());
 }
 
+// Prelaunch, "Android": Build for Android (android_thread), and once it's built, what to copy where
+static void android_section(float sc) {
+    (void)sc;
+    int st = g_android;
+    static int ready = -1, last = -1;  // (android_copy_ready: looked at again when a build ends)
+    static double gb = 0;
+    if (st != last) ready = -1, last = st;
+    if (ready < 0) {
+        ready = st == ANDROID_IDLE && android_copy_ready();
+        gb = ready ? rt_game_files_size(g_android_dir.c_str()) / 1e9 : 0;
+    }
+    bool files = file_exists(g_root + "/exefs/main") && file_exists(g_root + "/romfs");
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("3DWorldRecomp's Android app (experimental) can't build the game code on a phone. Build it here, "
+                        "from the game files set up on this computer, then copy one folder to the phone.");
+    ImGui::BeginDisabled(!files || st == ANDROID_BUILDING);
+    if (w3d::button(ready ? "Build for Android again" : "Build for Android")) android_build_start();
+    ImGui::EndDisabled();
+    std::string dir = std::string(rt_data_root()) + "/" RT_ANDROID_COPY;
+#ifdef _WIN32
+    for (char &c : dir) if (c == '/') c = '\\';
+#endif
+    if (ready) {
+        ImGui::SameLine();
+#ifdef _WIN32
+        if (w3d::button("Show in Explorer##android")) reveal_folder(dir);
+#elif defined(__linux__)
+        if (w3d::button("Open folder##android")) reveal_folder(dir);
+#else
+        if (w3d::button("Show in Finder##android")) reveal_folder(dir);
+#endif
+    }
+    if (!files) {
+        ImGui::TextDisabled("Set up the game files first.");
+    } else if (st == ANDROID_FAILED) {
+        pthread_mutex_lock(&g_lock);
+        std::string why = g_android_why;
+        pthread_mutex_unlock(&g_lock);
+        ImGui::TextColored(theme::warn, "Couldn't build for Android: %s. The log has the details.", why.c_str());
+    } else if (ready) {
+        ImGui::TextColored(theme::good, "Ready to copy: the \"extracted\" folder in %s", dir.c_str());
+        ImGui::Text("1. Install 3DWorldRecomp-%s-android.apk (from the same release as this 3DWorldRecomp) on the phone, "
+                    "and open it once.", LARECOMP_VERSION);
+        ImGui::Text("2. Connect the phone to this computer with a USB cable, and choose File transfer on the phone.");
+        ImGui::Text("3. Copy the \"extracted\" folder into Android > data > io.github.sm3dwrecomp > files on the phone "
+                    "(%.1f GB).", gb);
+        ImGui::Text("4. Open 3DWorldRecomp on the phone.");
+    }
+    ImGui::PopTextWrapPos();
+}
+
 static SDL_Window *g_launcher_win;
 static bool g_files_deleted;  // set here: the start screen goes back to setting the game files up
 // Prelaunch, "Saves": where 3DWorldRecomp's save is, and a save imported from a Switch emulator or a folder
@@ -1275,6 +1401,10 @@ static void prelaunch_tab(float sc) {
         popup_buttons_at(2, bw);
         if (pill_button("Delete", bw, bh, bfs)) {
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
+            if (file_exists(g_android_dir)) {  // (Build for Android's copy for the phone: links to those)
+                rt_remove_game_files(g_android_dir.c_str());
+                rmdir(RT_ANDROID_COPY);  // (only if empty)
+            }
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in 3DWorldRecomp's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
@@ -1286,6 +1416,12 @@ static void prelaunch_tab(float sc) {
             ImGui::CloseCurrentPopup();
         popup_end();
     }
+#ifndef __ANDROID__
+    ImGui::Spacing();
+    ImGui::Spacing();
+    heading("Android");
+    android_section(sc);
+#endif
     ImGui::Spacing();
     ImGui::Spacing();
     heading("Saves");
@@ -1365,6 +1501,12 @@ static void progress_panel(ImVec2 ds, float sc, const char *title, const char *l
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
+    if (getenv("LARECOMP_LAUNCHER_ANDROID")) {  // (test) Build for Android from the game files set up here (no window);
+        g_android = ANDROID_BUILDING;           // log, exit
+        android_thread(NULL);
+        fprintf(stderr, "[launcher] Build for Android -> %s\n", android_copy_ready() ? "READY" : "NOT READY");
+        exit(g_android == ANDROID_FAILED);
+    }
     find_earlier_copy();
     if (!g_earlier.empty()) rt_copy_saves(g_earlier.c_str(), true);  // (before the window reads the settings)
     ui_window_init();
@@ -1711,9 +1853,14 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
                 // the in-game menu's look: the card, the title in its header and a close button (B / Esc too)
+                // (Build for Android running: everything waits under its progress panel, as the setup's does)
+                static bool test_android = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":androidbuilding");
+                bool android_busy = g_android == ANDROID_BUILDING || test_android;
+                ImGui::BeginDisabled(android_busy);
                 bool back = menu_window_header(sc, g_font_menu, "Settings");
                 bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);  // (before the pages run, like the menu)
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
+                ImGui::EndDisabled();
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
                 if (!popup && !typing && cap_dev < 0 && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
@@ -1721,6 +1868,18 @@ extern "C" void launcher_run(const char *root) {
                     back = true;
                 ImGui::PopFont();
                 ImGui::EndChild();
+                if (android_busy) {
+                    back = false;
+                    float f = test_android ? 0.42f : g_android_frac.load();
+                    pthread_mutex_lock(&g_lock);
+                    std::string step = test_android ? "Recompiling..." : g_android_step;
+                    pthread_mutex_unlock(&g_lock);
+                    char line[200];
+                    snprintf(line, sizeof line, "%s   %d%%", step.c_str(), (int)(f * 100));
+                    const char *notes[] = {"The game code for 3DWorldRecomp's Android app, from your game files here. "
+                                           "It takes about as long as the setup did."};
+                    progress_panel(ds, sc, "Building for Android", line, notes, 1, f);
+                }
                 if (back) {
                     bind_capture_cancel();
                     settings_save();

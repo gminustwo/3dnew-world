@@ -31,13 +31,16 @@ if [ "$EXT" = zip ]; then unzip -q "$DL/$NAME.$EXT" -d "$DL"; else tar -xJf "$DL
 mv "$DL/$NAME" build/zig
 
 # size: only what compiling C for this same OS needs (the game code is built for the machine it runs on): its libc
-# headers and libc sources; no C++ runtimes (libcxx, libcxxabi) or sanitizers
+# headers and libc sources; no C++ runtimes (libcxx, libcxxabi) or sanitizers. Plus the arm64 musl headers: Build
+# for Android compiles the Android app's game code against them (runtime/gamebuild.c gamebuild_run_android; zig has
+# no Android ones) and links it with zig's lld, without a C library.
 L=build/zig/lib
 case "${TARGET#*-}" in
     macos)   inc='darwin'; src='darwin' ;;
     linux)   inc='linux|glibc'; src='glibc' ;;
     windows) inc='windows|mingw'; src='mingw' ;;
 esac
+inc="$inc|^aarch64-linux-musl$|^generic-musl$"
 for d in "$L"/libc/include/*; do basename "$d" | grep -qE "$inc" || rm -rf "$d"; done
 for d in "$L"/libc/*; do n=$(basename "$d"); [ "$n" = include ] || echo "$n" | grep -qE "^($src)$" || rm -rf "$d"; done
 rm -rf "$L/libcxx" "$L/libcxxabi" "$L/libtsan" "$L/docs" build/zig/doc  # (lib/std stays: zig cc builds compiler_rt with it)

@@ -59,6 +59,7 @@ CC       := clang $(MINFLAG) $(CROSS)
 CXX      := clang++ $(MINFLAG) $(CROSS)
 IMGUI    := third_party/imgui
 GENFLAGS := -O1 -fno-strict-aliasing -Wno-return-type -Wno-unused-label -fvisibility=hidden -Iruntime
+GENFLAGS_BASE := $(GENFLAGS)  # (before each platform's additions: GAMELIB_ID_ANDROID below)
 
 # The game code (made by `make gen` from your own game files) is its own library next to the app (runtime/gamelib.h);
 # the app itself holds none of it
@@ -168,12 +169,19 @@ endif
 GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py \
                 tools/simd_c.py tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+GAMELIB_SRCS_BASE := $(GAMELIB_SRCS)
 ifneq ($(WINDOWFLAG),)
 # (another guest window: libraries for different windows get different ids)
 GAMELIB_SRCS += tools/gen_window.py
 GENFLAGS += $(WINDOWFLAG)
 endif
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
+# The Android app's game code as `make PLATFORM=android` builds it (its GENFLAGS: the base ones and Android's window),
+# for the start screen's Build for Android on a computer (runtime/gamebuild.c gamebuild_run_android): the same id.
+# `make PLATFORM=android check-android-id` checks that they agree.
+GENFLAGS_ANDROID := $(strip $(GENFLAGS_BASE)) -DGUEST_WINDOW=0x1000000000ull
+GAMELIB_ID_ANDROID := $(shell (cat $(GAMELIB_SRCS_BASE) tools/gen_window.py; echo '$(GENFLAGS_ANDROID)') | \
+                        (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
 RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(WINDOWFLAG)
@@ -191,9 +199,13 @@ $(B)/obj/tools/gamelib_entry.o: tools/gamelib_entry.c $(GAMELIB_SRCS)
 $(B)/rt/gamelib.o: $(GAMELIB_SRCS)
 $(B)/rt/gamelib.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"'
 # the start screen's build of it (runtime/gamebuild.c) uses the same flags
-$(B)/rt/gamebuild.o: $(GAMELIB_SRCS) Makefile
+$(B)/rt/gamebuild.o: $(GAMELIB_SRCS) tools/gen_window.py Makefile
 $(B)/rt/gamebuild.o: RTFLAGS += -DGAMELIB_ID='"$(GAMELIB_ID)"' -DGAMELIB_CFLAGS='"$(strip $(filter-out -Iruntime,$(GENFLAGS)))"' \
-                                -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"'
+                                -DGAMELIB_SHARED='"$(GAMELIB_SHARED)"' -DGAMELIB_ID_ANDROID='"$(GAMELIB_ID_ANDROID)"' \
+                                -DGAMELIB_CFLAGS_ANDROID='"$(filter-out -Iruntime,$(GENFLAGS_ANDROID))"'
+check-android-id:
+	@[ "$(GAMELIB_ID)" = "$(GAMELIB_ID_ANDROID)" ] && echo "Android game code id $(GAMELIB_ID): the same both ways" || \
+	    { echo "GAMELIB_ID $(GAMELIB_ID) != GAMELIB_ID_ANDROID $(GAMELIB_ID_ANDROID)"; exit 1; }
 
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)

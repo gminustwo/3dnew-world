@@ -1,14 +1,42 @@
 # 3DWorldRecomp on Android (experimental)
 
-**Status:** the Android build (arm64-v8a; Vulkan 1.3, so Android 13+ in practice) reaches the title screen in the
-Android 15 emulator on an Apple Silicon Mac (v0.0.6: 40+ fps through the emulator's GPU forwarding, the game at full
-speed). Not tried yet: real phones (Snapdragon / Adreno first), playing past the title screen. Expect a phone not to
-boot the first time: the log says why.
+**Status:** the Android build (arm64-v8a; Vulkan 1.3, so Android 13+ in practice) is built and packaged, and the game
+code a computer builds for it links against it, but it hasn't run on a phone yet (the runtime it comes from,
+PrimeRecomp's, reached its title screen in Android's emulator). Expect a phone not to boot the first time: the log
+says why.
 
 What's there: the runtime as `libmain.so` in an APK (SDL3's Java activity around it), with SDL3, FFmpeg and shaderc
-built for Android. What isn't: the start screen's setup (it builds the game code with zig, which a phone can't run) -
-the game code library is built on a computer for now and copied over with the game files - and touch controls (a
-controller or, in an emulator, the keyboard).
+built for Android. What isn't: setup on the phone (it builds the game code with a compiler, which a phone can't run:
+the computer version's **Build for Android** does it, below) and touch controls (a controller or, in an emulator, the
+keyboard).
+
+## Setting it up
+
+You need 3DWorldRecomp on a computer (Windows, macOS or Linux) with your game set up, the APK from the **same
+release**, and a USB cable. No developer tools.
+
+1. On the computer, open 3DWorldRecomp and choose **Settings > Prelaunch > Build for Android**. It builds the game code
+   for the phone from your game files (about as long as the setup took) and puts it with the game files in a folder
+   named `extracted`, in `for-android` in 3DWorldRecomp's data folder: next to `3dworldrecomp.exe` on Windows,
+   `~/.local/share/3dworldrecomp` on Linux, `~/Library/Application Support/io.github.sm3dwrecomp` on macOS. **Show in
+   Explorer** (Finder, Open folder) opens it. The game files are links to the ones already set up, so this takes no
+   extra disk space where the file system allows it.
+2. Install `3DWorldRecomp-<version>-android.apk` on the phone and open it once. It says the game isn't on the phone yet:
+   opening it made its folder.
+3. Connect the phone with the USB cable and choose **File transfer** on it. On the computer, copy the `extracted`
+   folder into `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB). The phone's own file manager
+   hides `Android/data` on Android 11 and newer; a computer sees it.
+4. Open 3DWorldRecomp on the phone.
+
+After updating to a new version, the app says when the game code on the phone is from another version: build for
+Android again with the new version and copy `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files
+stay).
+
+How it's built: the computer's game code generator for Android's guest window (`tools/gen_window.py`, frozen into
+`3dwgen`) and the bundled zig, compiling for arm64 against musl's headers (zig has no Android ones; the game code
+uses no C library structures) and linking with zig's lld against stand-ins for `libmain.so` and `libc.so`
+(`runtime/gamebuild.c gamebuild_run_android`). It has the same id as the one `make PLATFORM=android` builds
+(`make PLATFORM=android check-android-id`).
 
 ## Building (Windows: MSYS2 UCRT64 shell; macOS / Linux: a terminal)
 
@@ -38,8 +66,7 @@ Android's guest window at `0x10_0000_0000` - below):
     cd .. && make PLATFORM=android build/android/build/3dwgame.so   # (+ .id)
 
 (Windows: `./venv/Scripts/python`. On a Mac set up for the macOS version, `<exefs>` is
-`~/Library/Application Support/io.github.sm3dwrecomp/extracted/exefs`. A `3dwgame.so` made for v0.0.6, at
-`0x70_0000_0000` in `generated-aarch64`, isn't loaded any more: the log says so; make it again as above.)
+`~/Library/Application Support/io.github.sm3dwrecomp/extracted/exefs`.)
 
 ## Running
 
@@ -73,7 +100,7 @@ The keyboard works as on the PC (the emulator passes it through); a controller u
 
 - **The guest address range**: the game's memory is a fixed 12.5 GB window, at `0x10_0000_0000` on Android
   (`0x70_0000_0000` on a computer). A phone with a 39-bit address space (512 GB) has its system libraries all through
-  `0x70_0000_0000` before the app starts - v0.0.6 stopped there on a POCO F5 (issue #20). On a PC the program
+  `0x70_0000_0000` before the app starts (PrimeRecomp's first Android version stopped there). On a PC the program
   re-executes itself until it gets its window; an Android app can't, so if something already sits there the log says
   `FATAL: guest address range ... is not free` with what holds it (`[guest] taken:` lines).
 - **Vulkan**: `[vk]` lines name the device and what it lacks (the emulator's, then each phone's driver).
