@@ -18,6 +18,15 @@ typedef struct {
 // Builds it (a few minutes). false: why says what went wrong (details in the log).
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
 
+// The game code for 3DWorldRecomp's Android app, built here for the phone (Settings > Prelaunch > Build for Android;
+// docs/android.md): from <game_dir>/exefs into <out_dir>/3dwgame.so (+ .id), generated for Android's guest window
+// (rt.h GUEST_WINDOW) and compiled for arm64 by the bundled zig - the library `make PLATFORM=android` builds, with
+// its id (the Makefile's GAMELIB_ID_ANDROID). Not on Android itself.
+bool gamebuild_run_android(const char *game_dir, const char *out_dir, const GameBuildOpts *opts, char *why,
+                           size_t why_size);
+// Its id: the text of the .id file next to a library built that way (the Android app of this version loads it)
+const char *gamebuild_android_id(const char *game_dir);  // (game_dir: its version, as gamebuild_expected_id)
+
 // The game code's x86-64 level for this CPU (issue #28): 3 with AVX2, FMA and BMI2 (built -march=x86-64-v3, as the
 // Makefile's GENARCH), else 2 (x86-64-v2: SSE4.2 - slower, the ARM fused multiply-adds done in software); 0 on
 // other CPUs. LARECOMP_CPU_LEVEL=2 pretends (tests).

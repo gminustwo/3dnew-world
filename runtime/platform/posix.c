@@ -73,7 +73,9 @@ void plat_fatal_notice(void) {
         if (line) {
             char *end = strchr(line, '\n');
             if (end) *end = 0;
-            snprintf(text, sizeof text, "3DWorldRecomp stopped because of an error:\n\n%.600s", line);
+            char *shown = !strncmp(line, "FATAL: ", 7) ? line + 7 : line;  // (the message itself, as a sentence)
+            if (*shown >= 'a' && *shown <= 'z') *shown -= 'a' - 'A';
+            snprintf(text, sizeof text, "3DWorldRecomp stopped because of an error:\n\n%.600s", shown);
 #ifdef __linux__
             if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {
                 size_t l = strlen(text);

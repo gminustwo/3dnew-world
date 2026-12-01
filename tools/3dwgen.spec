@@ -1,6 +1,8 @@
 # PyInstaller spec: the game code generator (tools/gen.py and its modules) as a standalone onedir helper, so the start
 # screen's setup can build the game code on the player's machine without Python (runtime/gamebuild.c).
-# `make gen-helper` -> build/helper/3dwgen/ (3dwgen[.exe] + _internal/). Same command line as gen.py. Inside the
+# `make gen-helper` -> build/helper/3dwgen/ (3dwgen[.exe] + _internal/). Same command line as gen.py. Frozen from
+# tools/gen_window.py, which is gen.py for any guest window: the computer's own (its output the same as gen.py's) or
+# Android's, for the start screen's Build for Android (runtime/gamebuild.c gamebuild_run_android). Inside the
 import glob
 import importlib.util
 import os
@@ -19,7 +21,7 @@ _uc_versioned = (glob.glob(os.path.join(_uc_lib_dir, 'libunicorn.so*'))  # (not 
                  + glob.glob(os.path.join(_uc_lib_dir, 'unicorn.dll')))
 
 a = Analysis(
-    [os.path.join(TOOLS, 'gen.py')],
+    [os.path.join(TOOLS, 'gen_window.py')],
     pathex=[TOOLS],
     binaries=collect_dynamic_libs('capstone') + collect_dynamic_libs('unicorn')
              + [(p, 'unicorn/lib') for p in _uc_versioned],

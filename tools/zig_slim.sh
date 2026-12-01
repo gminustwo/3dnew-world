@@ -21,12 +21,17 @@ for f in "$@"; do
     case $f in -march=*) c=${f#-march=}; flags+=("-mcpu=${c//-/_}") ;; *) flags+=("$f") ;; esac
 done
 
-# 1. the headers: what the generated C (cpu.h, simd.h) and tools/gamelib_entry.c include
+# 1. the headers: what the generated C (cpu.h, simd.h) and tools/gamelib_entry.c include - for this PC, and for Build
+# for Android (runtime/gamebuild.c ANDROID_CC_FLAGS: arm64, musl's headers)
 printf '#include "cpu.h"\n#include "simd.h"\n' > $W/probe.c
 $Z/zig.exe cc "${flags[@]}" -Iruntime -c $W/probe.c -o $W/probe.o -MD -MF $W/probe.d
 $Z/zig.exe cc "${flags[@]}" -Iruntime '-DGAMELIB_ID="0"' -c tools/gamelib_entry.c -o $W/entry.o -MD -MF $W/entry.d
+aflags=(-target aarch64-linux-musl -fPIC -mno-outline-atomics -g0 -O1 -fno-strict-aliasing -fvisibility=hidden
+        -DGUEST_WINDOW=0x1000000000ull)
+$Z/zig.exe cc "${aflags[@]}" -Iruntime -c $W/probe.c -o $W/probe_a.o -MD -MF $W/probe_a.d
+$Z/zig.exe cc "${aflags[@]}" -Iruntime '-DGAMELIB_ID="0"' -c tools/gamelib_entry.c -o $W/entry_a.o -MD -MF $W/entry_a.d
 n=0
-for h in $(cat $W/probe.d $W/entry.d | tr ' ' '\n' | tr -d '\r' | sed -n 's|^build/zig/lib/|lib/|p' | sort -u); do
+for h in $(cat $W/probe.d $W/entry.d $W/probe_a.d $W/entry_a.d | tr ' ' '\n' | tr -d '\r' | sed -n 's|^build/zig/lib/|lib/|p' | sort -u); do
     mkdir -p "$O/$(dirname "$h")"
     cp "$Z/$h" "$O/$h"
     n=$((n + 1))
@@ -68,4 +73,11 @@ $O/zig.exe cc "${flags[@]}" -Iruntime '-DGAMELIB_ID="0"' -c tools/gamelib_entry.
     -OUT:probe2.dll dll.o host.a) || { echo "tools/zig_slim.sh: the slim zig's link failed"; exit 1; }
 built=$(find $W/cache2 -name '*.lib' | wc -l)
 [ "$built" = 0 ] || { echo "tools/zig_slim.sh: the slim zig still built $built libraries"; exit 1; }
+# (and for Android: compiled, then linked the way gamebuild.c android_link_args does, against a stand-in libmain.so)
+$O/zig.exe cc "${aflags[@]}" -Iruntime -c $W/probe.c -o $W/probe_a2.o
+$O/zig.exe cc "${aflags[@]}" -Iruntime '-DGAMELIB_ID="0"' -c tools/gamelib_entry.c -o $W/entry_a2.o
+(cd $W && "$OA/zig.exe" ld.lld -shared -soname libmain.so -o stub_main.so probe_a2.o &&
+    "$OA/zig.exe" ld.lld -shared -z now --hash-style=gnu -z max-page-size=16384 --pack-dyn-relocs=relr \
+        --use-android-relr-tags --eh-frame-hdr -o probe_a.so entry_a2.o stub_main.so) ||
+    { echo "tools/zig_slim.sh: the slim zig's Android link failed"; exit 1; }
 echo "build/zig-slim: $n headers, $(ls $O/rt | wc -l) runtime files, $(find $O -type f | wc -l) files, $(du -sh $O | cut -f1)"

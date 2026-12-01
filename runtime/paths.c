@@ -155,16 +155,19 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
 // What the setup (runtime/ui/launcher.mm) creates in extracted/, plus what older versions' extraction and manual
 // extractions left there (never read at run time). romfs.src / romfs.src.tmp: left by v0.0.7 - v0.0.10's setup from a
 // game package, which is gone (deleted when found: launcher.mm remove_package_setup).
+// (3dwgame.so: also the Android game code a computer builds for the phone, RT_ANDROID_COPY)
 static const char *const GAME_FILES[] = {"exefs", "romfs", "romfs.src", "romfs.src.tmp", "romfs.bin", GAMELIB_NAME,
-                                         GAMELIB_NAME ".id", ".gamebuild", ".extract", "extract.log", "xci_secure",
-                                         "nso_raw", "update_pfs", ".DS_Store"};
+                                         GAMELIB_NAME ".id", "3dwgame.so", "3dwgame.so.id", ".gamebuild",
+                                         ".extract", "extract.log", "xci_secure", "nso_raw", "update_pfs", ".DS_Store"};
 
-// game_dir must be <data root>/extracted, a real folder (a dev worktree's symlinked extracted/ is refused)
+// game_dir must be <data root>/extracted or <data root>/for-android/extracted, a real folder (a dev worktree's
+// symlinked extracted/ is refused)
 static bool game_dir_ok(const char *game_dir) {
-    char want[1100], got[1100];
+    char want[1100], phone[1100], got[1100];
     snprintf(want, sizeof want, "%s" SEP "extracted", g_root);
+    snprintf(phone, sizeof phone, "%s" SEP RT_ANDROID_COPY SEP "extracted", g_root);
     if (!g_root[0] || is_link(game_dir) || !resolve(game_dir, got, sizeof got)) return false;
-    return path_eq(want, got);
+    return path_eq(want, got) || path_eq(phone, got);
 }
 
 bool rt_remove_game_file(const char *game_dir, const char *name) {
