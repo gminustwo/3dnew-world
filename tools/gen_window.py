@@ -14,10 +14,27 @@ import gen
 PC_BASES = {'main': 0x7000000000, 'sdk': 0x7006000000}
 
 
+class _Computers:
+    """The module being lifted as a patch sees it: at the computers' window. A patch that lifts its own instruction
+    (patches.py entry_hook: the frame-rate hooks) asks for it by its computer address; it's read from here."""
+    def __init__(self, g, delta):
+        self.g, self.delta = g, delta
+
+    def lift(self, a):
+        return self.g.lift(a + self.delta)
+
+    def render_single(self, ins, a, jump, refs):
+        return self.g.render_single(ins, a + self.delta, jump, refs)
+
+    def __getattr__(self, name):
+        return getattr(self.g, name)
+
+
 def moved(patches, delta):
     def at(f, a):
         def patch(g, _a):
-            return re.sub(r'\bL_([0-9a-f]+)\b', lambda m: f'L_{int(m.group(1), 16) + delta:x}', f(g, a))
+            return re.sub(r'\bL_([0-9a-f]+)\b', lambda m: f'L_{int(m.group(1), 16) + delta:x}',
+                          f(_Computers(g, delta), a))
         return patch
     return {a + delta: at(f, a) for a, f in patches.items()}
 
