@@ -39,8 +39,20 @@ void texmods_dump_frame(void);  // ("Dump textures": written between frames)
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
                                                const VkDebugUtilsMessengerCallbackDataEXT *d, void *user) {
     (void)type, (void)user;
-    static int n;
-    if (sev >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT && n++ < 500) LOG("[vk] %s\n", d->pMessage);
+    // each kind of message (its id) 3 times, with the frame: a late one isn't lost behind thousands of early repeats
+    static struct { int32_t id; int n; } seen[512];
+    static int nseen, total;
+    if (sev < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT || total >= 3000) return VK_FALSE;
+    int i = 0;
+    while (i < nseen && seen[i].id != d->messageIdNumber) i++;
+    if (i == nseen) {
+        if (nseen == 512) return VK_FALSE;
+        seen[nseen].id = d->messageIdNumber, seen[nseen].n = 0, nseen++;
+    }
+    if (seen[i].n++ >= 3) return VK_FALSE;
+    total++;
+    extern uint64_t vk_frame_counter(void);
+    LOG("[vk] (frame %llu) %s\n", (unsigned long long)vk_frame_counter(), d->pMessage);
     return VK_FALSE;
 }
 
@@ -149,6 +161,13 @@ static void pick_device(void) {
         if (score > best_score) { best_score = score; best = (int)i; }
     }
     if (best < 0) FATAL("no Vulkan 1.3 device\n");
+    {   // (tests) LARECOMP_GPU_ONLY=<part of a name>: stop here, before any device is made, unless the chosen GPU is that
+        // one - a test that must never run on another GPU (an NVIDIA fault under test on the iGPU, issue #2)
+        const char *only = getenv("LARECOMP_GPU_ONLY");
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(pd[best], &p);
+        if (only && *only && !strstr(p.deviceName, only)) FATAL("LARECOMP_GPU_ONLY=%s: the chosen GPU is %s\n", only, p.deviceName);
+    }
     g_vk.phys = pd[best];
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
@@ -366,6 +385,7 @@ static void create_device(void) {
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
     b->depthClamp = h->depthClamp;
+    g_vk.depth_clamp = h->depthClamp;
     b->largePoints = h->largePoints;
     b->sparseBinding = g_vk.dmabuf_import;
     b->wideLines = h->wideLines;

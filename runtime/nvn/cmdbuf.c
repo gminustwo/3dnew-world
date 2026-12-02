@@ -346,7 +346,9 @@ PLAIN(nvnCommandBufferSetPointSize, CMD_SET_POINT_SIZE)
 PLAIN(nvnCommandBufferSetSampleMask, CMD_SET_SAMPLE_MASK)
 PLAIN(nvnCommandBufferSetRenderEnable, CMD_SET_RENDER_ENABLE)
 NVN(nvnCommandBufferSetRenderEnableConditional) { (void)c; }
-NVN(nvnCommandBufferSetDepthClamp) { (void)c; }
+// Depth clamp (no near / far clipping, depths clamped): 3D World's Shadow-Play Alley draws the shadow casters behind its
+// lit wall in front of the light's near plane - clipped instead, the wall showed no silhouettes (issue #3).
+PLAIN(nvnCommandBufferSetDepthClamp, CMD_SET_DEPTH_CLAMP)
 // Draws with only side effects: Metroid Prime Remastered builds its volumetric fog volume and exposure data with
 // vertex shaders that store to images, rasterizer off. Ignored, those draws painted over the bound target.
 PLAIN(nvnCommandBufferSetRasterizerDiscard, CMD_SET_RASTERIZER_DISCARD)
