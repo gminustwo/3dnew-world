@@ -266,19 +266,19 @@ The Windows release includes these components; their source code for the exact v
 | Component | Version | License | Source |
 |---|---|---|---|
 | FFmpeg (LGPL configuration: only the codecs the game's movies use) | 9.0.2 | LGPL 2.1+ | https://ffmpeg.org/releases/ |
-| SDL 3 | @SDL_WIN@ | zlib | https://github.com/libsdl-org/SDL/releases/tag/release-@SDL_WIN@ |
-| shaderc (GLSL to SPIR-V) | @SHADERC_WIN@ | Apache 2.0 | https://github.com/google/shaderc |
+| SDL 3 | 3.4.18 | zlib | https://github.com/libsdl-org/SDL/releases/tag/release-3.4.18 |
+| shaderc (GLSL to SPIR-V) | 2026.4 | Apache 2.0 | https://github.com/google/shaderc |
 | libdatachannel (online co-op: WebRTC; one change, `tools/build_netdeps.sh`) | 0.24.9 | MPL 2.0 | https://github.com/paullouisageneau/libdatachannel/archive/refs/tags/v0.24.9.tar.gz |
 | libjuice (online co-op: ICE) | 9924b45 | MPL 2.0 | https://github.com/paullouisageneau/libjuice/archive/9924b454794e00237192c799b7d07d9c7b00af2e.tar.gz |
 | usrsctp (online co-op: SCTP) | 6a768c4 | BSD 3-clause | https://github.com/paullouisageneau/usrsctp/archive/6a768c4618ca2442cfda21064075f84ff94c1863.tar.gz |
 | plog (online co-op: logging) | 94899e0 | MIT | https://github.com/SergiusTheBest/plog/archive/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef.tar.gz |
 | Mbed TLS (online co-op: DTLS, TLS) | 3.6.8 | Apache 2.0 | https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8 |
-| libiconv (used by SDL 3) | @ICONV_WIN@ | LGPL 2.1+ | https://ftp.gnu.org/pub/gnu/libiconv/ |
-| GCC runtime: libgcc, libstdc++ | @GCC_WIN@ | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |
-| winpthreads (mingw-w64) | @WINPTHREADS_WIN@ | MIT / BSD | https://www.mingw-w64.org/ |
+| libiconv (used by SDL 3) | 1.19 | LGPL 2.1+ | https://ftp.gnu.org/pub/gnu/libiconv/ |
+| GCC runtime: libgcc, libstdc++ | 16.2.0 | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |
+| winpthreads (mingw-w64) | 14.0.0 | MIT / BSD | https://www.mingw-w64.org/ |
 | Zig (builds the game code during setup; includes LLVM, Clang, LLD) | 0.17.0 | MIT; LLVM: Apache 2.0 with LLVM exceptions | https://ziglang.org/download/0.17.0/zig-0.17.0.tar.xz |
 | PyInstaller (packs the game code generator) | 6.22.3 | GPL 2.0+ with bootloader exception | https://github.com/pyinstaller/pyinstaller/releases/tag/v6.22.3 |
-| CPython (game code generator) | @PY_WIN@ | PSF | https://github.com/python/cpython |
+| CPython (game code generator) | 3.12.10 | PSF | https://github.com/python/cpython |
 | Capstone (game code generator) | 5.0.9 | BSD 3-clause | https://pypi.org/project/capstone/5.0.9/ |
 | Unicorn (game code generator) | 2.1.4 | GPL 2.0 (Python bindings: BSD) | https://pypi.org/project/unicorn/2.1.4/, https://github.com/unicorn-engine/unicorn |
 | python-lz4 (game code generator; includes LZ4) | 4.4.5 | BSD 3-clause; LZ4: BSD 2-clause | https://pypi.org/project/lz4/4.4.5/ |
