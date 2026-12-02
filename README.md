@@ -41,8 +41,10 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Field of view (F1 menu, Gameplay tab)
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected
-- Online co-op: the game's Local Wireless Play carried over the internet. One player hosts (the router's port is
-  opened for them), the others join by address (F1 menu, Gameplay tab: Online co-op)
+- Online co-op: the game's Local Wireless Play carried over the internet. One player makes a room and gets a code,
+  friends join with it (or from the list of public rooms); play goes through a relay, so no one sees another player's
+  internet address, on any home network. Hosting on your own port, with no server at all, is still there (F1 menu,
+  Gameplay tab: Online co-op; see [Online co-op](#online-co-op))
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
   360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
   on player 1's controller, no figure needed
@@ -164,6 +166,33 @@ screen as usual.
 **3DWorldRecomp's own menu** (graphics, controls, audio, cheats, quitting): **F1**, or on a controller both sticks
 pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
 
+## Online co-op
+
+The game's Local Wireless Play, over the internet: each player runs their own copy, and the game keeps everyone in
+step as it does with Switches side by side. Settings are in the F1 menu, Gameplay tab, Online co-op.
+
+- **Host:** in the game, Local/Online > Local Wireless Play > Create Room. The menu's **Your room code** (hidden until
+  you ask, so it stays out of screenshots and streams) or **Copy my room code** gives you the code for your friends.
+  **Show my room to everyone** also lists the room for players who join without a code.
+- **Join:** enter the friend's code as **Room code**, then Local/Online > Local Wireless Play > Join Game. With no code,
+  the game's room list shows the public rooms.
+
+**Connection** picks how the copies reach each other:
+
+- **Private relay** (the default): play goes through Cloudflare's relay, so no player sees another's internet address.
+  Works on any home network, including mobile and carrier-shared connections.
+- **Direct first**: the copies talk directly when they can (each then sees the other's address) and use the relay when
+  they can't.
+- **Host on my own port**: no room service. The host's router must let the others in (the port is opened by UPnP when
+  the router allows it, or by hand); the others type the host's address. Copies from before room codes (v1.0.x) play
+  only this way.
+
+Private relay and Direct first use this port's room service, a small Cloudflare Worker (its code: `service/relay/`).
+It sees the room code, the game's room details (the player count, and the host's name for a public room) and each
+connection's address while it puts players in touch; it keeps no addresses. Play itself is encrypted between the
+copies (WebRTC), so the relay passes it on without being able to read it. The relay has a monthly allowance; if it's
+used up, Private relay rooms can't start until the next month, and Direct first or your own port still work.
+
 ## Reporting a problem
 
 The quickest way is from 3DWorldRecomp itself: **Report a bug** in the F1 menu (or in Settings on the start screen)
@@ -223,7 +252,8 @@ open source under the [MIT License](LICENSE). Third-party components keep their 
 Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
 Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
 (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 font (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
-(LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
+(LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), online co-op's libdatachannel and libjuice (MPL 2.0),
+usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
 LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
 listed below (Unicorn is under the GPL: the helper is a separate program the setup runs, and its sources are this
 repository plus Unicorn's published sources). The license covers 3DWorldRecomp's code only - it grants nothing for
@@ -238,6 +268,11 @@ The Windows release includes these components; their source code for the exact v
 | FFmpeg (LGPL configuration: only the codecs the game's movies use) | 9.0.2 | LGPL 2.1+ | https://ffmpeg.org/releases/ |
 | SDL 3 | @SDL_WIN@ | zlib | https://github.com/libsdl-org/SDL/releases/tag/release-@SDL_WIN@ |
 | shaderc (GLSL to SPIR-V) | @SHADERC_WIN@ | Apache 2.0 | https://github.com/google/shaderc |
+| libdatachannel (online co-op: WebRTC; one change, `tools/build_netdeps.sh`) | 0.24.9 | MPL 2.0 | https://github.com/paullouisageneau/libdatachannel/archive/refs/tags/v0.24.9.tar.gz |
+| libjuice (online co-op: ICE) | 9924b45 | MPL 2.0 | https://github.com/paullouisageneau/libjuice/archive/9924b454794e00237192c799b7d07d9c7b00af2e.tar.gz |
+| usrsctp (online co-op: SCTP) | 6a768c4 | BSD 3-clause | https://github.com/paullouisageneau/usrsctp/archive/6a768c4618ca2442cfda21064075f84ff94c1863.tar.gz |
+| plog (online co-op: logging) | 94899e0 | MIT | https://github.com/SergiusTheBest/plog/archive/94899e0b926ac1b0f4750bfbd495167b4a6ae9ef.tar.gz |
+| Mbed TLS (online co-op: DTLS, TLS) | 3.6.8 | Apache 2.0 | https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8 |
 | libiconv (used by SDL 3) | @ICONV_WIN@ | LGPL 2.1+ | https://ftp.gnu.org/pub/gnu/libiconv/ |
 | GCC runtime: libgcc, libstdc++ | @GCC_WIN@ | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |
 | winpthreads (mingw-w64) | @WINPTHREADS_WIN@ | MIT / BSD | https://www.mingw-w64.org/ |

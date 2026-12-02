@@ -45,6 +45,8 @@ cp docs/icon/icon_1024.png "$C/Resources/icon.png"  # (window / Dock icon at run
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$C/Resources/Baloo2-SemiBold.ttf"  # (start screen; OFL, README "License")
 cp third_party/fonts/Baloo2/OFL.txt "$C/Resources/Baloo2-OFL.txt"
 cp README.md LICENSE "$C/Resources/"  # (licenses and source links of the bundled components: README "License")
+# (online co-op's libraries, tools/build_netdeps.sh macos: their license texts and sources)
+[ -d build/deps/licenses/netplay ] && mkdir -p "$C/Resources/licenses" && cp build/deps/licenses/netplay/* "$C/Resources/licenses/"
 if otool -L "$EXE" | grep -q libvulkan; then  # (the Vulkan renderer; MAC_RENDERER=metal builds have none of this)
     MVK=$DEPS/lib/libMoltenVK.dylib
     [ -f "$MVK" ] || MVK=/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib

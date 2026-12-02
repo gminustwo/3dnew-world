@@ -107,6 +107,9 @@ if [ ! -x "$P/python/bin/python3.12" ]; then
     tar -xf "$S/cpython-3.12.14-20260924.tar.gz" -C "$P/python" --strip-components 1
 fi
 
+# online co-op's WebRTC, static: libdatachannel over Mbed TLS (tools/build_netdeps.sh, its own pinned sources)
+MACOS_MIN=$MIN bash tools/build_netdeps.sh macos
+
 echo "build/deps ready (macOS $MIN):"
 for f in "$P"/lib/*.dylib; do
     [ -L "$f" ] && continue

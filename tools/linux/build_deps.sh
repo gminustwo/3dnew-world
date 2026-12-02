@@ -107,4 +107,6 @@ if [ ! -f "$P/lib/libshaderc_shared.so" ]; then
     cp "$W/shaderc/libshaderc/include/shaderc/"*.h "$P/include/shaderc/"
     cp -P "$W/shaderc/build/libshaderc/libshaderc_shared.so"* "$P/lib/"
 fi
+# online co-op's WebRTC, static: libdatachannel over Mbed TLS (tools/build_netdeps.sh, its own pinned sources)
+JOBS=$JOBS bash tools/build_netdeps.sh linux "$ARCH" "$P"
 echo "deps ($ARCH): $(cd "$P/lib" && ls *.so | tr '\n' ' ')"

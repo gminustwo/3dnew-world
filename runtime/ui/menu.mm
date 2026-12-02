@@ -760,6 +760,8 @@ static void tab_display(void) {
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
 extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
+extern "C" void netplay_room_code(char *out, size_t n);
+extern "C" bool netplay_has_service(void);
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
 extern "C" const char *discord_status_text(void);  // runtime/discord.c
@@ -803,30 +805,71 @@ static void tab_gameplay(void) {
     }
     opt_section("Online co-op");
     {
-        // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts)
-        char st[400], d[1800], addr[32], rl[8];
+        // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts; through
+        // the port's room service by default, or straight to the host's port)
+        char st[400], d[2400], addr[32], rl[8], code[8];
         netplay_status(st, sizeof st);
-        upnp_status(rl, sizeof rl, addr, sizeof addr);
-        snprintf(d, sizeof d,
-                 "Play the game's Local Wireless Play with friends over the internet. One of you hosts: no server.\n\n"
-                 "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your router is asked to open "
-                 "port %d (TCP and UDP) to this PC while the room is open; then \"Copy my address\" here gives you what "
-                 "your friends enter. If the router won't, forward that port to this PC by hand - or play on one home "
-                 "network, with this PC's local address.\n\n"
-                 "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
-                 "Now: %s.", g_settings.net_port, st);
+        bool svc = netplay_has_service();
+        int mode = !svc || !strcmp(g_settings.net_mode, "port") ? 2 : !strcmp(g_settings.net_mode, "direct") ? 1 : 0;
+        if (svc) {
+            static const char *const modes[] = {"Private relay", "Direct first", "Host on my own port"};
+            static const char *const keys[] = {"relay", "direct", "port"};
+            snprintf(d, sizeof d,
+                     "How the players' copies reach each other.\n\n"
+                     "Private relay: rooms by a code, and play goes through Cloudflare's relay, so no player sees "
+                     "another's internet address. Works on any home network.\n\n"
+                     "Direct first: as Private relay, but the copies talk directly when they can (each then sees the "
+                     "other's address), through the relay when they can't. A little quicker.\n\n"
+                     "Host on my own port: no room service - the host's router must let the others in, and they type "
+                     "the host's address. Also how you play with a copy older than this one.\n\n"
+                     "Everyone in a room uses the same kind: Private relay and Direct first can meet; Host on my own "
+                     "port only with itself.\n\nNow: %s.", st);
+            if (opt_choice("Connection", &mode, modes, 3, 0, d)) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", keys[mode]);
+        }
         opt_text("Your name", g_settings.net_name, sizeof g_settings.net_name, "Player",
                  "The name the other players see: in the room list and over your character. Up to 10 characters. "
                  "The game reads it when you go into Local Wireless Play.");
-        opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
-        opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
-        opt_toggle("Open the port on the router", &g_settings.net_upnp, true,
-                   "When you host a room, ask your router (UPnP) to forward the port to this PC, for as long as the "
-                   "room is open. Off: forward it on the router yourself.");
-        if (addr[0] && opt_button("Copy my address",
-                                  "Copies your internet address and port - what your friends enter as \"Host to join\" "
-                                  "- to the clipboard. It isn't shown here, so it stays out of screenshots and videos."))
-            SDL_SetClipboardText(addr);
+        if (mode != 2) {
+            netplay_room_code(code, sizeof code);
+            snprintf(d, sizeof d,
+                     "To join a friend's room: their room code here, then in the game Local/Online > Local Wireless "
+                     "Play > Join Game. Empty: the game's room list shows the rooms their hosts made public.\n\n"
+                     "To host: in the game, Local/Online > Local Wireless Play > Create Room; then \"Your room code\" "
+                     "below is what your friends enter.\n\nNow: %s.", st);
+            opt_text("Room code", g_settings.net_room, sizeof g_settings.net_room, "a friend's code, or empty", d);
+            opt_toggle("Show my room to everyone", &g_settings.net_public, false,
+                       "A room you host is listed for every player of this port who joins without a code, not only "
+                       "for those you give the code to. From the next room you make.");
+            static bool show_code;
+            if (!code[0]) show_code = false;
+            else {
+                if (opt_action("Your room code", show_code ? code : "Show",
+                               "The code of the room you're hosting, for your friends. Hidden until you ask, so it stays "
+                               "out of screenshots and streams.", false))
+                    show_code = !show_code;
+                if (opt_button("Copy my room code", "Copies the room code to the clipboard (it isn't drawn here)."))
+                    SDL_SetClipboardText(code);
+            }
+        } else {
+            upnp_status(rl, sizeof rl, addr, sizeof addr);
+            snprintf(d, sizeof d,
+                     "Host on my own port: no room service.\n\n"
+                     "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your router is asked to "
+                     "open port %d (TCP and UDP) to this PC while the room is open; then \"Copy my address\" here gives "
+                     "you what your friends enter. If the router won't, forward that port to this PC by hand - or play "
+                     "on one home network, with this PC's local address.\n\n"
+                     "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
+                     "Now: %s.", g_settings.net_port, st);
+            opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
+            opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
+            opt_toggle("Open the port on the router", &g_settings.net_upnp, true,
+                       "When you host a room, ask your router (UPnP) to forward the port to this PC, for as long as the "
+                       "room is open. Off: forward it on the router yourself.");
+            if (addr[0] && opt_button("Copy my address",
+                                      "Copies your internet address and port - what your friends enter as \"Host to "
+                                      "join\" - to the clipboard. It isn't shown here, so it stays out of screenshots and videos."))
+                SDL_SetClipboardText(addr);
+        }
     }
     opt_section("Discord");
     {   // (runtime/discord.c; the words: runtime/hle/presence.c)

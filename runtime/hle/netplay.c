@@ -17,7 +17,18 @@
 // 169.254.X.Y addresses are made up here).
 // Between the copies (all through the host: a star): TCP frames [u32 length][u8 type][payload] for joining and the
 // room's state, and UDP datagrams for play once a member's UDP got through (until then its packets go by TCP too).
+// The link between copies comes two ways (Settings > Online co-op > Connection, g_settings.net_mode):
+//   - through the room service (service/relay: our Cloudflare Worker), the default: the host's copy makes a room there
+//     and gets a code; a player's copy finds the room by its code (or in the public list), and the two set up a
+//     WebRTC connection (runtime/hle/netrelay.cpp, libdatachannel) - "Private relay": only through Cloudflare's relay
+//     (TURN), so no player's address reaches another; "Direct first": a direct path when one works, else the relay.
+//     The same frames as below travel on its two channels: "ctrl" (reliable, in order) and "play" (F_DATA: unordered,
+//     no resends - what UDP carries otherwise).
+//   - "Host on my own port": no service - the host's copy listens on its port, the others type its address.
 // LARECOMP_NET_JOIN=<host[:port]> / LARECOMP_NET_PORT=<port>: the settings, for tests (two copies on one PC).
+// LARECOMP_NET_MODE=relay|direct|port, LARECOMP_NET_ROOM=<code>, LARECOMP_NET_PUBLIC=0|1: the settings, for tests;
+// LARECOMP_NET_SERVICE=<wss url>: another room service; LARECOMP_NET_CODE_FILE=<path>: (tests) a host writes its
+// room's code there (the log never shows a whole code), and LARECOMP_NET_ROOM_FILE=<path> a player reads it.
 // LARECOMP_NET_DELAY=<ms>[:<jitter ms>] / LARECOMP_NET_LOSS=<percent>: (tests) the other copies' packets reach this
 // copy's game that much later, or not at all - an internet link between two copies on one PC.
 #ifdef _WIN32
@@ -55,9 +66,14 @@ typedef int sock_t;
 #include "../kernel.h"
 #include "../platform.h"
 #include "../settings.h"
+#include "netrelay.h"
 
 #define NET_PORT_DEFAULT 41500
-#define PROTO_VERSION 1
+#define PROTO_VERSION 1                 // the frames over TCP / UDP (Host on my own port)
+#define PROTO_VERSION_RTC 2             // the same frames over WebRTC (through the room service)
+#define NET_SERVICE_DEFAULT "wss://relay.gminustwo.workers.dev"
+#define SERVICE_PROTO "1"               // the room service's own protocol (service/relay/src/index.js PROTO)
+#define GAME_ID_DEFAULT "010028600ebda000"  // (the public list when the game's scan names no game)
 #define MAGIC_TCP 0x334e444cu  // "LDN3"
 #define MAGIC_UDP 0x55444e4cu  // "LNDU"
 
@@ -197,9 +213,16 @@ typedef struct {
     uint64_t ping_sent, last_rx;
     int ping_ms;
     char name[33];
+    int pc;                    // through the room service: its WebRTC connection (netrelay.cpp), 0: none
+    bool ch_open[2];           // its channels: ctrl, play
+    bool pc_up;                // the connection came up (once: logged)
+    int seat;                  // host: the seat the room service gave this player (1..7), 0: none
+    uint64_t pc_started;       // when its connection was started
+    uint64_t bytes_in, bytes_out;
 } Peer;
 enum { MAX_PEERS = 8 };
 static Peer g_peers[MAX_PEERS];          // host: the members' connections; member: [0] the host
+static bool peer_up(const Peer *p) { return p->tcp != BAD_SOCK || p->pc; }
 static sock_t g_listen = BAD_SOCK, g_udp = BAD_SOCK;
 static bool g_hosting, g_thread_on;
 static int g_port;
@@ -239,7 +262,17 @@ static void net_wsa(void) {
 
 // A frame to one peer (blocking for its few bytes: TCP's buffer takes them)
 static void send_frame(Peer *p, int type, const void *a, int an, const void *b, int bn) {
+    if (p->pc) {  // WebRTC: one message, [u8 type][payload]; F_DATA on "play", the rest in order on "ctrl"
+        uint8_t m[0x10000 + 32];
+        if (1 + an + bn > (int)sizeof m) return;
+        m[0] = (uint8_t)type;
+        if (an) memcpy(m + 1, a, (size_t)an);
+        if (bn) memcpy(m + 1 + an, b, (size_t)bn);
+        if (p->ch_open[type == F_DATA]) nr_pc_send(p->pc, type == F_DATA, m, 1 + an + bn), p->bytes_out += (uint64_t)(1 + an + bn);
+        return;
+    }
     if (p->tcp == BAD_SOCK) return;
+    p->bytes_out += (uint64_t)(5 + an + bn);
     uint8_t hdr[5];
     uint32_t len = (uint32_t)(1 + an + bn);
     memcpy(hdr, &len, 4);
@@ -264,6 +297,7 @@ static void send_frame(Peer *p, int type, const void *a, int an, const void *b, 
 
 static void peer_reset(Peer *p) {
     if (p->tcp != BAD_SOCK) sock_close(p->tcp);
+    if (p->pc) nr_pc_close(p->pc);
     memset(p, 0, sizeof *p);
     p->tcp = BAD_SOCK, p->node = -1;
 }
@@ -387,9 +421,9 @@ static void route(int from, const DataHdr *h, const uint8_t *d, int n) {
     if (!g_hosting) {  // a member: everything goes to the host (a broadcast too: it passes it on)
         if (from == L.my_node) {
             if (h->dst_ip == L.my_ip) { deliver_local(h->src_ip, h->src_port, h->dst_ip, h->dst_port, d, n); return; }
-            if (g_peers[0].tcp == BAD_SOCK) return;
+            if (!peer_up(&g_peers[0])) return;
             Peer *p = &g_peers[0];
-            if (g_udp_ok && g_udp != BAD_SOCK) {
+            if (!p->pc && g_udp_ok && g_udp != BAD_SOCK) {
                 uint8_t buf[0x10000];
                 uint32_t m = MAGIC_UDP;
                 if (12 + (int)sizeof *h + n > (int)sizeof buf) return;
@@ -407,7 +441,7 @@ static void route(int from, const DataHdr *h, const uint8_t *d, int n) {
     if (bcast && from != 0) deliver_local(h->src_ip, h->src_port, h->dst_ip, h->dst_port, d, n);
     for (int i = 0; i < MAX_PEERS; i++) {
         Peer *p = &g_peers[i];
-        if (p->tcp == BAD_SOCK || p->node < 0 || p->node == from) continue;
+        if (!peer_up(p) || p->node < 0 || p->node == from) continue;
         if (!bcast && L.info.ldn.nodes[p->node].ip != h->dst_ip) continue;
         send_data_to(p, h, d, n);
         L.data_out++;
@@ -415,10 +449,12 @@ static void route(int from, const DataHdr *h, const uint8_t *d, int n) {
 }
 
 // ---- the room's state to the members
+static void svc_info_changed(void);
 static void broadcast_info(void) {
     uint8_t has = 1;
     for (int i = 0; i < MAX_PEERS; i++)
-        if (g_peers[i].tcp != BAD_SOCK) send_frame(&g_peers[i], F_INFO, &has, 1, &L.info, sizeof L.info);
+        if (peer_up(&g_peers[i])) send_frame(&g_peers[i], F_INFO, &has, 1, &L.info, sizeof L.info);
+    svc_info_changed();  // (and the room service's copy, for those looking at the room)
 }
 
 static void host_drop_member(Peer *p, const char *why) {
@@ -494,7 +530,7 @@ static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
             uint32_t magic = 0;
             uint16_t ver = 0;
             if (n >= 6) memcpy(&magic, d, 4), memcpy(&ver, d + 4, 2);
-            if (magic != MAGIC_TCP || ver != PROTO_VERSION) {
+            if (magic != MAGIC_TCP || ver != (p->pc ? PROTO_VERSION_RTC : PROTO_VERSION)) {
                 LOG("[net] a connection that isn't this port's (or another version of it): closed\n");
                 peer_reset(p);
                 return;
@@ -574,6 +610,7 @@ static void peer_read(Peer *p) {
         }
         if (k < 0) return;
         p->rx_n += k;
+        p->bytes_in += (uint64_t)k;
         while (p->rx_n >= 5) {
             uint32_t len;
             memcpy(&len, p->rx, 4);
@@ -630,9 +667,12 @@ static void udp_read(void) {
     }
 }
 
+static void relay_poll(void);
+static void relay_tick(uint64_t t);
 static void *net_thread(void *arg) {
     (void)arg;
     uint64_t last_ping = 0, last_stats = now_ms(), last_hello = 0;
+    intptr_t wake = nr_available() ? nr_wake_socket() : -1;  // (readable while WebRTC / room service events wait)
     for (;;) {
 #ifdef _WIN32
         fd_set rs;
@@ -641,22 +681,25 @@ static void *net_thread(void *arg) {
         if (g_listen != BAD_SOCK) FD_SET(g_listen, &rs);
         if (g_udp != BAD_SOCK) FD_SET(g_udp, &rs);
         for (int i = 0; i < MAX_PEERS; i++) if (g_peers[i].tcp != BAD_SOCK) FD_SET(g_peers[i].tcp, &rs);
+        if (wake != -1) FD_SET((SOCKET)wake, &rs);
         pthread_mutex_unlock(&g_net);
         struct timeval tv = {0, 20000};
         if (rs.fd_count) select(0, &rs, NULL, NULL, &tv);
         else plat_sleep_until_ns(plat_now_ns() + 20000000);
 #else
-        struct pollfd pf[2 + MAX_PEERS];
+        struct pollfd pf[3 + MAX_PEERS];
         int np = 0;
         pthread_mutex_lock(&g_net);
         if (g_listen != BAD_SOCK) pf[np++] = (struct pollfd){g_listen, POLLIN, 0};
         if (g_udp != BAD_SOCK) pf[np++] = (struct pollfd){g_udp, POLLIN, 0};
         for (int i = 0; i < MAX_PEERS; i++) if (g_peers[i].tcp != BAD_SOCK) pf[np++] = (struct pollfd){g_peers[i].tcp, POLLIN, 0};
+        if (wake != -1) pf[np++] = (struct pollfd){(int)wake, POLLIN, 0};
         pthread_mutex_unlock(&g_net);
         if (np) poll(pf, (nfds_t)np, 20);
         else plat_sleep_until_ns(plat_now_ns() + 20000000);
 #endif
         pthread_mutex_lock(&g_net);
+        if (wake != -1) relay_poll();
         if (g_listen != BAD_SOCK) {
             for (;;) {
                 struct sockaddr_in a;
@@ -677,10 +720,11 @@ static void *net_thread(void *arg) {
         if (g_udp != BAD_SOCK) udp_read();
         for (int i = 0; i < MAX_PEERS; i++) if (g_peers[i].tcp != BAD_SOCK) peer_read(&g_peers[i]);
         uint64_t t = now_ms();
+        if (wake != -1) relay_tick(t);
         if (t - last_ping > 2000) {
             last_ping = t;
             for (int i = 0; i < MAX_PEERS; i++)
-                if (g_peers[i].tcp != BAD_SOCK) send_frame(&g_peers[i], F_PING, &t, 8, NULL, 0);
+                if (peer_up(&g_peers[i])) send_frame(&g_peers[i], F_PING, &t, 8, NULL, 0);
         }
         if (!g_hosting && g_peers[0].tcp != BAD_SOCK && L.my_node > 0 && !g_udp_ok && g_udp != BAD_SOCK && t - last_hello > 500) {
             last_hello = t;  // (a UDP hello until the host answers one)
@@ -696,14 +740,16 @@ static void *net_thread(void *arg) {
             int o = snprintf(line, sizeof line, "[net] %s, %d member(s):", g_hosting ? "hosting" : "joined", L.info.ldn.node_count);
             for (int i = 0; i < MAX_PEERS; i++) {
                 Peer *p = &g_peers[i];
-                if (p->tcp == BAD_SOCK) continue;
+                if (!peer_up(p)) continue;
                 n++;
-                char who[16];
+                char who[16], route[16] = "";
                 if (g_hosting) snprintf(who, sizeof who, "player %d", p->node + 1);
                 else snprintf(who, sizeof who, "host");
-                o += snprintf(line + o, sizeof line - (size_t)o, " %s %d ms %s;", who, p->ping_ms,
-                              (g_hosting ? p->udp_ok : g_udp_ok) ? "UDP" : "TCP");
-                if (o > (int)sizeof line - 64) break;
+                if (p->pc) nr_pc_route(p->pc, route, sizeof route, NULL);
+                o += snprintf(line + o, sizeof line - (size_t)o, " %s %d ms %s, %llu KB in, %llu KB out;", who, p->ping_ms,
+                              p->pc ? (route[0] ? route : "WebRTC") : (g_hosting ? p->udp_ok : g_udp_ok) ? "UDP" : "TCP",
+                              (unsigned long long)(p->bytes_in / 1024), (unsigned long long)(p->bytes_out / 1024));
+                if (o > (int)sizeof line - 96) break;
             }
             if (n) LOG("%s packets in %u (UDP %u), out %u (UDP %u)\n", line, L.data_in, L.data_udp_in, L.data_out, L.data_udp_out);
         }
@@ -750,20 +796,32 @@ static bool host_open(void) {
     upnp_host(g_port);
     return true;
 }
+static void svc_end(void);
 static void host_close(void) {
     peers_init();
+    bool port = g_listen != BAD_SOCK;
     for (int i = 0; i < MAX_PEERS; i++)
-        if (g_peers[i].tcp != BAD_SOCK) send_frame(&g_peers[i], F_CLOSED, NULL, 0, NULL, 0), peer_reset(&g_peers[i]);
+        if (peer_up(&g_peers[i])) send_frame(&g_peers[i], F_CLOSED, NULL, 0, NULL, 0), peer_reset(&g_peers[i]);
+        else if (g_peers[i].seat) peer_reset(&g_peers[i]);
     if (g_listen != BAD_SOCK) sock_close(g_listen), g_listen = BAD_SOCK;
     if (g_udp != BAD_SOCK) sock_close(g_udp), g_udp = BAD_SOCK;
-    if (g_hosting) LOG("[net] stopped hosting\n"), upnp_host(0);
+    if (g_hosting) {
+        LOG("[net] stopped hosting\n");
+        if (port) upnp_host(0);
+        svc_end();
+    }
     g_hosting = false;
 }
 
-// A member's connection to the host (under g_net; it's let go while connecting)
-static bool member_connect(void) {
+// A member's connection to the host (under g_net; it's let go while connecting). want: the room the game picked
+// (through the room service: which room's code), NULL when the game gave none.
+static int net_mode(void);
+static bool relay_member_connect(const NetworkInfo *want);
+enum { NM_RELAY, NM_DIRECT, NM_PORT };
+static bool member_connect(const NetworkInfo *want) {
     net_wsa();
     net_thread_start();
+    if (net_mode() != NM_PORT) return relay_member_connect(want);
     if (g_peers[0].tcp != BAD_SOCK) return true;
     const char *j = net_join();
     if (!j || !*j) {
@@ -833,9 +891,10 @@ static bool member_connect(void) {
 }
 static void member_close(void) {
     peers_init();
-    if (g_peers[0].tcp != BAD_SOCK) send_frame(&g_peers[0], F_LEAVE, NULL, 0, NULL, 0), peer_reset(&g_peers[0]);
+    if (peer_up(&g_peers[0])) send_frame(&g_peers[0], F_LEAVE, NULL, 0, NULL, 0), peer_reset(&g_peers[0]);
     if (g_udp != BAD_SOCK && !g_hosting) sock_close(g_udp), g_udp = BAD_SOCK;
     g_udp_ok = false;
+    if (!g_hosting) svc_end();
 }
 
 // Wait on g_net's condition until cond() or the time is up (under g_net)
@@ -851,6 +910,602 @@ static bool wait_until(bool (*cond)(void), int ms) {
         uint64_t w = (uint64_t)rt.tv_sec * 1000000000ull + (uint64_t)rt.tv_nsec + step;
         ts.tv_sec = (time_t)(w / 1000000000ull), ts.tv_nsec = (long)(w % 1000000000ull);
         pthread_cond_timedwait(&g_net_cond, &g_net, &ts);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- the room service and WebRTC links
+// (Private relay and Direct first; see the top.) The service's socket: the host's while its room is open (players are
+// put in touch through it), a player's while it looks at a room and until its connection to the host is up, or the
+// public list's. Its messages: service/relay/src/room.js and directory.js. The two copies' WebRTC descriptions and
+// candidates travel through it as text: "offer\n<sdp>", "answer\n<sdp>", "cand\n<mid>\n<candidate>".
+// Never logged: addresses, candidates, descriptions, tokens, relay credentials, whole room codes (2 characters).
+static int net_mode(void) {
+    if (!nr_available()) return NM_PORT;  // (built without the WebRTC library)
+    const char *e = getenv("LARECOMP_NET_MODE");
+    const char *m = e ? e : g_settings.net_mode;
+    return !strcmp(m, "port") ? NM_PORT : !strcmp(m, "direct") ? NM_DIRECT : NM_RELAY;
+}
+static const char *net_service(void) {
+    const char *e = getenv("LARECOMP_NET_SERVICE");
+    return e && *e ? e : NET_SERVICE_DEFAULT;
+}
+static bool net_public(void) {
+    const char *e = getenv("LARECOMP_NET_PUBLIC");
+    return e ? atoi(e) != 0 : g_settings.net_public;
+}
+// the code to join: letters and digits, upper case (a typed "ab3 x7q" is AB3X7Q); empty: none
+static void net_room(char out[8]) {
+    const char *e = getenv("LARECOMP_NET_ROOM");
+    const char *s = e ? e : g_settings.net_room;
+    char filed[16] = "";
+    const char *rf = getenv("LARECOMP_NET_ROOM_FILE");  // (tests: the code a host wrote with LARECOMP_NET_CODE_FILE)
+    FILE *f = rf ? fopen(rf, "r") : NULL;
+    if (f) { if (fgets(filed, sizeof filed, f)) s = filed; fclose(f); }
+    int k = 0;
+    for (; *s && k < 7; s++)
+        if ((*s >= '0' && *s <= '9') || (*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z')) out[k++] = (char)(*s & ~(*s >= 'a' ? 0x20 : 0));
+    out[k] = 0;
+}
+
+enum { SV_NONE, SV_HOST, SV_LOOK, SV_LOBBY };
+static struct {
+    int ws, role;
+    bool open;                 // the socket is up
+    char code[8], token[80];   // the room (host: its token, to come back with if the socket drops)
+    char game[17];             // the game's id, as the service takes it (hex)
+    NrIce ice[6];
+    int nice;
+    bool relay;                // relay (TURN) credentials came; else why
+    char why[48];
+    bool created;              // host: the service made the room
+    bool info_dirty;           // host: the room changed since the service heard
+    uint64_t info_sent, opened, lost_at, retry_at;
+    bool have_room;            // look: the room's details came
+    NetworkInfo room;
+    int room_players, room_max;
+    bool room_open;
+    bool joined;               // look: the service gave this player a seat
+    int seat;
+    bool failed;               // refused (why) or unreachable
+    int nrooms;                // lobby: the last list
+    struct { char code[8]; NetworkInfo info; } rooms[16];
+    bool rooms_fresh;
+    uint64_t listed;
+} S;
+
+// the public rooms the game's scan last returned, by session: the code to join one by (kept apart from S - the game
+// closes and reopens its station between the scan and the connect, which ends the service's socket and clears S)
+static struct { char code[8]; uint8_t session[16]; } g_listed[16];
+static int g_nlisted;
+
+static const char *code2(const char *code, char out[8]) {  // (the log: a room code's first 2 characters)
+    snprintf(out, 8, "%.2s..", code[0] ? code : "--");
+    return out;
+}
+
+// ---- JSON (the service's messages are ours: flat, simple; strings as runtime/update.c json_str reads them)
+const char *json_str(const char *at, const char *key, char *out, size_t n);
+static long json_int(const char *j, const char *key, long def) {
+    char pat[40];
+    snprintf(pat, sizeof pat, "\"%s\":", key);
+    const char *p = strstr(j, pat);
+    return p ? strtol(p + strlen(pat), NULL, 10) : def;
+}
+static bool json_bool(const char *j, const char *key) {
+    char pat[40];
+    snprintf(pat, sizeof pat, "\"%s\":", key);
+    const char *p = strstr(j, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ') p++;
+    return !strncmp(p, "true", 4);
+}
+// s as a JSON string's inside (quotes, backslashes and control characters escaped); returns the length written
+static size_t json_esc(char *out, size_t cap, const char *s) {
+    size_t k = 0;
+    for (; *s && k + 7 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') out[k++] = '\\', out[k++] = (char)c;
+        else if (c == '\n') out[k++] = '\\', out[k++] = 'n';
+        else if (c == '\r') out[k++] = '\\', out[k++] = 'r';
+        else if (c < 0x20) k += (size_t)snprintf(out + k, cap - k, "\\u%04x", c);
+        else out[k++] = (char)c;
+    }
+    out[k] = 0;
+    return k;
+}
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static void b64_enc(const uint8_t *d, size_t n, char *out) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < n ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        out[k++] = B64[v >> 18], out[k++] = B64[(v >> 12) & 63];
+        out[k++] = i + 1 < n ? B64[(v >> 6) & 63] : '=';
+        out[k++] = i + 2 < n ? B64[v & 63] : '=';
+    }
+    out[k] = 0;
+}
+static size_t b64_dec(const char *s, uint8_t *out, size_t cap) {
+    uint32_t v = 0;
+    int bits = 0;
+    size_t k = 0;
+    for (; *s && *s != '='; s++) {
+        const char *c = strchr(B64, *s);
+        if (!c || !*s) continue;
+        v = v << 6 | (uint32_t)(c - B64), bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (k < cap) out[k++] = (uint8_t)(v >> bits);
+        }
+    }
+    return k;
+}
+// a NetworkInfo in a message (base64), whole or not at all
+static bool json_info(const char *j, const char *key, NetworkInfo *out) {
+    char b[(sizeof(NetworkInfo) + 2) / 3 * 4 + 8];
+    if (!json_str(j, key, b, sizeof b)) return false;
+    NetworkInfo in;
+    if (b64_dec(b, (uint8_t *)&in, sizeof in) != sizeof in) return false;
+    *out = in;
+    return true;
+}
+// the WebRTC servers: ice: [{urls: [...], username, credential}, ...]
+static void json_ice(const char *j) {
+    S.nice = 0;
+    const char *p = strstr(j, "\"ice\":[");
+    if (!p) return;
+    p += 7;
+    while (*p && *p != ']' && S.nice < (int)(sizeof S.ice / sizeof *S.ice)) {
+        const char *o = strchr(p, '{'), *end = o ? strchr(o, '}') : NULL;
+        if (!o || !end) break;
+        char obj[2048];
+        size_t n = (size_t)(end - o + 1) < sizeof obj - 1 ? (size_t)(end - o + 1) : sizeof obj - 1;
+        memcpy(obj, o, n), obj[n] = 0;
+        char user[256] = "", pass[256] = "";
+        json_str(obj, "username", user, sizeof user);
+        json_str(obj, "credential", pass, sizeof pass);
+        const char *u = strstr(obj, "\"urls\":");
+        if (u) u = strchr(u, '[');
+        for (const char *q = u; q && *q && *q != ']' && S.nice < (int)(sizeof S.ice / sizeof *S.ice);) {
+            const char *a = strchr(q, '"');
+            if (!a || a > strchr(q, ']')) break;
+            const char *b = strchr(a + 1, '"');
+            if (!b) break;
+            NrIce *ice = &S.ice[S.nice];
+            size_t un = (size_t)(b - a - 1) < sizeof ice->url - 1 ? (size_t)(b - a - 1) : sizeof ice->url - 1;
+            memcpy(ice->url, a + 1, un), ice->url[un] = 0;
+            snprintf(ice->user, sizeof ice->user, "%s", user), snprintf(ice->pass, sizeof ice->pass, "%s", pass);
+            if (!strncmp(ice->url, "stun:", 5) || !strncmp(ice->url, "turn:", 5)) S.nice++;
+            q = b + 1;
+        }
+        p = end + 1;
+    }
+}
+
+// ---- the service's socket
+static void svc_send(const char *json) {
+    if (S.ws && S.open) nr_ws_send(S.ws, json);
+}
+static void svc_open(int role, const char *path) {
+    if (S.ws) nr_ws_close(S.ws);
+    S.ws = 0, S.open = false, S.role = role, S.failed = false, S.why[0] = 0;
+    char url[512];
+    snprintf(url, sizeof url, "%s%s", net_service(), path);
+    static bool told;
+    if (!told) {  // (once: which service; another one's address may be personal)
+        told = true;
+        LOG("[net] online co-op: %s, through %s\n", net_mode() == NM_RELAY ? "Private relay" : "Direct first",
+            getenv("LARECOMP_NET_SERVICE") ? "a custom room service" : "the port's room service");
+    }
+    S.ws = nr_ws_open(url);
+    S.opened = now_ms();
+    if (!S.ws) S.failed = true, snprintf(S.why, sizeof S.why, "unreachable");
+}
+static void svc_end(void) {
+    if (S.ws) {
+        if (S.role == SV_HOST && S.created) svc_send("{\"t\":\"close\"}");
+        nr_ws_close(S.ws);
+    }
+    memset(&S, 0, sizeof S);
+}
+static void svc_info_changed(void) {
+    if (S.role == SV_HOST) S.info_dirty = true;
+}
+static void game_hex(const IntentId *intent, char out[17]) {
+    uint64_t id;
+    memcpy(&id, intent->lcid, 8);
+    snprintf(out, 17, "%016llx", (unsigned long long)id);
+}
+// A refusal, in words
+static const char *svc_why(const char *why) {
+    if (!strcmp(why, "update")) return "this copy of the game is too old for the room service: update it";
+    if (!strcmp(why, "no-room")) return "no open room has that code";
+    if (!strcmp(why, "full")) return "the room is full";
+    if (!strcmp(why, "game")) return "the room service doesn't take this game";
+    if (!strcmp(why, "busy") || !strcmp(why, "limit") || !strcmp(why, "rate")) return "the room service is busy: try again in a minute";
+    if (!strcmp(why, "unreachable")) return "the room service can't be reached (internet connection?)";
+    return why;
+}
+
+// host: the room to the service (create), and its changes (info)
+static void svc_room_json(char *out, size_t cap, const char *t) {
+    char b64[(sizeof(NetworkInfo) + 2) / 3 * 4 + 8];
+    b64_enc((const uint8_t *)&L.info, sizeof L.info, b64);
+    int players = L.info.ldn.node_count, max = L.info.ldn.node_max ? L.info.ldn.node_max : 8;
+    bool open = L.info.ldn.accept_policy != 1 && players < max;
+    if (!strcmp(t, "create")) {
+        char name[80];
+        json_esc(name, sizeof name, L.info.ldn.nodes[0].name);
+        snprintf(out, cap, "{\"t\":\"create\",\"scene\":%u,\"max\":%d,\"name\":\"%s\",\"public\":%s,\"info\":\"%s\"}",
+                 L.info.id.intent.scene, max, name, net_public() ? "true" : "false", b64);
+    } else snprintf(out, cap, "{\"t\":\"info\",\"info\":\"%s\",\"players\":%d,\"open\":%s}", b64, players, open ? "true" : "false");
+}
+static void svc_host_start(void) {
+    char path[128];
+    game_hex(&L.info.id.intent, S.game);
+    if (S.role == SV_HOST && S.created && S.token[0]) {  // (back after a dropped socket)
+        char code[8], token[80];
+        snprintf(code, sizeof code, "%s", S.code), snprintf(token, sizeof token, "%s", S.token);
+        snprintf(path, sizeof path, "/v1/host/%s?token=%s&proto=" SERVICE_PROTO, code, token);
+        int ws = S.ws;
+        S.ws = 0;
+        if (ws) nr_ws_close(ws);
+        svc_open(SV_HOST, path);
+        snprintf(S.code, sizeof S.code, "%s", code), snprintf(S.token, sizeof S.token, "%s", token), S.created = true;
+        return;
+    }
+    snprintf(path, sizeof path, "/v1/host?game=%s&proto=" SERVICE_PROTO, S.game);
+    svc_open(SV_HOST, path);
+}
+static void svc_look(const char *code) {
+    char path[64];
+    snprintf(path, sizeof path, "/v1/join/%s?proto=" SERVICE_PROTO, code);
+    svc_open(SV_LOOK, path);
+    snprintf(S.code, sizeof S.code, "%s", code);
+}
+static void svc_lobby(const char *game) {
+    char path[96];
+    snprintf(path, sizeof path, "/v1/lobby?game=%s&proto=" SERVICE_PROTO, game);
+    svc_open(SV_LOBBY, path);
+    snprintf(S.game, sizeof S.game, "%s", game);
+}
+
+// ---- WebRTC peers
+static Peer *peer_by_pc(int pc) {
+    for (int i = 0; i < MAX_PEERS; i++) if (pc && g_peers[i].pc == pc) return &g_peers[i];
+    return NULL;
+}
+static Peer *peer_by_seat(int seat) {
+    for (int i = 0; i < MAX_PEERS; i++) if (seat && g_peers[i].seat == seat) return &g_peers[i];
+    return NULL;
+}
+static bool relay_only(void) { return net_mode() == NM_RELAY; }
+// host: a player took a seat at the service; its offer comes next
+static Peer *host_seat(int seat) {
+    Peer *p = peer_by_seat(seat);
+    if (p) return p;
+    for (int i = 0; i < MAX_PEERS; i++)
+        if (!peer_up(&g_peers[i]) && !g_peers[i].seat) {
+            p = &g_peers[i];
+            peer_reset(p);
+            p->seat = seat, p->last_rx = now_ms();
+            LOG("[net] a player is joining through the room service\n");
+            return p;
+        }
+    LOG("[net] a player came to join with no place left: ignored\n");
+    return NULL;
+}
+// a description ("<type>\n<sdp>") or candidate ("<mid>\n<candidate>") of ours, to the other copy through the
+// service, as the browsers' shapes: data {type, sdp} / {cand, mid}
+static int g_sig_out, g_sig_in;  // (counted for the log when a connection doesn't come up)
+static void svc_signal(Peer *p, bool desc, const char *text) {
+    const char *nl = strchr(text, '\n');
+    if (!nl) return;
+    size_t n = strlen(text) * 2 + 64;
+    char *a = malloc(n), *b = malloc(n), *msg = malloc(2 * n + 160), *head = malloc((size_t)(nl - text) + 1);
+    if (!a || !b || !msg || !head) { free(a), free(b), free(msg), free(head); return; }
+    memcpy(head, text, (size_t)(nl - text)), head[nl - text] = 0;
+    json_esc(a, n, head);    // type, or mid
+    json_esc(b, n, nl + 1);  // sdp, or the candidate
+    char to[24] = "";
+    if (g_hosting) snprintf(to, sizeof to, "\"to\":%d,", p->seat);
+    if (desc) snprintf(msg, 2 * n + 160, "{\"t\":\"signal\",%s\"data\":{\"type\":\"%s\",\"sdp\":\"%s\"}}", to, a, b);
+    else snprintf(msg, 2 * n + 160, "{\"t\":\"signal\",%s\"data\":{\"mid\":\"%s\",\"cand\":\"%s\"}}", to, a, b);
+    svc_send(msg);
+    g_sig_out++;
+    free(a), free(b), free(msg), free(head);
+}
+// the other copy's description or candidate (the whole message: its data's fields are read from it)
+static void signal_in(int from, const char *j) {
+    Peer *p = g_hosting ? host_seat(from) : &g_peers[0];
+    if (!p) return;
+    g_sig_in++;
+    size_t n = strlen(j) + 1;
+    char *v = malloc(n), type[16] = "", mid[32] = "";
+    if (!v) return;
+    if (json_str(j, "cand", v, n)) {
+        json_str(j, "mid", mid, sizeof mid);
+        if (p->pc) nr_pc_candidate(p->pc, mid, v);
+    } else if (json_str(j, "type", type, sizeof type) && json_str(j, "sdp", v, n)) {
+        if (!strcmp(type, "offer") && g_hosting) {
+            if (!p->pc) {  // (one connection a seat)
+                if (relay_only() && !S.relay)
+                    LOG("[net] a player can't connect: the relay isn't available (%s)\n", S.why[0] ? S.why : "no credentials");
+                else {
+                    p->pc = nr_pc_new(S.ice, S.nice, relay_only(), false);
+                    p->pc_started = now_ms();
+                    if (p->pc) nr_pc_remote(p->pc, "offer", v);
+                }
+            }
+        } else if (!strcmp(type, "answer") && !g_hosting && p->pc) nr_pc_remote(p->pc, "answer", v);
+    }
+    free(v);
+}
+static void link_lost(Peer *p, const char *why) {
+    if (g_hosting) {
+        if (p->node > 0) host_drop_member(p, why);
+        else peer_reset(p);
+        return;
+    }
+    LOG("[net] connection to the host lost (%s)\n", why);
+    peer_reset(p);
+    if (L.state == ST_STATION_CONNECTED) L.reason = DR_SIGNAL_LOST, set_state(ST_STATION);
+}
+static void pc_state(Peer *p, int st) {
+    if (st == 2 && !p->pc_up) {  // connected
+        p->pc_up = true;
+        char route[16];
+        int rtt;
+        nr_pc_route(p->pc, route, sizeof route, &rtt);
+        if (g_hosting) LOG("[net] a player's connection is up in %d ms (%s)\n", (int)(now_ms() - p->pc_started), route[0] ? route : "?");
+        else LOG("[net] connection to the host up in %d ms (%s)\n", (int)(now_ms() - p->pc_started), route[0] ? route : "?");
+    } else if (st == 4) link_lost(p, p->pc_up ? "the connection failed" : "no path between the copies (firewall?)");
+    else if (st == 5 && p->pc_up) link_lost(p, "the connection closed");
+}
+static void ch_opened(Peer *p, int which) {
+    p->ch_open[which & 1] = true;
+    if (!p->ch_open[0] || !p->ch_open[1]) return;
+    p->last_rx = now_ms();
+    if (!g_hosting) {  // (a member: its hello, as on TCP)
+        uint8_t hello[6];
+        uint32_t m = MAGIC_TCP;
+        uint16_t v = PROTO_VERSION_RTC;
+        memcpy(hello, &m, 4), memcpy(hello + 4, &v, 2);
+        send_frame(p, F_HELLO, hello, 6, NULL, 0);
+    }
+}
+
+// ---- the service's messages
+static void svc_lost(const char *why) {
+    int role = S.role;
+    if (S.ws) nr_ws_close(S.ws);
+    S.ws = 0, S.open = false;
+    if (role == SV_HOST && S.created) {  // (the room waits a minute for its host: back in a few seconds)
+        if (!S.lost_at) {
+            S.lost_at = now_ms();
+            LOG("[net] the room service's connection dropped: reconnecting\n");
+        }
+        S.retry_at = now_ms() + 3000;
+        return;
+    }
+    if (!S.failed) {
+        S.failed = true;
+        if (!S.why[0]) snprintf(S.why, sizeof S.why, "%s", why && *why ? "unreachable" : "closed");
+        if (role == SV_HOST) LOG("[net] the room service: %s - players can't join this room\n", svc_why(S.why));
+    }
+}
+static void svc_message(const char *j) {
+    char t[24], c2[8];
+    if (!json_str(j, "t", t, sizeof t)) return;
+    if (!strcmp(t, "hello")) {  // host: the service holds a code for the room; make it
+        json_str(j, "code", S.code, sizeof S.code);
+        char msg[2048];
+        svc_room_json(msg, sizeof msg, "create");
+        svc_send(msg);
+    } else if (!strcmp(t, "created")) {
+        json_str(j, "code", S.code, sizeof S.code);
+        json_str(j, "token", S.token, sizeof S.token);
+        json_ice(j);
+        S.relay = json_bool(j, "relay");
+        if (!S.relay) json_str(j, "why", S.why, sizeof S.why);
+        S.created = true, S.info_dirty = false, S.info_sent = now_ms();
+        LOG("[net] room %s open on the room service (%d ms)%s; relay %s\n", code2(S.code, c2), (int)(now_ms() - S.opened),
+            net_public() ? ", listed for everyone" : "", S.relay ? "ready" : S.why[0] ? S.why : "unavailable");
+        const char *f = getenv("LARECOMP_NET_CODE_FILE");  // (tests)
+        FILE *cf = f ? fopen(f, "w") : NULL;
+        if (cf) fprintf(cf, "%s\n", S.code), fclose(cf);
+    } else if (!strcmp(t, "resumed")) {
+        LOG("[net] back on the room service after %d ms\n", (int)(now_ms() - S.lost_at));
+        S.lost_at = 0, S.info_dirty = true;
+    } else if (!strcmp(t, "member")) host_seat((int)json_int(j, "id", 0));
+    else if (!strcmp(t, "left")) {  // (a player's service socket gone: before its connection came up, it gave up)
+        Peer *p = peer_by_seat((int)json_int(j, "id", 0));
+        if (p && !(p->ch_open[0] && p->ch_open[1])) { LOG("[net] a joining player gave up\n"); peer_reset(p); }
+        else if (p) p->seat = 0;
+    } else if (!strcmp(t, "signal")) signal_in((int)json_int(j, "from", 0), j);
+    else if (!strcmp(t, "room")) {  // look: the room's details (as its host last told the service)
+        if (json_info(j, "info", &S.room)) S.have_room = true;
+        S.room_players = (int)json_int(j, "players", 0), S.room_max = (int)json_int(j, "max", 8);
+        S.room_open = json_bool(j, "open");
+    } else if (!strcmp(t, "joined")) {
+        S.seat = (int)json_int(j, "id", 0);
+        json_ice(j);
+        S.relay = json_bool(j, "relay");
+        if (!S.relay) json_str(j, "why", S.why, sizeof S.why);
+        S.joined = true;
+    } else if (!strcmp(t, "rooms")) {  // lobby: [{code, name, players, max, info}]
+        S.nrooms = 0;
+        const char *p = strstr(j, "\"rooms\":[");
+        while (p && S.nrooms < (int)(sizeof S.rooms / sizeof *S.rooms)) {
+            const char *o = strchr(p + 1, '{'), *end = o ? strchr(o, '}') : NULL;
+            if (!o || !end) break;
+            size_t n = (size_t)(end - o + 1);
+            char *obj = malloc(n + 1);
+            if (!obj) break;
+            memcpy(obj, o, n), obj[n] = 0;
+            if (json_str(obj, "code", S.rooms[S.nrooms].code, sizeof S.rooms[S.nrooms].code) &&
+                json_info(obj, "info", &S.rooms[S.nrooms].info))
+                S.nrooms++;
+            free(obj);
+            p = end;
+        }
+        S.rooms_fresh = true;
+    } else if (!strcmp(t, "closed")) {
+        json_str(j, "why", S.why, sizeof S.why);
+        if (S.role == SV_LOOK) S.have_room = false;
+        S.failed = true;
+    } else if (!strcmp(t, "error")) {
+        json_str(j, "why", S.why, sizeof S.why);
+        S.failed = true;
+        LOG("[net] the room service: %s\n", svc_why(S.why));
+    }
+}
+
+// The events of the WebRTC library and the service's socket (net_thread, under g_net)
+static void relay_poll(void) {
+    nr_wake_drain();
+    NrEvent e;
+    bool any = false;
+    while (nr_next(&e)) {
+        any = true;
+        Peer *p = e.kind >= NR_PC_DESC ? peer_by_pc(e.id) : NULL;
+        switch (e.kind) {
+        case NR_WS_OPEN:
+            if (e.id == S.ws) {
+                S.open = true;
+                if (S.role == SV_LOBBY) svc_send("{\"t\":\"list\"}"), S.listed = now_ms(), S.rooms_fresh = false;
+            }
+            break;
+        case NR_WS_TEXT:
+            if (e.id == S.ws && e.text) svc_message(e.text);
+            break;
+        case NR_WS_CLOSED:
+            if (e.id == S.ws) svc_lost(e.text);
+            break;
+        case NR_PC_DESC:
+        case NR_PC_CAND:
+            if (p && e.text) svc_signal(p, e.kind == NR_PC_DESC, e.text);
+            break;
+        case NR_PC_STATE:
+            if (p) pc_state(p, e.value);
+            break;
+        case NR_CH_OPEN:
+            if (p) ch_opened(p, e.value);
+            break;
+        case NR_CH_CLOSED:
+            if (p && e.value == 0 && p->ch_open[0]) link_lost(p, "the connection closed");
+            break;
+        case NR_CH_MSG:
+            if (p && e.len >= 1 && e.data) {
+                p->bytes_in += (uint64_t)e.len;
+                on_frame(p, e.data[0], e.data + 1, e.len - 1);
+            }
+            break;
+        }
+        free(e.text), free(e.data);
+    }
+    if (any) pthread_cond_broadcast(&g_net_cond);
+}
+// Now and then (net_thread, under g_net): the room's changes to the service, a host's socket back after a drop,
+// players that never connected let go
+static void relay_tick(uint64_t t) {
+    if (S.role == SV_HOST && S.created && S.open && S.info_dirty && t - S.info_sent >= 2000) {
+        char msg[2048];
+        svc_room_json(msg, sizeof msg, "info");
+        svc_send(msg);
+        S.info_dirty = false, S.info_sent = t;
+    }
+    if (S.role == SV_HOST && !S.ws && S.lost_at && t >= S.retry_at) {
+        if (t - S.lost_at > 55000) {
+            LOG("[net] the room service stayed out of reach: new players can't join this room (those in it play on)\n");
+            S.lost_at = 0, S.failed = true, S.role = SV_NONE;
+        } else svc_host_start();
+    }
+    if (g_hosting)
+        for (int i = 0; i < MAX_PEERS; i++) {
+            Peer *p = &g_peers[i];
+            if (p->seat && p->node < 0 && t - p->last_rx > 30000 && !(p->ch_open[0] && p->ch_open[1])) {
+                LOG("[net] a joining player didn't connect in 30 s: let go\n");
+                peer_reset(p);
+            }
+        }
+}
+
+// ---- a player: the rooms the game's scan sees, and the connection to one host
+static bool room_cond(void) { return S.have_room || S.failed; }
+static bool rooms_cond(void) { return S.rooms_fresh || S.failed; }
+static bool seat_cond(void) { return S.joined || S.failed; }
+static bool channels_cond(void) {
+    const Peer *p = &g_peers[0];
+    return !p->pc || (p->ch_open[0] && p->ch_open[1]);
+}
+static bool filter_ok(const NetworkInfo *in, const ScanFilter *f);
+static int relay_scan(NetworkInfo *out, int cap, const ScanFilter *f) {
+    char code[8];
+    net_room(code);
+    if (code[0]) {  // a code: that room
+        if (S.role != SV_LOOK || strcmp(S.code, code) || (!S.ws && S.failed && now_ms() - S.opened > 5000)) svc_look(code);
+        wait_until(room_cond, 1500);
+        if (S.have_room && cap > 0 && filter_ok(&S.room, f)) { out[0] = S.room; return 1; }
+        return 0;
+    }
+    char game[17];  // no code: the public rooms of the game the scan looks for
+    if (f && (f->flag & 0x1)) game_hex(&f->id.intent, game);
+    else snprintf(game, sizeof game, "%s", GAME_ID_DEFAULT);
+    if (S.role != SV_LOBBY || strcmp(S.game, game) || (!S.ws && now_ms() - S.opened > 5000)) svc_lobby(game);
+    else if (S.open && now_ms() - S.listed > 2000) svc_send("{\"t\":\"list\"}"), S.listed = now_ms(), S.rooms_fresh = false;
+    wait_until(rooms_cond, 1500);
+    int n = 0;
+    if (S.rooms_fresh) g_nlisted = 0;
+    for (int i = 0; i < S.nrooms && n < cap; i++)
+        if (filter_ok(&S.rooms[i].info, f)) {
+            out[n++] = S.rooms[i].info;
+            if (S.rooms_fresh && g_nlisted < (int)(sizeof g_listed / sizeof *g_listed)) {
+                snprintf(g_listed[g_nlisted].code, sizeof g_listed[g_nlisted].code, "%s", S.rooms[i].code);
+                memcpy(g_listed[g_nlisted].session, S.rooms[i].info.id.session, 16);
+                g_nlisted++;
+            }
+        }
+    return n;
+}
+static bool relay_member_connect(const NetworkInfo *want) {
+    Peer *p = &g_peers[0];
+    if (p->pc && p->ch_open[0] && p->ch_open[1]) return true;
+    char code[8], c2[8];
+    net_room(code);
+    if (!code[0] && want)  // (a room from the public list: its code)
+        for (int i = 0; i < g_nlisted; i++)
+            if (!memcmp(g_listed[i].session, want->id.session, 16)) snprintf(code, sizeof code, "%s", g_listed[i].code);
+    if (!code[0]) {
+        LOG("[net] no room to join: Settings > Online co-op > Room code (or a room from the public list)\n");
+        return false;
+    }
+    if (S.role != SV_LOOK || strcmp(S.code, code) || !S.ws) svc_look(code);
+    if (!wait_until(room_cond, 6000) || !S.have_room) {
+        LOG("[net] room %s: %s\n", code2(code, c2), S.why[0] ? svc_why(S.why) : "the room service didn't answer");
+        return false;
+    }
+    S.joined = false;
+    svc_send("{\"t\":\"join\"}");
+    if (!wait_until(seat_cond, 8000) || !S.joined) {
+        LOG("[net] room %s: no seat (%s)\n", code2(code, c2), S.why[0] ? svc_why(S.why) : "the room service didn't answer");
+        return false;
+    }
+    if (relay_only() && !S.relay) {
+        LOG("[net] the relay isn't available (%s): Private relay can't connect (Direct first can try)\n", S.why[0] ? S.why : "no credentials");
+        return false;
+    }
+    peer_reset(p);
+    snprintf(p->name, sizeof p->name, "host");
+    p->pc = nr_pc_new(S.ice, S.nice, relay_only(), true);
+    p->pc_started = now_ms(), p->last_rx = now_ms();
+    if (!p->pc) return false;
+    if (!wait_until(channels_cond, 15000) || !p->pc || !p->ch_open[0] || !p->ch_open[1]) {
+        LOG("[net] couldn't connect to the host of room %s in 15 s (setup messages: %d sent, %d received; %d relay "
+            "server(s))\n", code2(code, c2), g_sig_out, g_sig_in, S.nice);
+        if (p->pc) peer_reset(p);
+        return false;
     }
     return true;
 }
@@ -912,7 +1567,9 @@ HLE_FUNC("_ZN2nn3ldn16CloseAccessPointEv", ldn_close_ap) {
 
 static uint32_t create_network(const NetworkConfig *nc, const SecurityConfig *sc, const UserConfig *uc) {
     if (L.state != ST_AP) return R_INVALID_STATE;
-    if (!host_open()) return R_INVALID_STATE;
+    bool relay = net_mode() != NM_PORT;
+    if (relay) net_wsa(), net_thread_start(), g_hosting = true;  // (the room service: opened below, with the room)
+    else if (!host_open()) return R_INVALID_STATE;
     NetworkInfo *in = &L.info;
     // (the advertise data is set before the room is made - kept: it's what the others' room list shows, the game's
     // session details; wiped, the joining game had nothing to go on and never answered the host)
@@ -954,6 +1611,7 @@ static uint32_t create_network(const NetworkConfig *nc, const SecurityConfig *sc
         in->ldn.node_max, nc->intent.lcid[0], nc->intent.lcid[1], nc->intent.lcid[2], nc->intent.lcid[3],
         nc->intent.lcid[4], nc->intent.lcid[5], nc->intent.lcid[6], nc->intent.lcid[7], nc->intent.scene,
         ip_str(L.my_ip, b));
+    if (relay) svc_host_start();  // (the code comes back in a moment: the menu shows it)
     set_state(ST_AP_CREATED);
     return 0;
 }
@@ -1010,7 +1668,7 @@ HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) {
     pthread_mutex_lock(&g_net);
     for (int i = 0; i < MAX_PEERS; i++) {
         Peer *p = &g_peers[i];
-        if (p->tcp != BAD_SOCK && p->node > 0 && L.info.ldn.nodes[p->node].ip == ip) {
+        if (peer_up(p) && p->node > 0 && L.info.ldn.nodes[p->node].ip == ip) {
             uint8_t reason = 2;
             send_frame(p, F_REJECT, &reason, 1, NULL, 0);
             host_drop_member(p, "sent away by the host's game");
@@ -1036,7 +1694,7 @@ HLE_FUNC("_ZN2nn3ldn12CloseStationEv", ldn_close_station) {
     c->x[0] = 0;
 }
 
-static bool have_info_cond(void) { return L.have_info || g_peers[0].tcp == BAD_SOCK; }
+static bool have_info_cond(void) { return L.have_info || !peer_up(&g_peers[0]); }
 static bool filter_ok(const NetworkInfo *in, const ScanFilter *f) {
     if (!f) return true;
     if ((f->flag & 0x1) && memcmp(in->id.intent.lcid, f->id.intent.lcid, 8)) return false;
@@ -1052,8 +1710,13 @@ static void scan(Cpu *c) {
     const ScanFilter *f = NPTR(ScanFilter, 3);
     pthread_mutex_lock(&g_net);
     int n = 0;
-    if (L.state == ST_STATION || L.state == ST_STATION_CONNECTED) {
-        if (member_connect()) {
+    if (L.state == ST_STATION_CONNECTED && net_mode() != NM_PORT) {  // (in the room already: the room as it is)
+        if (L.have_info && cap > 0 && filter_ok(&L.info, f)) out[0] = L.info, n = 1;
+    } else if (L.state == ST_STATION && net_mode() != NM_PORT) {
+        net_wsa(), net_thread_start();
+        n = relay_scan(out, cap, f);
+    } else if (L.state == ST_STATION || L.state == ST_STATION_CONNECTED) {
+        if (member_connect(NULL)) {
             if (L.state == ST_STATION) {  // (a fresh look: ask again)
                 uint8_t hello[6];
                 uint32_t m = MAGIC_TCP;
@@ -1075,10 +1738,10 @@ static void scan(Cpu *c) {
 HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan) { scan(c); }
 HLE_FUNC("_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan_private) { scan(c); }
 
-static bool joined_cond(void) { return L.my_node != -1 || g_peers[0].tcp == BAD_SOCK; }
-static uint32_t do_connect(const SecurityConfig *sc, const UserConfig *uc, int version) {
+static bool joined_cond(void) { return L.my_node != -1 || !peer_up(&g_peers[0]); }
+static uint32_t do_connect(const NetworkInfo *want, const SecurityConfig *sc, const UserConfig *uc, int version) {
     if (L.state != ST_STATION) return R_INVALID_STATE;
-    if (!member_connect()) return R_NOT_FOUND;
+    if (!member_connect(want)) return R_NOT_FOUND;
     uint8_t j[sizeof(UserConfig) + 2 + sizeof(SecurityConfig) + 6];
     uint16_t v = (uint16_t)version;
     memcpy(j, uc, sizeof *uc), memcpy(j + sizeof *uc, &v, 2), memcpy(j + sizeof *uc + 2, sc, sizeof *sc);
@@ -1093,18 +1756,19 @@ static uint32_t do_connect(const SecurityConfig *sc, const UserConfig *uc, int v
     LOG("[net] joined the room as node %d (%s), %d player(s) there\n", L.my_node, ip_str(L.my_ip, b), L.info.ldn.node_count);
     L.reason = DR_NONE;
     set_state(ST_STATION_CONNECTED);
+    if (g_peers[0].pc) svc_end();  // (through the room service: the connection is up, its socket isn't needed now)
     return 0;
 }
 HLE_FUNC("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", ldn_connect) {
     pthread_mutex_lock(&g_net);
-    uint32_t r = do_connect(NPTR(SecurityConfig, 1), NPTR(UserConfig, 2), (int)c->x[3]);
+    uint32_t r = do_connect(NPTR(NetworkInfo, 0), NPTR(SecurityConfig, 1), NPTR(UserConfig, 2), (int)c->x[3]);
     pthread_mutex_unlock(&g_net);
     c->x[0] = r;
 }
 HLE_FUNC("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE",
          ldn_connect_private) {
     pthread_mutex_lock(&g_net);
-    uint32_t r = do_connect(NPTR(SecurityConfig, 1), NPTR(UserConfig, 3), (int)c->x[4]);
+    uint32_t r = do_connect(NULL, NPTR(SecurityConfig, 1), NPTR(UserConfig, 3), (int)c->x[4]);
     pthread_mutex_unlock(&g_net);
     c->x[0] = r;
 }
@@ -1523,8 +2187,18 @@ void netplay_status(char *out, size_t n) {
     pthread_mutex_lock(&g_net);
     int ping = -1, members = L.info.ldn.node_count;
     for (int i = 0; i < MAX_PEERS; i++)
-        if (g_peers[i].tcp != BAD_SOCK && g_peers[i].ping_ms > ping) ping = g_peers[i].ping_ms;
-    if (g_hosting && L.state == ST_AP_CREATED) {
+        if (peer_up(&g_peers[i]) && g_peers[i].ping_ms > ping) ping = g_peers[i].ping_ms;
+    bool relay = net_mode() != NM_PORT;
+    if (relay && g_hosting && L.state == ST_AP_CREATED) {
+        if (S.created && S.open)
+            snprintf(out, n, "Hosting a room: %d player%s here%s%s", members, members == 1 ? "" : "s",
+                     ping >= 0 ? "" : " (give the others the room code)", S.relay ? "" : " - the relay is unavailable");
+        else if (S.lost_at) snprintf(out, n, "Hosting a room: reconnecting to the room service");
+        else if (S.failed) snprintf(out, n, "Hosting, but the room service: %s", svc_why(S.why));
+        else snprintf(out, n, "Hosting a room: getting a code from the room service");
+    } else if (relay && L.state == ST_STATION && S.failed && S.why[0])
+        snprintf(out, n, "Looking for the room: %s", svc_why(S.why));
+    else if (g_hosting && L.state == ST_AP_CREATED) {
         char router[256], addr[32];
         upnp_status(router, sizeof router, addr, sizeof addr);
         snprintf(out, n, "Hosting a room on port %d: %d player%s here%s%s%s", g_port, members, members == 1 ? "" : "s",
@@ -1536,6 +2210,15 @@ void netplay_status(char *out, size_t n) {
     else snprintf(out, n, "Not in a room");
     pthread_mutex_unlock(&g_net);
 }
+
+// For the menu: the room code of the room this copy hosts through the room service ("" otherwise)
+void netplay_room_code(char *out, size_t n) {
+    pthread_mutex_lock(&g_net);
+    snprintf(out, n, "%s", g_hosting && S.role == SV_HOST && S.created ? S.code : "");
+    pthread_mutex_unlock(&g_net);
+}
+// For the menu: whether this build has the room service (else only Host on my own port)
+bool netplay_has_service(void) { return nr_available(); }
 
 // For the Discord status (runtime/hle/presence.c): the systems in the room this one hosts or is in, 0 outside one
 int netplay_room_members(void) {

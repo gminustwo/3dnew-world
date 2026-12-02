@@ -28,6 +28,9 @@ done
 rm -rf "$A/assets" && mkdir -p "$A/assets"
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf third_party/fonts/Baloo2/OFL.txt "$A/assets/"
 cp docs/icon/icon_1024.png "$A/assets/icon.png"
+if [ -d "$A/netdeps/licenses/netplay" ]; then  # (in the APK, not copied out: online co-op's libraries' licenses)
+    mkdir -p "$A/assets/licenses" && cp "$A/netdeps/licenses/netplay/"* "$A/assets/licenses/"
+fi
 
 # Gradle (its wrapper, android/gradlew: what Android Studio's Build > Build APK runs too)
 [ -n "$JDK" ] && export JAVA_HOME="$JDK"
