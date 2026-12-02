@@ -150,6 +150,17 @@ cat > "$C/Info.plist" <<EOF
 EOF
 printf 'APPL????' > "$C/PkgInfo"
 
+# ---- the builder's home folder named inside (dependencies built under it keep it: FFmpeg's configure line, the
+# Vulkan loader's settings folder) - the same length of neutral text instead: neither is used on a player's Mac, and a
+# home folder names its owner. The app isn't made while any file still names it.
+while read -r f; do
+    if LC_ALL=C grep -q -a -F "$HOME" "$f"; then
+        chmod u+w "$f"
+        perl -0777 -pi -e 'my $h = $ENV{HOME}; my $r = "/" . ("x" x (length($h) - 1)); s/\Q$h\E/$r/g' "$f"
+    fi
+done < <(machos)
+if LC_ALL=C grep -rl -a -F "$HOME" "$APP"; then echo "these still name the builder's home folder (above)"; exit 1; fi
+
 # ---- ad-hoc signature (Apple Silicon refuses to run unsigned code; the rewrites above invalidated the originals):
 # every Mach-O inside first, then the bundle
 while read -r f; do [ "$f" = "$C/MacOS/3dworldrecomp" ] || codesign -f -s - "$f" 2>/dev/null; done < <(machos)
