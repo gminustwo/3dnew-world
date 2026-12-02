@@ -1016,6 +1016,7 @@ static struct {
     uint32_t stencil_ref[2], stencil_mask[2], stencil_vmask[2];
     bool prim_restart;
     bool raster_discard;  // nvnCommandBufferSetRasterizerDiscard
+    bool depth_clamp;     // nvnCommandBufferSetDepthClamp (a pipeline state: PipeKey.poly_fill bit 7)
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
 } st;
@@ -1804,6 +1805,7 @@ typedef struct {
     uint64_t ckey;            // its translation inputs' hash (shader record below; 0: none)
     struct ProgIn *in;        // those inputs, copied, until the shader record has them (record_program)
     struct PreProg *pre;      // a pre-loaded program (vk_preload_start): its recorded pipelines come with it
+    bool drawn;               // (LARECOMP_LOG_NEW_PROGS: drawn before)
 } Prog;
 static void record_program(Prog *p, bool ok);
 static void preload_compiled(Prog *p, bool ok);
@@ -2573,7 +2575,8 @@ typedef struct {
     uint32_t attr_mask;
     uint32_t stride[17], divisor[17], used_streams;
     uint8_t blend[8][8];
-    uint8_t blend_on, a2c, topo_class, poly_fill;
+    uint8_t blend_on, a2c, topo_class, poly_fill;  // poly_fill: bit 0 filled (not lines), bit 7 depth clamp (in a bit
+                                                    // older keys never set: their hashes and shader records stay valid)
     uint32_t write_mask[8];
 } PipeKey;
 
@@ -2640,7 +2643,8 @@ static void build_pipeline(void *arg) {
                                                  .topology = topo_class_base(k->topo_class)};
     VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-                                                 .polygonMode = k->poly_fill ? VK_POLYGON_MODE_FILL : VK_POLYGON_MODE_LINE, .lineWidth = 1};
+                                                 .depthClampEnable = (k->poly_fill & 0x80) && g_vk.depth_clamp,
+                                                 .polygonMode = k->poly_fill & 0x7F ? VK_POLYGON_MODE_FILL : VK_POLYGON_MODE_LINE, .lineWidth = 1};
     VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                                                .rasterizationSamples = (VkSampleCountFlagBits)k->samples, .alphaToCoverageEnable = k->a2c};
     VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -5506,7 +5510,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 while (*p == ',') p++;
             }
         }
-        for (int i = 0; i < nskip; i++) if (last_hash == skip[i]) SKIP(SKIP_LIST);
+        // (LARECOMP_SKIP_FSHASH takes fragment-shader hashes, or code addresses as build/glsl/<addr>_{vs,fs}.glsl name them)
+        for (int i = 0; i < nskip; i++)
+            if (last_hash == skip[i] || fs == skip[i] || st.program->stages[0].code_addr == skip[i]) SKIP(SKIP_LIST);
         // The map's FXAA pass (8f2bf3e1cf24c08e - the game's code, the same on every machine; not used in play) on RADV
         // with an RDNA 3 GPU painted 8x8 blocks around the map's rooms opaque near-black (issue #53, an RX 7600 XT; the
         // Steam Deck's RDNA 2 draws it right, as do NVIDIA and AMD's Windows driver). Left out there, the map's edges are
@@ -5671,7 +5677,7 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     k.a2c = st.ms[0xC] != 0;
     k.topo_class = cls;
-    k.poly_fill = st.poly[2] != 1;
+    k.poly_fill = (st.poly[2] != 1) | (st.depth_clamp ? 0x80 : 0);
     uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
     if (!ph) ph = 1;
     uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
@@ -5951,6 +5957,23 @@ static void draw_(CmdRec *r, bool indexed) {
 
     if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
     // ---- draw
+    if (dl_on > 0)  // (LARECOMP_VK_DEVLOST_TRACE: which programs the last passes drew with)
+        dl_note("  draw vs %llx fs %llx count %u inst %u", (unsigned long long)st.program->stages[0].code_addr,
+                (unsigned long long)st.program->stages[1].code_addr, use_index ? icount : count, inst);
+    {   // (debug) LARECOMP_LOG_NEW_PROGS=<frame>: each program's first draw from that frame on - what a scene brings in
+        static long new_from = -2;
+        if (new_from == -2) new_from = getenv("LARECOMP_LOG_NEW_PROGS") ? atol(getenv("LARECOMP_LOG_NEW_PROGS")) : -1;
+        if (new_from >= 0 && !pr->drawn) {
+            pr->drawn = true;
+            extern uint64_t vk_frame_counter(void);
+            uint64_t fno = vk_frame_counter();
+            if ((long)fno >= new_from)
+                LOG("[vk] new program at frame %llu: vs %llx fs %llx%s (ckey %016llx, %u x %u, pass %ux%u)\n",
+                    (unsigned long long)fno, (unsigned long long)st.program->stages[0].code_addr,
+                    (unsigned long long)st.program->stages[1].code_addr, pr->has_gs ? " +gs" : pr->gs_emul ? " +gs-emul" : "",
+                    (unsigned long long)pr->ckey, use_index ? icount : count, inst, pass_w, pass_h);
+        }
+    }
     if (hud_split.idx || hud_split.inst_side) {  // in parts, each with the box at its side (fragments told where: rscale row 0)
         float ox = vp_ox;
         for (uint32_t s = 0, at = 0, n; hud_split.idx ? s < 3 : at < inst; at += n, s++) {
@@ -6067,7 +6090,11 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
     if (st.rt.depth) LOG(" d%#x %p", st.rt.depth->format, (void *)st.rt.depth);
     LOG(" | vp %.0f %.0f %.0f %.0f | attrs %#x blend %#x ds %02x%02x%02x poly %02x%02x chmask %08x%s\n", st.viewport[0][0], st.viewport[0][1],
         st.viewport[0][2], st.viewport[0][3], pr->vi->attr_mask, st.color_state[0], st.ds[0], st.ds[1], st.ds[2], st.poly[0], st.poly[1],
-        st.channel_mask, st.raster_discard ? " RASTERIZER-DISCARD" : "");
+        st.channel_mask, st.raster_discard ? " RASTERIZER-DISCARD" : st.depth_clamp ? " DEPTH-CLAMP" : "");
+    if (st.ds[3])  // stencil test on: func front|back<<4, ops (fail, zfail, zpass per face), ref, read / write masks
+        LOG("[draw]   stencil: func %02x ops %02x%02x%02x ref %u/%u vmask %02x/%02x wmask %02x/%02x\n", st.ds[4], st.ds[5],
+            st.ds[6], st.ds[7], st.stencil_ref[0], st.stencil_ref[1], st.stencil_vmask[0] & 0xFF, st.stencil_vmask[1] & 0xFF,
+            st.stencil_mask[0] & 0xFF, st.stencil_mask[1] & 0xFF);
     if (st.color_state[0] & 1) {  // blending on target 0: its state (target, src/dst color, src/dst alpha, eq color/alpha, advanced)
         const uint8_t *bl = st.blend[0];
         LOG("[draw]   blend0: %u | c %u %u a %u %u | eq %u %u | adv %u | color %g %g %g %g\n", bl[0], bl[1], bl[2], bl[3], bl[4],
@@ -7286,6 +7313,15 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_SET_POLYGON_OFFSET: memcpy(st.poly_offset, r->f, sizeof st.poly_offset); break;
         case CMD_SET_PRIMITIVE_RESTART: st.prim_restart = r->x[0] != 0; st.restart_index = (uint32_t)r->x[1]; break;
         case CMD_SET_RASTERIZER_DISCARD: st.raster_discard = r->x[0] != 0; break;
+        case CMD_SET_DEPTH_CLAMP: {
+            st.depth_clamp = r->x[0] != 0;
+            static bool told;
+            if (st.depth_clamp && !told) {
+                told = true;
+                LOG("[vk] the game turns depth clamp on%s\n", g_vk.depth_clamp ? "" : " - this GPU has no depthClamp: clipped");
+            }
+            break;
+        }
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
         case CMD_CLEAR_COLOR: {
             snap_reason = "clear-color"; snapshots_invalidate(NULL);
@@ -7362,8 +7398,31 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
-        case CMD_DRAW_ARRAYS: draw(r, false); break;
-        case CMD_DRAW_ELEMENTS: draw(r, true); break;
+        case CMD_DRAW_ARRAYS:
+        case CMD_DRAW_ELEMENTS: {
+            // (debug) LARECOMP_LOG_DRAW_FS=<fragment code address> / LARECOMP_LOG_DRAW_VS=<vertex code address>: that
+            // program's first 4 draws logged as the debug frame logs every draw (textures, samplers, streams) - for one
+            // that hangs the GPU at once
+            // (LARECOMP_LOG_DRAW_VS takes a comma list: each its own 4)
+            static uint64_t log_fs = 1, log_vs[4];
+            static int log_n, log_vn[4];
+            if (log_fs == 1) {
+                log_fs = getenv("LARECOMP_LOG_DRAW_FS") ? strtoull(getenv("LARECOMP_LOG_DRAW_FS"), NULL, 16) : 0;
+                const char *p = getenv("LARECOMP_LOG_DRAW_VS");
+                for (int i = 0; p && *p && i < 4; i++) {
+                    char *e;
+                    log_vs[i] = strtoull(p, &e, 16);
+                    p = *e == ',' ? e + 1 : NULL;
+                }
+            }
+            bool was = g_debug_frame;
+            if (st.program && log_n < 4 && log_fs && st.program->stages[1].code_addr == log_fs) log_n++, g_debug_frame = true;
+            for (int i = 0; st.program && i < 4; i++)
+                if (log_vs[i] && log_vn[i] < 4 && st.program->stages[0].code_addr == log_vs[i]) log_vn[i]++, g_debug_frame = true;
+            draw(r, r->op == CMD_DRAW_ELEMENTS);
+            g_debug_frame = was;
+            break;
+        }
         case CMD_XFB_BIND:
             if (r->x[0] < 4) xfb_buf[r->x[0]].addr = r->x[1], xfb_buf[r->x[0]].size = r->x[2];
             break;
