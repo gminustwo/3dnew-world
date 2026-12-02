@@ -54,6 +54,7 @@ Settings g_settings = {
     .net_port = 41500,
     .net_upnp = true,
     .net_name = "Player",
+    .net_mode = "relay",
     .stick_pointer_speed = 60.0f,
     .aniso = 16,
     .mouse_aim = true,
@@ -212,6 +213,7 @@ void settings_load(void) {
     }
     char line[4400];  // (mods_order / mods_disabled: lists of folder names)
     bool tip_key = false;
+    bool mode_key = false;  // (none: a settings file from before the room service)
     for (bool first = true; fgets(line, sizeof line, f); first = false) {
         char key[64];
         char val[4200] = "";
@@ -293,6 +295,9 @@ void settings_load(void) {
         else if (!strcmp(key, "net_port")) g_settings.net_port = atoi(val);
         else if (!strcmp(key, "net_upnp")) g_settings.net_upnp = atoi(val) != 0;
         else if (!strcmp(key, "net_name")) snprintf(g_settings.net_name, sizeof g_settings.net_name, "%s", val);
+        else if (!strcmp(key, "net_mode")) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", val), mode_key = true;
+        else if (!strcmp(key, "net_room")) snprintf(g_settings.net_room, sizeof g_settings.net_room, "%s", val);
+        else if (!strcmp(key, "net_public")) g_settings.net_public = atoi(val) != 0;
         else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
@@ -366,6 +371,10 @@ void settings_load(void) {
     }
     fclose(f);
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
+    // (a host typed in before the room service came: that way of playing stays until the menu changes it)
+    if (!mode_key && g_settings.net_join[0]) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "port");
+    if (strcmp(g_settings.net_mode, "relay") && strcmp(g_settings.net_mode, "direct") && strcmp(g_settings.net_mode, "port"))
+        snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "relay");
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.rumble_strength >= 0)) g_settings.rumble_strength = 0;  // (NaN too)
@@ -444,6 +453,7 @@ static void write_settings(void *o) {
     put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
     put(o, "net_join = %s\nnet_port = %d\nnet_upnp = %d\n", g_settings.net_join, g_settings.net_port, g_settings.net_upnp);
     put(o, "net_name = %s\n", g_settings.net_name);
+    put(o, "net_mode = %s\nnet_room = %s\nnet_public = %d\n", g_settings.net_mode, g_settings.net_room, g_settings.net_public);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
@@ -512,7 +522,7 @@ static bool logged_key(const char *key, size_t klen) {
     return true;
 }
 static bool private_key(const char *key, size_t klen) {
-    static const char *const hide[] = {"net_join", "net_name"};
+    static const char *const hide[] = {"net_join", "net_name", "net_room"};
     for (size_t i = 0; i < sizeof hide / sizeof *hide; i++)
         if (strlen(hide[i]) == klen && !strncmp(key, hide[i], klen)) return true;
     return false;

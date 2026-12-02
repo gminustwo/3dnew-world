@@ -149,6 +149,11 @@ typedef struct {
     int net_port;        // online co-op: the port a host listens on (TCP and UDP)
     bool net_upnp;       // online co-op: a host asks the router to open net_port (UPnP: runtime/hle/upnp.c)
     char net_name[33];   // online co-op: the name the other players see (the account's nickname: services/acc.c)
+    char net_mode[8];    // online co-op: "relay" (Private relay: rooms by code, play through the relay only),
+                         // "direct" (Direct first: the relay when a direct path fails), "port" (Host on my own
+                         // port: net_join / net_port, no room service) - runtime/hle/netplay.c
+    char net_room[8];    // online co-op: the room code to join (empty: the public rooms)
+    bool net_public;     // online co-op: a hosted room is listed for everyone, not only those with its code
     float stick_pointer_speed;  // degrees a second at full tilt (STICK_POINTER_MIN..MAX)
     bool mouse_aim;      // the mouse turns and tilts the view itself (runtime/hle/game.c), captured while playing
     float mouse_sens;    // mouse aim: 1 = 0.044 degrees per mouse count (MOUSE_SENS_MIN..MAX)
