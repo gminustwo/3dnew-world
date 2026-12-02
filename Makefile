@@ -187,6 +187,8 @@ RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(WINDOWFLAG)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(WINDOWFLAG)
 
+.DEFAULT_GOAL := all  # (a plain `make`: the rules below come before all's)
+
 # Online co-op through the room service (runtime/hle/netrelay.cpp for runtime/hle/netplay.c): libdatachannel over
 # Mbed TLS, static, from tools/build_netdeps.sh into NETDEPS. Without them the build has only Host on my own port.
 NETDEPS  ?= $(if $(filter windows,$(PLATFORM)),build/deps-win,$(if $(filter android,$(PLATFORM)),build/android/netdeps,$(if \
