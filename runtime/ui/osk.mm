@@ -149,9 +149,11 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
         ImGui::Dummy(ImVec2(w, 10 * scale));
         ImGui::PopFont();
     }
-    static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
-    static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
+    // QWERTY, the digits above, on a grid of 10 (as the consoles' own keyboards: a controller steps straight up and down)
+    static const char *rows_u[] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-.!"};
+    static const char *rows_l[] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.!"};
     const char **rows = upper ? rows_u : rows_l;
+    const int first_row = 1;  // (the cursor starts on Q)
     // the keys: round, as the game's pause menu's icon buttons; the wide ones pills (theme.h w3d::button). Centered.
     float k = 70 * scale, gap = ImGui::GetStyle().ItemSpacing.x, row_w = 10 * k + 9 * gap;
     float x0 = ImGui::GetCursorPosX() + fmaxf((ImGui::GetContentRegionAvail().x - row_w) * 0.5f, 0);
@@ -160,7 +162,7 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
             char lbl[8] = {rows[row][i], 0};
-            if (appearing && row == 0 && i == 0) {  // (cursor shown: else the first A only reveals it)
+            if (appearing && row == first_row && i == 0) {  // (cursor shown: else the first A only reveals it)
                 ImGui::SetKeyboardFocusHere();
                 ImGui::SetNavCursorVisible(true);
             }
