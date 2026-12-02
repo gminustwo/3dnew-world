@@ -2698,6 +2698,80 @@ static bool brx_label(const uint64_t *code, size_t end, uint8_t *label, const ui
     return ok;
 }
 
+// Forward branches as structured code (issue #2). A program whose only flow is forward BRA - each conditional one
+// skipping a block, or with an unconditional BRA right before its target an if / else - needs no `for` + `switch (pc)`
+// state machine: the BRA becomes `if (!(cond)) {`, the jump over the else part `} else {`, the target `}`. NVIDIA's
+// compiler built a bad program from the state machine of a vertex shader in Plessie's Plunging Falls (the star
+// burst when Plessie bounces on a Splounder, 962 instructions): an invalid-instruction fault on the RTX 5060 / 5090
+// as soon as it was drawn (7 of 8 runs), the device lost; structured, 2 of 2 ran on. (Simpler code for every
+// driver, too.) Anything else - SSY / PBK / PCNT, BRX, a backward or unconditional jump of another shape, blocks that
+// overlap - keeps the state machine, and so does the Metal translation. Per instruction: open 1 = this BRA opens a block, 2 = an else part's jump
+// (nothing to emit); close = how many blocks end before it; els = an else part starts here.
+// LARECOMP_STATE_MACHINE=1: the state machine for every branching program, as before (comparisons).
+typedef struct { size_t s, e, g, a; bool diamond; } FlowBlock;
+
+static bool flow_bra(uint64_t w) { return (w & 0xfff0000000000020ull) == 0xe240000000000000ull; }
+static bool flow_never(uint64_t w) { return bits(w, 16, 3) == PT && bits(w, 19, 1); }  // @!PT
+static bool flow_always(uint64_t w) { return bits(w, 16, 3) == PT && !bits(w, 19, 1) && bits(w, 0, 5) == 15; }
+static size_t flow_to(uint64_t w, size_t i) { return norm_target((int64_t)i * 8 + 8 + sbits(w, 20, 24)) / 8; }
+
+static bool flow_structure(const uint64_t *code, size_t end, uint8_t *open, uint16_t *close, uint8_t *els) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_STATE_MACHINE") != NULL;
+    if (off) return false;
+    uint16_t *refs = calloc(end + 4, sizeof *refs);
+    FlowBlock *b = NULL;
+    size_t nb = 0;
+    bool ok = true;
+    for (size_t i = 1; i < end && ok; i++) {  // only BRA, EXIT and KIL; every jump forward, inside the program
+        if (i % 4 == 0) continue;
+        uint64_t w = code[i];
+        if ((w & 0xfff8000000000000ull) == 0xf0f8000000000000ull) ok = false;  // SYNC
+        else if ((w >> 56) == 0xe2 || (w >> 56) == 0xe3) {
+            if (flow_bra(w)) {
+                if (flow_never(w)) continue;
+                size_t t = flow_to(w, i);
+                if (t <= i || t >= end || t % 4 == 0) ok = false;
+                else if (refs[t] < 0xffff) refs[t]++;
+            } else if ((w & 0xfff0000000000000ull) != 0xe300000000000000ull && (w & 0xfff0000000000000ull) != 0xe330000000000000ull)
+                ok = false;
+        }
+    }
+    for (size_t i = 1; i < end && ok; i++) {  // the blocks
+        if (i % 4 == 0 || !flow_bra(code[i]) || flow_never(code[i]) || open[i] == 2) continue;
+        if (flow_always(code[i])) { ok = false; break; }  // (an unconditional jump that ends no then part)
+        size_t t = flow_to(code[i], i), g = t - 1;
+        if (g % 4 == 0) g--;
+        FlowBlock k = {i, t, 0, 0, false};
+        if (g > i && flow_bra(code[g]) && flow_always(code[g]) && refs[t] == 1) {  // if / else
+            size_t e = flow_to(code[g], g);
+            if (e <= t || refs[e] != 1) { ok = false; break; }
+            k = (FlowBlock){i, e, g, t, true};
+            open[g] = 2;
+            els[t] = 1;
+        }
+        open[i] = 1;
+        close[k.e]++;
+        if (nb % 64 == 0) b = realloc(b, (nb + 64) * sizeof *b);
+        b[nb++] = k;
+    }
+    for (size_t x = 0; x < nb && ok; x++)  // properly nested: inside another block's then or else part, or after it
+        for (size_t y = 0; y < nb && ok; y++) {
+            const FlowBlock *p = &b[x], *q = &b[y];
+            if (q->s <= p->s || q->s >= p->e) continue;
+            if (q->e > p->e) ok = false;
+            else if (p->diamond && q->s < p->a && q->e > p->g) ok = false;
+        }
+    free(b);
+    free(refs);
+    if (!ok) {
+        memset(open, 0, end + 4);
+        memset(close, 0, (end + 4) * sizeof *close);
+        memset(els, 0, end + 4);
+    }
+    return ok && nb > 0;
+}
+
 // where the instructions end: the constants (c1) when the key says where they are, else max_size - the same either
 // way (exec.c translates with the constants' offset as max_size, a recorded program with its recorded size)
 static size_t code_limit(size_t max_size, const ShaderKey *key) {
@@ -2790,6 +2864,16 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     // BRX: the cases of its jump table (with the constants: key->cb1_at), or any instruction
     if (brx && !(key && key->cb1_at && brx_label((const uint64_t *)code, end, label, blob + (size_t)key->cb1_at * 256)))
         memset(label, 1, end);
+    // forward branches only: blocks instead of the state machine (flow_structure)
+    uint8_t *fs_open = NULL, *fs_els = NULL;
+    uint16_t *fs_close = NULL;
+    if (any_branch && !brx && c->glsl) {  // (Vulkan only: the Metal path, never seen to fail, stays as it was)
+        fs_open = calloc(end + 4, 1);
+        fs_els = calloc(end + 4, 1);
+        fs_close = calloc(end + 4, sizeof *fs_close);
+        if (flow_structure((const uint64_t *)code, end, fs_open, fs_close, fs_els)) any_branch = false;
+        else { free(fs_open); free(fs_els); free(fs_close); fs_open = fs_els = NULL; fs_close = NULL; }
+    }
     // translate
     bool dbg = maxwell_dbg_code && blob == maxwell_dbg_code && stage == STAGE_FRAGMENT;
     static int annotate = -1;
@@ -2798,8 +2882,26 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     for (size_t i = 0; i < end && !c->fail; i++) {
         if (i % 4 == 0) continue;
         uint32_t pc = (uint32_t)(i * 8);
+        if (fs_open) {
+            for (unsigned n = 0; n < fs_close[i]; n++) sp(&c->body, "  }\n");
+            if (fs_els[i]) sp(&c->body, "  } else {\n");
+        }
         if (any_branch && label[i]) sp(&c->body, "  case %uu:\n", pc);
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
+        if (fs_open && fs_open[i]) {  // a block's BRA: taken skips the block (or runs the else part)
+            uint64_t w = ((const uint64_t *)code)[i];
+            int pr = (int)bits(w, 16, 3), test = (int)bits(w, 0, 5);
+            bool prn = bits(w, 19, 1);
+            char pb[16], cb[160];
+            c->pc = pc;
+            const char *gd = pr == PT && !prn ? NULL : pred(c, pr, prn, pb), *cc = NULL;
+            if (test != 15) { c->uses_cc = true; cc = cc_cond(c, test); }
+            if (gd && cc) snprintf(cb, sizeof cb, "%s && %s", gd, cc);
+            else snprintf(cb, sizeof cb, "%s", gd ? gd : cc ? cc : "true");
+            if (fs_open[i] == 1) sp(&c->body, "  if (!(%s)) {\n", cb);
+            info->num_insts++;
+            continue;
+        }
         emit_insn(c, ((const uint64_t *)code)[i], pc);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16
@@ -2810,6 +2912,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         info->num_insts++;
     }
     free(label);
+    free(fs_open);
+    free(fs_els);
+    free(fs_close);
     if (c->fail) { free(c->body.buf); free(c); return info; }
     if (c->glsl) return glsl_finish(c, any_branch, dbg);
 
