@@ -4,7 +4,10 @@
 //     and nintendo_ext_003.bfttf (NintendoExt button glyphs); plain .ttf versions of those names also work
 //  3. a Japanese gothic like UD Shin Go (much closer to the game's look than Arial): Hiragino Sans W4 on macOS,
 //     Yu Gothic Regular / Medium on Windows
-//  4. Arial
+//  4. Arial; on Linux DejaVu Sans, Liberation Sans or Noto Sans where the distribution put them, then whatever
+//     TrueType sans fontconfig names (Fedora has no DejaVu by default: issue #1); Roboto on Android
+//  5. Baloo 2, the menus' font, shipped with the program - so a missing system font never stops the game
+// Only TrueType outlines (glyf) are taken: the game's font engine crashes on CFF ones (OpenType "OTTO", Noto CJK).
 // .bfttf is the console's obfuscated TTF: 8-byte header (magic, size) then every u32 XORed with a fixed key.
 // .ttc collections get face 0 copied out as a standalone font (the game's font engine wants one sfnt).
 #include <stdlib.h>
@@ -12,6 +15,7 @@
 #include <strings.h>
 
 #include "../hle.h"
+#include "../paths.h"
 
 typedef struct { uint64_t addr, size; } Font;
 static Font fonts[2];  // [0] Standard (every type), [1] NintendoExt when a dump provides it
@@ -78,6 +82,20 @@ static uint8_t *ttc_face0(const uint8_t *f, size_t len, size_t *out_len) {
     return out;
 }
 
+// a single sfnt with TrueType outlines (version 1.0 or 'true', a glyf and a cmap table)
+static int truetype_sfnt(const uint8_t *d, size_t len) {
+    if (len < 12) return 0;
+    uint32_t ver = be32(d);
+    if (ver != 0x00010000u && ver != 0x74727565u) return 0;  // ('OTTO' = CFF outlines)
+    unsigned n = (unsigned)d[4] << 8 | d[5], have = 0;
+    if (12 + 16 * (size_t)n > len) return 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (!memcmp(d + 12 + 16 * i, "glyf", 4)) have |= 1;
+        if (!memcmp(d + 12 + 16 * i, "cmap", 4)) have |= 2;
+    }
+    return have == 3;
+}
+
 static int load_one(const char *path, Font *ft) {
     size_t len;
     uint8_t *d = read_file(path, &len);
@@ -94,6 +112,7 @@ static int load_one(const char *path, Font *ft) {
         d = f0;
         len = l2;
     }
+    if (!truetype_sfnt(d, len)) { LOG("[pl] %s: not TrueType outlines - skipped\n", path); free(d); return 0; }
     void *p = hle_alloc(len + 16);
     memcpy(p, d, len);
     free(d);
@@ -115,13 +134,37 @@ static void load_fonts(void) {
                          "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc", "C:/Windows/Fonts/YuGothR.ttc",
                          "C:/Windows/Fonts/YuGothM.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf",
                          "C:/Windows/Fonts/arial.ttf",
-                         // Linux: DejaVu Sans (Debian / Ubuntu, Arch, Fedora). Not Noto Sans CJK: CFF outlines,
-                         // which the game's font engine crashes on (it wants TrueType)
+                         // Linux: DejaVu Sans (Debian / Ubuntu, Arch, Fedora when installed), Liberation Sans,
+                         // Noto Sans (Fedora's default). Not Noto Sans CJK: CFF outlines (see the top)
                          "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"};
+                         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                         "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+                         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+                         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                         "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                         "/system/fonts/Roboto-Regular.ttf"};  // (Android)
     for (size_t i = 0; i < sizeof std / sizeof *std && !fonts[0].addr; i++)
         if (std[i]) load_one(std[i], &fonts[0]);
-    if (!fonts[0].addr) FATAL("no usable system font substitute\n");
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!fonts[0].addr) {  // fontconfig's sans fonts, best first (the host's fc-match, not the AppImage's libraries)
+        FILE *p = popen("env -u LD_LIBRARY_PATH -u LD_PRELOAD fc-match -s -f '%{file}\\n' "
+                        "'sans-serif:fontformat=TrueType' 2>/dev/null", "r");
+        char line[1024];
+        for (int n = 0; p && !fonts[0].addr && n < 40 && fgets(line, sizeof line, p); n++) {
+            line[strcspn(line, "\r\n")] = 0;
+            size_t l = strlen(line);
+            if (l > 4 && (!strcasecmp(line + l - 4, ".ttf") || !strcasecmp(line + l - 4, ".ttc")))
+                load_one(line, &fonts[0]);
+        }
+        if (p) pclose(p);
+    }
+#endif
+    char own[1100];  // last: Baloo 2, shipped with the program (runtime/ui/launcher.mm's font)
+    if (!fonts[0].addr && rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", own, sizeof own))
+        load_one(own, &fonts[0]);
+    if (!fonts[0].addr) FATAL("no usable system font substitute (and Baloo2-SemiBold.ttf is missing next to the program)\n");
     if (!load_one("fonts/nintendo_ext_003.bfttf", &fonts[1])) load_one("fonts/nintendo_ext_003.ttf", &fonts[1]);
 }
 
