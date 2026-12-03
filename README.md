@@ -133,7 +133,10 @@ your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 
 ### Android (experimental)
 
-The Android app can't set the game up on the phone: 3DWorldRecomp on your computer builds it for the phone.
+The Android app can't set the game up on the phone: 3DWorldRecomp on your computer builds it for the phone. The whole
+setup in 90 seconds:
+
+https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 
 1. On your computer, with the game set up: **Settings > Prelaunch > Build for Android** (it takes about as long as
    the setup did).
