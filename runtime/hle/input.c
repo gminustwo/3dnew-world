@@ -226,11 +226,19 @@ static float pointer_moved;      // (pixels the mouse moved since it was hidden)
 static uint64_t capture_changed_ns, pointer_used_ns;
 
 static bool scripted_run(void);
-void input_mouse_frame(SDL_Window *w) {  // (the event loop, each pass)
+// Mouse camera (Controls tab, issue #10): caught while a scene of the game is going (runtime/hle/smooth.c
+// game_scene_live: a course, the world map - not the title) and the overlay menu isn't up; a middle click lets it go
+// (for the game's own menus and its touch pointer, which take the pointer) and another takes it back.
+extern bool game_scene_live(void);
+static bool mouse_cam_paused;
+static bool mouse_cam_on(void) {
     extern bool menu_input_captured(void);
+    return g_settings.mouse_camera && !g_settings.keyboard_only && game_scene_live() && !menu_input_captured() &&
+           !mouse_cam_paused;
+}
+void input_mouse_frame(SDL_Window *w) {  // (the event loop, each pass)
     // (Keyboard only: never captured - the mouse is left to point and click in menus)
-    bool want = g_settings.mouse_aim && !g_settings.keyboard_only && game_in_play() && !menu_input_captured() &&
-                (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) && !scripted_run();
+    bool want = mouse_cam_on() && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) && !scripted_run();
     uint64_t now = SDL_GetTicksNS();
     if (!pointer_used_ns) pointer_used_ns = now;
     if (!mouse_captured && !pointer_away && now - pointer_used_ns > 10000000000ull) pointer_away = true;
@@ -251,7 +259,7 @@ void input_mouse_frame(SDL_Window *w) {  // (the event loop, each pass)
     mouse_dx = mouse_dy = 0;
     capture_changed_ns = now;
     if (!want) pointer_away = true;  // (until the mouse moves: not over a cutscene)
-    LOG("[input] mouse %s\n", want ? "captured (mouse aim)" : "released");
+    LOG("[input] mouse %s\n", want ? "caught (mouse camera; a middle click lets it go)" : "let go");
 }
 
 // The game's menus with the mouse (runtime/hle/menumouse.c): where the pointer is (fractions of the window), a serial
@@ -782,18 +790,27 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP:
         if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) glyphs_note_device(GLYPH_DEV_KEYS), back_pending = false;
+        if (e->button.button == SDL_BUTTON_MIDDLE && g_settings.mouse_camera && !g_settings.keyboard_only) {
+            extern bool menu_input_captured(void);
+            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && game_scene_live() && !menu_input_captured()) {
+                mouse_cam_paused = !mouse_cam_paused;
+                LOG("[input] mouse camera %s (middle click)\n", mouse_cam_paused ? "paused" : "back on");
+            }
+            break;  // (the middle button is the mouse camera's own then, not a binding)
+        }
         if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && e->button.button == SDL_BUTTON_LEFT && !mouse_captured &&
             !game_in_play()) {
             menu_pointer_at(e->button.windowID, e->button.x, e->button.y);
             menu_clicks++;
         }
-        if (e->button.button >= 1 && e->button.button <= 5 && (e->type == SDL_EVENT_MOUSE_BUTTON_UP || game_in_play())) {
+        // (its buttons and wheel: bindings while it's caught - else the left button clicks the game's menus)
+        if (e->button.button >= 1 && e->button.button <= 5 && (e->type == SDL_EVENT_MOUSE_BUTTON_UP || mouse_captured)) {
             keys_down[BIND_MOUSE_LEFT + e->button.button - 1] = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
             recompute_keyboard();
         }
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        if (e->wheel.y != 0 && game_in_play()) {
+        if (e->wheel.y != 0 && mouse_captured) {
             wheel_frames[e->wheel.y < 0] = 4;
             keys_down[e->wheel.y > 0 ? BIND_WHEEL_UP : BIND_WHEEL_DOWN] = 1;
             recompute_keyboard();
@@ -1196,6 +1213,24 @@ static void fill_state(Cpu *c) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[1];
     memset(s, 0, 0x28);
     *(int64_t *)s = ++sampling;
+    {   // Mouse camera: the motion since the game's last frame, as the right stick - after Super3D's mapping
+        // (runtime/platform_win.cpp read_pad; MIT, third_party/super3d/LICENSE): any motion at least 45% of full tilt,
+        // more the faster it moves; once a frame (the game reads its state more than once a frame)
+        static uint64_t conv_ns;
+        uint64_t now = SDL_GetTicksNS();
+        if (now - conv_ns > 8000000ull) {
+            conv_ns = now;
+            int64_t mx = atomic_exchange(&mouse_dx, 0), my = atomic_exchange(&mouse_dy, 0);
+            bool cam = mouse_captured || (scripted_run() && mouse_cam_on());  // (tests: "mouse" in LARECOMP_HOST_INPUT)
+            float fx = cam ? mx / 256.0f * g_settings.mouse_sens * (g_settings.mouse_invert_x ? -1 : 1) : 0;
+            float fy = cam ? -my / 256.0f * g_settings.mouse_sens_y * (g_settings.mouse_invert ? -1 : 1) : 0;
+            float len = sqrtf(fx * fx + fy * fy);
+            if (len > 0) {
+                float mag = fminf(32767.0f, 32767.0f * 0.45f + len * (32767.0f / 2.5f));
+                mouse_rx = (int32_t)lroundf(fx / len * mag), mouse_ry = (int32_t)lroundf(fy / len * mag);
+            } else mouse_rx = mouse_ry = 0;
+        }
+    }
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
     if (id != 0) {  // docked: players 2..4 (FullKey) with a controller; Handheld stays disconnected

@@ -1098,25 +1098,7 @@ static void tab_audio(void) {
     opt_toggle("Room reverb", &g_settings.reverb, true,
                "The game's echo in caves, ruins and big rooms.");
     // (LAS Recomp's "Movie audio" isn't shown; 3dworldrecomp.ini movie_audio still mutes the game's movies)
-    opt_section("Controller");
-    opt_toggle("Rumble", &g_settings.rumble, true, "The game's rumble on the controller (ground pounds, damage...).");
-    float rs = roundf(g_settings.rumble_strength * 100);
-    if (!g_settings.rumble) opt_disable_next();
-    if (opt_slider("Rumble strength", &rs, 0, RUMBLE_STRENGTH_MAX * 100, 10, 100, "%g%%",
-                   "How strongly the controller rumbles. 100% is the game's own strength (on a controller with two "
-                   "motors - Xbox, DualShock - the game's gentle rumbles are boosted to be felt); up to 200%."))
-        g_settings.rumble_strength = rs / 100.0f;
-    const char *now = rumble_output_name();
-    char hd[900];
-    snprintf(hd, sizeof hd,
-             "The game's own rumble, as a Switch plays it - two tones at the frequencies the game asks for, from soft "
-             "taps to heavy thuds - on a controller that can play it: a Nintendo Switch Pro Controller or a single "
-             "Joy-Con, or a DualSense connected by USB (its haptics, as PS5 games use them). Others - Xbox, "
-             "DualShock 4, a DualSense on Bluetooth, Joy-Con pairs, Steam Input - rumble with their two motors either "
-             "way. Off: two-motor rumble on every controller.\n\nYour controller now: %s.",
-             now ? now : "none connected");
-    if (!g_settings.rumble) opt_disable_next();
-    opt_toggle("HD rumble", &g_settings.hd_rumble, true, hd);
+    // (Rumble: the Controls tab, where players look for it - issue #9)
     opt_end();
 }
 
@@ -1401,6 +1383,37 @@ static void tab_report(bool in_game) {
 }
 
 static void tab_about(void) {
+    header("Rumble");  // (was on the Audio tab: issue #9 looked for it here)
+    {
+        bool on = g_settings.rumble;
+        if (w3d::checkbox("Rumble", &on)) g_settings.rumble = on, settings_save();
+        hint("The game's rumble on the controller (ground pounds, damage...). Off: the controller never rumbles.");
+        ImGui::BeginDisabled(!g_settings.rumble);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Rumble strength");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        float rs = roundf(g_settings.rumble_strength * 100);
+        if (ImGui::SliderFloat("##rumble_strength", &rs, 0, RUMBLE_STRENGTH_MAX * 100, "%.0f%%"))
+            g_settings.rumble_strength = roundf(rs / 10) * 10 / 100.0f;
+        if (ImGui::IsItemDeactivatedAfterEdit()) settings_save();
+        hint("How strongly the controller rumbles. 100% is the game's own strength (on a controller with two motors - "
+             "Xbox, DualShock - the game's gentle rumbles are boosted to be felt); up to 200%.");
+        bool hd = g_settings.hd_rumble;
+        if (w3d::checkbox("HD rumble", &hd)) g_settings.hd_rumble = hd, settings_save();
+        const char *now = rumble_output_name();
+        char d[900];
+        snprintf(d, sizeof d,
+                 "The game's own rumble, as a Switch plays it - two tones at the frequencies the game asks for, from "
+                 "soft taps to heavy thuds - on a controller that can play it: a Nintendo Switch Pro Controller or a "
+                 "single Joy-Con, or a DualSense connected by USB (its haptics, as PS5 games use them). Others - Xbox, "
+                 "DualShock 4, a DualSense on Bluetooth, Joy-Con pairs, Steam Input - rumble with their two motors "
+                 "either way. Off: two-motor rumble on every controller. Your controller now: %s.",
+                 now ? now : "none connected");
+        hint(d);
+        ImGui::EndDisabled();
+    }
+    ImGui::Spacing();
     header("System language");
     {
         // what the game is told the console's language is: its text follows this (runtime/settings.c)
@@ -1413,6 +1426,40 @@ static void tab_about(void) {
     }
     hint("The game's text language, as its own system setting. Applies when the game restarts: Quit -> Quit to "
          "Start Screen, then Play.");
+    ImGui::Spacing();
+    header("Mouse camera");  // (runtime/hle/input.c: the mouse's motion as the right stick; issue #10)
+    {
+        bool on = g_settings.mouse_camera;
+        if (g_settings.keyboard_only) ImGui::BeginDisabled();
+        if (w3d::checkbox("Mouse camera", &on)) g_settings.mouse_camera = on, settings_save();
+        hint("While a course or the world map is on, the window catches the mouse and moving it turns the camera, as "
+             "the right stick does. A middle click lets the mouse go - for the game's menus and its touch pointer - and "
+             "another takes it back; the F1 menu lets it go too. While it's caught, its buttons and wheel are keys of "
+             "the Keyboard table below: bind them there (pick a row's key, then press the mouse button or turn the "
+             "wheel). Off with Keyboard only, which keeps the mouse for menus.");
+        ImGui::BeginDisabled(!g_settings.mouse_camera || g_settings.keyboard_only);
+        static const char *const names[2] = {"Left and right speed", "Up and down speed"};
+        float *v[2] = {&g_settings.mouse_sens, &g_settings.mouse_sens_y};
+        for (int i = 0; i < 2; i++) {
+            ImGui::PushID(i);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(names[i]);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-1);
+            float pct = roundf(*v[i] * 100);
+            if (ImGui::SliderFloat("##mouse_speed", &pct, MOUSE_SENS_MIN * 100, 500, "%.0f%%"))
+                *v[i] = roundf(pct / 5) * 5 / 100.0f;
+            if (ImGui::IsItemDeactivatedAfterEdit()) settings_save();
+            ImGui::PopID();
+        }
+        bool ix = g_settings.mouse_invert_x, iy = g_settings.mouse_invert;
+        if (w3d::checkbox("Invert left and right", &ix)) g_settings.mouse_invert_x = ix, settings_save();
+        if (w3d::checkbox("Invert up and down", &iy)) g_settings.mouse_invert = iy, settings_save();
+        hint("How far the camera turns for a move of the mouse, each way on its own (100%: as Super3D has it), and "
+             "which way it turns.");
+        ImGui::EndDisabled();
+        if (g_settings.keyboard_only) ImGui::EndDisabled();
+    }
     ImGui::Spacing();
     header("Keyboard");
     {   // (runtime/hle/bindings.c: the keyboard-only layout's own bindings; input.c key_ease)

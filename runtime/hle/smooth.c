@@ -383,6 +383,15 @@ static void trace(uint64_t kit, bool stepped) {
         stepped ? "step" : "draw", g_alpha, p.x, p.y, p.z, a.x, a.y, a.z);
 }
 
+// A scene of the game's going (a course, the world map, the title's...): its LiveActorKit stepped lately - the mouse
+// camera (runtime/hle/input.c) catches the mouse then, but not on the title screen
+static _Atomic uint64_t g_live_ns;
+bool game_scene_live(void) {
+    extern const char *game_level_name(void);
+    const char *lv = game_level_name();
+    return plat_now_ns() - atomic_load(&g_live_ns) < 300000000ull && !(lv && !strncmp(lv, "TitleDemo", 9));
+}
+
 static int step_hook(Cpu *c) {
     bool smooth = smooth_active();
     if (smooth) gpu_wait();
@@ -391,6 +400,7 @@ static int step_hook(Cpu *c) {
     uint64_t seq = ptr(c->x[0] + 0x10), scene = seq ? ptr(seq + 0x78) : 0;
     bool alive = rd8(scene + 0x80) != 0;
     uint64_t kit = alive ? ptr(scene + 0x90) : 0;
+    if (kit) atomic_store(&g_live_ns, plat_now_ns());
     if (scene != g_last_scene) {
         camera_reset();
         models_reset();
