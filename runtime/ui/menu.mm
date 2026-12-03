@@ -761,6 +761,7 @@ static void tab_display(void) {
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
 #include "../hle/netplay.h"
+#include "../hle/nextendo.h"
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
 extern "C" const char *discord_status_text(void);  // runtime/discord.c
@@ -818,6 +819,31 @@ static void tab_gameplay(void) {
 // since v1.1.0's Gameplay tab had it at the bottom (user 2026-12-02)
 static void tab_online(void) {
     opt_begin("##online", ImGui::GetFontSize() / 34);
+    if (nextendo_built()) {
+        // (runtime/hle/nextendo.h: the game's own Online Play - Local/Online > Online Play - through Nextendo Network)
+        opt_section("Nextendo Network");
+        char st[200], d[2000];
+        nextendo_status(st, sizeof st);
+        snprintf(d, sizeof d,
+                 "The game's own Online Play - Local/Online > Online Play: join a friend's game or make a room - "
+                 "through Nextendo Network, a community-run service that stands in for Nintendo's retired servers. "
+                 "Nintendo's servers are never contacted.\n\n"
+                 "It needs a free Nextendo account (nextendo.network) with its e-mail confirmed and Discord linked. "
+                 "Sign in opens Nextendo's page in your browser; your password goes only to Nextendo, and this "
+                 "computer keeps the sign-in in nextendo_account.json next to your settings - don't share that file. "
+                 "Your friends there are the friends you can play with.\n\n"
+                 "Local Wireless Play below is separate and needs no account.\n\nNow: %s.", st);
+        bool in = nextendo_signed_in(), busy = nextendo_busy();
+        if (!in && !nextendo_has_client_id()) opt_disable_next();
+        if (opt_action("Account", busy ? "Cancel" : in ? "Sign out" : "Sign in", d, false)) {
+            if (busy) nextendo_cancel();
+            else if (in) nextendo_sign_out();
+            else nextendo_sign_in();
+        }
+        opt_toggle("Online Play", &g_settings.nextendo, true,
+                   "On: the game's Online Play goes to Nextendo Network while you're signed in. Off: the game finds "
+                   "no internet, as before, and the account stays signed in for later.");
+    }
     opt_section("Room");
     {
         // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts; through
@@ -1864,7 +1890,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool kbd = g_kbd.load() == 1;
     bool popup = achievements_popup_active(!open && !kbd);  // (one just earned: over the game, not over the menu)
     bool players = netplay_overlay_on();
-    if (!open && !kbd && !g_settings.show_fps && !popup && !players) {
+    char notice[200];
+    bool note = nextendo_notice(notice, sizeof notice);  // (an error the game showed: runtime/hle/nextendo.c)
+    if (!open && !kbd && !g_settings.show_fps && !popup && !players && !note) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -1920,6 +1948,33 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::End();
     }
     if (players && !open) players_panel(io, scale);
+    if (note && !open) {  // the game's error, as its own dialogs look: a white card, the code in its red
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.17f), 0, ImVec2(0.5f, 0));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(io.DisplaySize.x * 0.8f, io.DisplaySize.y * 0.6f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(1, 1, 1, 0.97f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.84f, 0, 0, 1));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22 * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3 * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(32 * scale, 18 * scale));
+        ImGui::Begin("##notice", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                           ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+        ImGui::PushFont(g_menu_font);
+        ImGui::PushTextWrapPos(io.DisplaySize.x * 0.7f);
+        const char *nl = strchr(notice, '\n');
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0, 0, 1));
+        ImGui::TextUnformatted(notice, nl);
+        ImGui::PopStyleColor();
+        if (nl) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.30f, 0.30f, 0.30f, 1));
+            ImGui::TextUnformatted(nl + 1);
+            ImGui::PopStyleColor();
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::End();
+    }
 
     if (open) {
         // dim the game behind the menu (a little blue, as the game's pause menu's blur)

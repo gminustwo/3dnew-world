@@ -225,6 +225,13 @@ void channel_hook(int id, int which, const std::shared_ptr<rtc::DataChannel> &dc
 }  // namespace
 
 extern "C" {
+// The system's trusted roots (roots_load) for the Nextendo account API's HTTPS (runtime/hle/nxtls.c): PEM text, or a
+// bundle file's path (*is_file); "" when none was found
+const char *netrelay_roots(int *is_file) {
+    std::call_once(g_roots_once, roots_load);
+    *is_file = !g_roots.empty() && g_roots.compare(0, 5, "-----") != 0;
+    return g_roots.c_str();
+}
 
 bool nr_available(void) { return true; }
 

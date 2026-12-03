@@ -202,6 +202,15 @@ $(NET_OBJ): CXXFLAGS += -DNET_WEBRTC -DRTC_STATIC -I$(NETDEPS)/include
 NET_LIBS := -L$(NETDEPS)/lib -ldatachannel -ljuice -lusrsctp -lmbedtls -lmbedx509 -lmbedcrypto \
             $(if $(filter windows,$(PLATFORM)),-lws2_32 -liphlpapi -lbcrypt -lcrypt32)
 endif
+# Online Play through Nextendo Network (runtime/hle/nextendo.c, nxtls.c, hostnet.c): Mbed TLS from the same netdeps,
+# its headers there too (tools/build_netdeps.sh adds them to an older prefix). Without them: no Nextendo.
+NET_TLS  := $(if $(NET_WEBRTC),$(wildcard $(NETDEPS)/include/mbedtls/ssl.h))
+NX_OBJ   := $(B)/rt/hle/nextendo.o $(B)/rt/hle/nxtls.o $(B)/rt/hle/hostnet.o
+$(NX_OBJ) $(B)/rt/hle/netplay.o $(B)/rt/ui/menu.o: runtime/hle/nextendo.h
+ifneq ($(NET_TLS),)
+$(NX_OBJ) $(B)/rt/hle/netplay.o: RTFLAGS += -DNET_TLS -I$(NETDEPS)/include
+$(NX_OBJ): $(NET_TLS)
+endif
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 

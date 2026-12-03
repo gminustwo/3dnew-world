@@ -143,6 +143,47 @@ static void hle_checked(Cpu *c) {
     rt_heap_check("hle", hle_slots[i].name, 0);
 }
 
+// LARECOMP_LOG_HLE=<part>[,<part>...] (development; "*" = all): each call of a host implementation whose name holds
+// one of them, with its first arguments and what it returned (the first 30 of each, 6000 in all)
+static __thread const char *lg_name;
+static __thread HostFn lg_fn;
+static void hle_logged(Cpu *c) {
+    const char *n = lg_name;
+    HostFn f = lg_fn;
+    uint64_t a0 = c->x[0], a1 = c->x[1], a2 = c->x[2], lr = c->x[30];
+    f(c);
+    static struct { const char *name; int n; } seen[512];
+    static int nseen, total;
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
+    int k = 0;
+    while (k < nseen && seen[k].name != n) k++;
+    if (k == nseen && nseen < 512) seen[nseen++].name = n;
+    int show = k < 512 && seen[k].n++ < 30 && total++ < 6000;
+    pthread_mutex_unlock(&m);
+    if (show)
+        LOG("[hle-call] %s (x0 %llx x1 %llx x2 %llx, lr %llx) -> %llx\n", n, (unsigned long long)a0,
+            (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)lr, (unsigned long long)c->x[0]);
+}
+static int log_hle_match(const char *name) {
+    static int init;
+    static char parts[16][48];
+    static int np;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("LARECOMP_LOG_HLE");
+        for (const char *q = e; q && *q && np < 16;) {
+            const char *end = strchr(q, ',');
+            if (!end) end = q + strlen(q);
+            snprintf(parts[np++], sizeof parts[0], "%.*s", (int)(end - q), q);
+            q = *end ? end + 1 : end;
+        }
+    }
+    for (int i = 0; i < np && name; i++)
+        if (!strcmp(parts[i], "*") || strstr(name, parts[i])) return 1;
+    return 0;
+}
+
 static GuestFn dispatch_slow(Cpu *c) {
     uint64_t pc = c->pc;
     if (heap_check_hle < 0) heap_check_hle = getenv("LARECOMP_HEAP_CHECK") && atoi(getenv("LARECOMP_HEAP_CHECK")) >= 2;
@@ -151,13 +192,23 @@ static GuestFn dispatch_slow(Cpu *c) {
         int i = (int)((pc - HLE_BASE) / 16);
         if (i < hle_count) {
             if (hle_slots[i].fn && heap_check_hle) { checked_slot = i; return hle_checked; }
+            if (hle_slots[i].fn && log_hle_match(hle_slots[i].name)) {
+                lg_name = hle_slots[i].name, lg_fn = hle_slots[i].fn;
+                return hle_logged;
+            }
             if (hle_slots[i].fn) return hle_slots[i].fn;
             unimpl_pc = pc;
             return hle_unimplemented;
         }
     }
     for (int i = 0; i < override_count; i++)
-        if (overrides[i].addr == pc) return overrides[i].fn;
+        if (overrides[i].addr == pc) {
+            if (log_hle_match(overrides[i].name)) {  // (not cached: each call passes here)
+                lg_name = overrides[i].name, lg_fn = overrides[i].fn;
+                return hle_logged;
+            }
+            return overrides[i].fn;
+        }
     GuestFn f = dispatch_lookup(pc);
     if (!f) {  // the middle of a function: fine if the function containing it is resumable (tools/gen.py)
         for (int t = 0; t < GAME_NMODULES; t++) {

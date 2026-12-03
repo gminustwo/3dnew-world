@@ -44,6 +44,9 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
   relay when they can't, on any home network (or always through the relay, so no one sees another player's internet
   address). A panel shows each player's frame rate and distance when there's lag. Hosting on your own port, with no
   server at all, is still there (F1 menu, Online tab; see [Online co-op](#online-co-op))
+- Online Play through Nextendo Network: the game's own Online Play - join a friend's game or make a room - with a free
+  Nextendo account, a community-run service in place of Nintendo's retired servers (F1 menu, Online tab; see
+  [Online Play through Nextendo Network](#online-play-through-nextendo-network))
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
   360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
   on player 1's controller, no figure needed
@@ -218,6 +221,28 @@ It sees the room code, the game's room details (the player count, and the host's
 connection's address while it puts players in touch; it keeps no addresses. Play itself is encrypted between the
 copies (WebRTC), so the relay passes it on without being able to read it. The relay has a monthly allowance; if it's
 used up, Private relay rooms can't start until the next month, and Direct first or your own port still work.
+
+### Online Play through Nextendo Network
+
+The game's own Online Play (Local/Online > Online Play) works through [Nextendo Network](https://nextendo.network), a
+community-run service that stands in for Nintendo's retired servers. Nintendo's servers are never contacted.
+
+1. Make a free account at nextendo.network, confirm its e-mail and link your Discord account (Nextendo refuses the
+   login otherwise).
+2. F1 menu, Online tab: **Nextendo Network > Account: Sign in**. Nextendo's page opens in your browser: sign in there
+   and allow the port. Your password goes only to Nextendo.
+3. In the game: Local/Online > Online Play.
+
+The sign-in stays on this computer in `nextendo_account.json`, next to your settings (`3dworldrecomp.ini`): don't
+share that file. **Sign out** deletes it; turning **Online Play** off keeps you signed in but gives the game no
+internet. The friends you play with are your Nextendo friends (add them at nextendo.network).
+
+When something goes wrong, the game's error code shows over the game for a few seconds and goes into the log:
+2306-0802 means Nextendo refused the login (an e-mail not confirmed, Discord not linked, or the account online
+somewhere else); 2618-xxxx means no connection to the other player, from either side's network or firewall.
+
+The port sends your Nextendo sign-in only to nextendo.network. The game's own traffic goes to Nextendo's servers, over
+TLS checked against Nextendo's server key. Local Wireless Play (above) is separate and needs no account.
 
 ## Reporting a problem
 
