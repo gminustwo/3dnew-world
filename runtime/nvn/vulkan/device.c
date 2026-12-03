@@ -206,6 +206,10 @@ static void pick_device(void) {
         // (RADV names the chip: "(RADV NAVI33)", "(RADV GFX1103_R1)"; RDNA 2 is NAVI2x / VANGOGH, RDNA 4 GFX12xx)
         const char *n = g_vk.props.deviceName;
         g_vk.radv_rdna3 = dp.driverID == VK_DRIVER_ID_MESA_RADV && (strstr(n, "NAVI3") || strstr(n, "GFX11"));
+        const char *mesa = dp.driverID == VK_DRIVER_ID_MESA_RADV ? strstr(dp.driverInfo, "Mesa ") : NULL;
+        int maj = 0, min = 0;
+        if (mesa && sscanf(mesa + 5, "%d.%d", &maj, &min) == 2) g_vk.radv_mesa = maj * 100 + min;
+        g_vk.amd_driver = dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || dp.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
     }
 }
 
@@ -384,8 +388,16 @@ static void create_device(void) {
     b->textureCompressionBC = h->textureCompressionBC;
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
-    b->depthClamp = h->depthClamp;
-    g_vk.depth_clamp = h->depthClamp;
+    // Depth clamp (issue #3's shadows): not on RADV from Mesa 26.3 - its first depth-clamped draw ended the game (a
+    // null read inside vkCmdDrawIndexed) or hung the GPU there, on RDNA 2 and 3.5 (issue #6; Mesa 26.2 runs it).
+    // LARECOMP_DEPTH_CLAMP=1 / 0 overrides.
+    {
+        const char *e = getenv("LARECOMP_DEPTH_CLAMP");
+        bool want = e ? atoi(e) != 0 : !(g_vk.radv_mesa >= 2603);
+        if (!e && !want && h->depthClamp) LOG("[vk] depth clamp left off on this driver (RADV, Mesa 26.3 and later: issue #6)\n");
+        b->depthClamp = h->depthClamp && want;
+        g_vk.depth_clamp = b->depthClamp;
+    }
     b->largePoints = h->largePoints;
     b->sparseBinding = g_vk.dmabuf_import;
     b->wideLines = h->wideLines;
