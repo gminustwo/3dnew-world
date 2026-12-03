@@ -71,6 +71,7 @@ typedef int sock_t;
 #include "../settings.h"
 #include "netplay.h"
 #include "netrelay.h"
+#include "nextendo.h"
 
 #define NET_PORT_DEFAULT 41500
 #define PROTO_VERSION 1                 // the frames over TCP / UDP (Host on my own port)
@@ -2241,8 +2242,10 @@ HLE_FUNC("_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRe
     c->x[0] = 0;
 }
 
-// ================================================================ nn::nifm: local mode granted, the internet never
+// ================================================================ nn::nifm: local mode granted; the internet when a
+// Nextendo Network account is signed in (Online Play: runtime/hle/nextendo.h), never Nintendo's
 static bool g_local_mode;
+static bool inet(void) { return !g_local_mode && nextendo_online(); }  // the game's sockets are internet ones now
 HLE_FUNC("_ZN2nn4nifm10InitializeEv", nifm_init) { c->x[0] = 0; }
 HLE_FUNC("_ZN2nn4nifm19SetLocalNetworkModeEb", nifm_local_mode) {
     g_local_mode = c->x[0] & 1;
@@ -2252,15 +2255,18 @@ HLE_FUNC("_ZN2nn4nifm19SetLocalNetworkModeEb", nifm_local_mode) {
 HLE_FUNC("_ZN2nn4nifm20SubmitNetworkRequestEv", nifm_submit) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm20CancelNetworkRequestEv", nifm_cancel) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", nifm_on_hold) { c->x[0] = 0; }
-HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { c->x[0] = g_local_mode; }
+HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { c->x[0] = g_local_mode || nextendo_online(); }
 HLE_FUNC("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_handle_error) {
-    LOG("[net] the game asked to connect to the internet: not available here (Nintendo's servers aren't used)\n");
+    if (nextendo_online()) { c->x[0] = 0; return; }
+    LOG("[net] the game asked to connect to the internet: only through Nextendo Network here (Settings > Online: sign "
+        "in), never Nintendo's servers\n");
     c->x[0] = 110u | (2000u << 9);
 }
 HLE_FUNC("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_primary_ip) {
     pthread_mutex_lock(&g_net);
     uint32_t ip = L.my_ip;
     pthread_mutex_unlock(&g_net);
+    if (inet()) ip = hn_local_ip();  // (online: this computer's own address)
     if (!ip) { c->x[0] = 110u | (300u << 9); return; }
     *NPTR(uint32_t, 0) = htonl(ip);
     c->x[0] = 0;
@@ -2269,6 +2275,7 @@ HLE_FUNC("_ZN2nn4nifm22GetCurrentIpConfigInfoEPNS_6socket6InAddrES3_S3_S3_S3_", 
     pthread_mutex_lock(&g_net);
     uint32_t ip = L.my_ip;
     pthread_mutex_unlock(&g_net);
+    if (inet()) ip = hn_local_ip();
     if (!ip) { c->x[0] = 110u | (300u << 9); return; }
     uint32_t v[5] = {htonl(ip), htonl(0xFFFFFF00u), htonl((ip & 0xFFFFFF00u) | 1), 0, 0};
     for (int i = 0; i < 5; i++) if (c->x[i]) *NPTR(uint32_t, i) = v[i];
@@ -2308,9 +2315,11 @@ static void sa_write(uint64_t a, uint64_t lenp, uint32_t ip, uint16_t port) {
     if (lenp) *(uint32_t *)(uintptr_t)lenp = 16;
 }
 
+// hostnet.c's answer (-errno) as a call's
+static int hn_ret(int r) { return r < 0 ? fail(-r) : r; }
 static int s_socket(int domain, int type, int proto) {
-    (void)proto;
     if (domain != 2) return fail(E_AFNOSUPPORT);
+    if (inet()) return hn_ret(hn_socket(type, proto));
     pthread_mutex_lock(&g_net);
     for (int i = 0; i < MAX_VSOCK; i++) {
         if (g_vs[i].used) continue;
@@ -2326,6 +2335,7 @@ static int s_bind(int fd, uint64_t addr) {
     uint32_t ip;
     uint16_t port;
     sa_read(addr, &ip, &port);
+    if (hn_is(fd)) return hn_ret(hn_bind(fd, ip, port));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2342,6 +2352,7 @@ static int s_bind(int fd, uint64_t addr) {
     return 0;
 }
 static int s_sendto(int fd, uint64_t buf, uint64_t len, uint32_t ip, uint16_t port) {
+    if (hn_is(fd)) return hn_ret(hn_send(fd, (const void *)(uintptr_t)buf, len, 0, true, ip, port));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2369,6 +2380,13 @@ static bool fd_ready_cond(void) {
     return !v || pkt_ready(v->head);
 }
 static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t addr, uint64_t alen) {
+    if (hn_is(fd)) {
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        int r = hn_recv(fd, (void *)(uintptr_t)buf, len, flags, &ip, &port);
+        if (r >= 0 && addr) sa_write(addr, alen, ip, port);
+        return hn_ret(r);
+    }
     static int ncall;
     if (ncall < log_net() && ncall++ < 6) LOG("[net] the game reads socket %d (flags %#x, len %llu)\n", fd, flags, (unsigned long long)len);
     pthread_mutex_lock(&g_net);
@@ -2402,6 +2420,7 @@ static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t ad
     return n;
 }
 static int s_close(int fd) {
+    if (hn_is(fd)) return hn_ret(hn_close(fd));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2434,6 +2453,34 @@ static int poll_count(void) {
 }
 static bool poll_cond(void) { return poll_count() > 0; }
 static int s_poll(uint64_t fds, uint64_t n, int timeout) {
+    {   // the internet's sockets: all of them (hostnet.c waits), or some among the virtual ones (looked at in turns)
+        uint8_t *f = (uint8_t *)(uintptr_t)fds;
+        int nh = 0;
+        for (uint64_t i = 0; i < n; i++) {
+            int fd;
+            memcpy(&fd, f + i * 8, 4);
+            nh += hn_is(fd);
+        }
+        if (nh && nh == (int)n) return hn_ret(hn_poll(f, (int)n, timeout));
+        if (nh) {
+            uint64_t end = timeout < 0 ? UINT64_MAX : now_ms() + (uint64_t)timeout;
+            for (;;) {
+                for (uint64_t i = 0; i < n; i++) memset(f + i * 8 + 6, 0, 2);
+                pthread_mutex_lock(&g_net);
+                g_poll_fds = f, g_poll_n = (int)n;
+                int r = poll_count();  // (the virtual ones; the others it marks invalid - set again just below)
+                pthread_mutex_unlock(&g_net);
+                for (uint64_t i = 0; i < n; i++) {
+                    int fd;
+                    memcpy(&fd, f + i * 8, 4);
+                    if (hn_is(fd)) { r -= f[i * 8 + 6] || f[i * 8 + 7]; memset(f + i * 8 + 6, 0, 2); }
+                }
+                r += hn_poll_now(f, (int)n);
+                if (r || now_ms() >= end) return r;
+                plat_sleep_until_ns(plat_now_ns() + 5000000);
+            }
+        }
+    }
     static int ncall;
     if (ncall < log_net() && ncall++ < 6) LOG("[net] the game polls %llu socket(s), timeout %d\n", (unsigned long long)n, timeout);
     pthread_mutex_lock(&g_net);
@@ -2452,6 +2499,7 @@ static int s_poll(uint64_t fds, uint64_t n, int timeout) {
     return r;
 }
 static int s_setsockopt(int fd, int level, int name, uint64_t val, int len) {
+    if (hn_is(fd)) return hn_ret(hn_setsockopt(fd, level, name, (const void *)(uintptr_t)val, (uint32_t)len));
     if (log_net()) LOG("[net] the game sets option %#x/%#x on socket %d (%d bytes)\n", level, name, fd, len);
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
@@ -2465,6 +2513,7 @@ static int s_setsockopt(int fd, int level, int name, uint64_t val, int len) {
     return 0;
 }
 static int s_getsockopt(int fd, int level, int name, uint64_t val, uint64_t lenp) {
+    if (hn_is(fd)) return hn_ret(hn_getsockopt(fd, level, name, (void *)(uintptr_t)val, (uint32_t *)(uintptr_t)lenp));
     if (!vs_get(fd)) return fail(E_BADF);
     if (val && lenp && *(uint32_t *)(uintptr_t)lenp >= 4) {
         int v = level == 0xFFFF && (name == 0x1001 || name == 0x1002) ? 0x40000 : 0;  // (buffer sizes; SO_ERROR 0)
@@ -2474,6 +2523,7 @@ static int s_getsockopt(int fd, int level, int name, uint64_t val, uint64_t lenp
     return 0;
 }
 static int s_fcntl(int fd, int cmd, int arg) {
+    if (hn_is(fd)) return hn_ret(hn_fcntl(fd, cmd, arg));
     if (log_net()) LOG("[net] the game's fcntl %d %#x on socket %d\n", cmd, arg, fd);
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
@@ -2485,6 +2535,13 @@ static int s_fcntl(int fd, int cmd, int arg) {
     return r;
 }
 static int s_getsockname(int fd, uint64_t addr, uint64_t lenp) {
+    if (hn_is(fd)) {
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        int r = hn_sockname(fd, false, &ip, &port);
+        if (r >= 0) sa_write(addr, lenp, ip, port);
+        return hn_ret(r);
+    }
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2513,6 +2570,7 @@ static void sendto_c(Cpu *c) {
 HLE_FUNC("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", so_sendto) { sendto_c(c); }
 HLE_FUNC("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", so_sendto2) { sendto_c(c); }
 static void send_c(Cpu *c) {
+    if (hn_is((int)c->x[0])) { RET_INT(hn_ret(hn_send((int)c->x[0], (const void *)(uintptr_t)c->x[1], c->x[2], (int)c->x[3], false, 0, 0))); return; }
     VSock *v = vs_get((int)c->x[0]);
     if (!v) { RET_INT(fail(E_BADF)); return; }
     if (!v->peer_ip) { RET_INT(fail(E_NOTCONN)); return; }
@@ -2530,7 +2588,10 @@ HLE_FUNC("_ZN2nn6socket4RecvEiPvmi", so_recv) { RET_INT(s_recvfrom((int)c->x[0],
 HLE_FUNC("nnsocketRecv", so_recv2) { RET_INT(s_recvfrom((int)c->x[0], c->x[1], c->x[2], (int)c->x[3], 0, 0)); }
 HLE_FUNC("_ZN2nn6socket5CloseEi", so_close) { RET_INT(s_close((int)c->x[0])); }
 HLE_FUNC("nnsocketClose", so_close2) { RET_INT(s_close((int)c->x[0])); }
-HLE_FUNC("_ZN2nn6socket8ShutdownEii", so_shutdown) { RET_INT(vs_get((int)c->x[0]) ? 0 : fail(E_BADF)); }
+HLE_FUNC("_ZN2nn6socket8ShutdownEii", so_shutdown) {
+    if (hn_is((int)c->x[0])) { RET_INT(hn_ret(hn_shutdown((int)c->x[0], (int)c->x[1]))); return; }
+    RET_INT(vs_get((int)c->x[0]) ? 0 : fail(E_BADF));
+}
 HLE_FUNC("_ZN2nn6socket4PollEP6pollfdmi", so_poll) { RET_INT(s_poll(c->x[0], c->x[1], (int)c->x[2])); }
 HLE_FUNC("nnsocketPoll", so_poll2) { RET_INT(s_poll(c->x[0], c->x[1], (int)c->x[2])); }
 HLE_FUNC("_ZN2nn6socket10SetSockOptEiiiPKvj", so_setopt) {
@@ -2547,12 +2608,27 @@ HLE_FUNC("nnsocketFcntl", so_fcntl2) { RET_INT(s_fcntl((int)c->x[0], (int)c->x[1
 HLE_FUNC("_ZN2nn6socket11GetSockNameEiP8sockaddrPj", so_getname) { RET_INT(s_getsockname((int)c->x[0], c->x[1], c->x[2])); }
 HLE_FUNC("nnsocketGetSockName", so_getname2) { RET_INT(s_getsockname((int)c->x[0], c->x[1], c->x[2])); }
 HLE_FUNC("nnsocketGetPeerName", so_getpeer) {
+    if (hn_is((int)c->x[0])) {
+        uint32_t ip = 0;
+        uint16_t port = 0;
+        int r = hn_sockname((int)c->x[0], true, &ip, &port);
+        if (r >= 0) sa_write(c->x[1], c->x[2], ip, port);
+        RET_INT(hn_ret(r));
+        return;
+    }
     VSock *v = vs_get((int)c->x[0]);
     if (!v || !v->peer_ip) { RET_INT(fail(v ? E_NOTCONN : E_BADF)); return; }
     sa_write(c->x[1], c->x[2], v->peer_ip, v->peer_port);
     RET_INT(0);
 }
 static void connect_c(Cpu *c) {
+    if (hn_is((int)c->x[0])) {
+        uint32_t ip;
+        uint16_t port;
+        sa_read(c->x[1], &ip, &port);
+        RET_INT(hn_ret(hn_connect((int)c->x[0], ip, port)));
+        return;
+    }
     VSock *v = vs_get((int)c->x[0]);
     if (!v) { RET_INT(fail(E_BADF)); return; }
     if (!v->dgram) { RET_INT(fail(E_CONNREFUSED)); return; }  // (TCP: nothing to connect to here)
@@ -2561,18 +2637,91 @@ static void connect_c(Cpu *c) {
 }
 HLE_FUNC("_ZN2nn6socket7ConnectEiPK8sockaddrj", so_connect) { connect_c(c); }
 HLE_FUNC("nnsocketConnect", so_connect2) { connect_c(c); }
-HLE_FUNC("_ZN2nn6socket6ListenEii", so_listen) { RET_INT(fail(E_INVAL)); }
-HLE_FUNC("_ZN2nn6socket6AcceptEiP8sockaddrPj", so_accept) { RET_INT(fail(E_INVAL)); }
+HLE_FUNC("_ZN2nn6socket6ListenEii", so_listen) {
+    RET_INT(hn_is((int)c->x[0]) ? hn_ret(hn_listen((int)c->x[0], (int)c->x[1])) : fail(E_INVAL));
+}
+HLE_FUNC("_ZN2nn6socket6AcceptEiP8sockaddrPj", so_accept) {
+    if (!hn_is((int)c->x[0])) { RET_INT(fail(E_INVAL)); return; }
+    uint32_t ip = 0;
+    uint16_t port = 0;
+    int r = hn_accept((int)c->x[0], &ip, &port);
+    if (r >= 0) sa_write(c->x[1], c->x[2], ip, port);
+    RET_INT(hn_ret(r));
+}
 HLE_FUNC("_ZN2nn6socket12GetLastErrnoEv", so_errno) { RET_INT(t_errno); }
 HLE_FUNC("nnsocketGetLastErrno", so_errno2) { RET_INT(t_errno); }
 HLE_FUNC("_ZN2nn6socket12GetLastErrorEv", so_errno3) { RET_INT(t_errno); }
 HLE_FUNC("nnsocketSetLastErrno", so_set_errno) { t_errno = (int)c->x[0]; RET_INT(0); }
-// (name lookups: no internet play here)
-HLE_FUNC("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", so_gai) { if (c->x[3]) *NPTR(uint64_t, 3) = 0; RET_INT(-2); }
-HLE_FUNC("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", so_gai2) { if (c->x[3]) *NPTR(uint64_t, 3) = 0; RET_INT(-2); }
+// Name lookups: only online (Nextendo Network: Nintendo's names go to its server, hostnet.c hn_resolve). The answers
+// are in guest memory from a ring of slots, each kept until 64 lookups later (the game reads them right away).
+enum { NAME_SLOTS = 64, NAME_SLOT = 384 };
+static uint8_t *name_slot(void) {
+    static uint8_t *ring;
+    static atomic_int next;
+    if (!ring) ring = hle_alloc(NAME_SLOTS * NAME_SLOT);
+    return ring + (atomic_fetch_add(&next, 1) % NAME_SLOTS) * NAME_SLOT;
+}
+static bool lookup(const char *name, uint32_t *ip) {
+    // (a '%' in a Nintendo name is the server environment, as nn::nsd fills it in: "lp1", a retail Switch's)
+    char full[256];
+    size_t k = 0;
+    for (size_t i = 0; name && name[i] && k + 4 < sizeof full; i++) {
+        if (name[i] == '%') memcpy(full + k, "lp1", 3), k += 3;
+        else full[k++] = name[i];
+    }
+    full[k] = 0;
+    bool ok = inet() && name && !hn_resolve(full, ip);
+    static int nlog;
+    if (nlog++ < 24) LOG("[net] the game looks up %s: %s\n", name ? full : "(none)", ok ? "found" : inet() ? "not found" : "offline");
+    return ok;
+}
+// GetAddrInfo(node, service, hints, res **): one IPv4 answer, {int flags, family, socktype, protocol; u32 addrlen; then
+// two pointers - nn::socket::AddrInfo: sockaddr *addr, char *canonname; BSD's addrinfo: canonname, addr - then next}
+static void gai_c(Cpu *c, int addr_at) {
+    const char *node = (const char *)(uintptr_t)c->x[0], *service = (const char *)(uintptr_t)c->x[1];
+    uint64_t res = c->x[3];
+    if (res) *(uint64_t *)(uintptr_t)res = 0;
+    uint32_t ip;
+    if (!lookup(node, &ip)) { RET_INT(8); return; }  // (EAI_NONAME)
+    int socktype = 0, proto = 0;
+    if (c->x[2]) memcpy(&socktype, (const uint8_t *)(uintptr_t)c->x[2] + 8, 4), memcpy(&proto, (const uint8_t *)(uintptr_t)c->x[2] + 12, 4);
+    uint8_t *m = name_slot();
+    memset(m, 0, NAME_SLOT);
+    uint8_t *sa = m + 64;
+    int fam = 2;
+    uint32_t alen = 16;
+    memcpy(m + 4, &fam, 4), memcpy(m + 8, &socktype, 4), memcpy(m + 12, &proto, 4), memcpy(m + 16, &alen, 4);
+    uint64_t sa_addr = (uint64_t)(uintptr_t)sa;
+    memcpy(m + addr_at, &sa_addr, 8);
+    sa_write(sa_addr, 0, ip, service ? (uint16_t)atoi(service) : 0);
+    if (res) *(uint64_t *)(uintptr_t)res = (uint64_t)(uintptr_t)m;
+    RET_INT(0);
+}
+HLE_FUNC("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", so_gai) { gai_c(c, 32); }
+HLE_FUNC("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", so_gai2) { gai_c(c, 24); }
 HLE_FUNC("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", so_fai) { (void)c; }
 HLE_FUNC("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", so_fai2) { (void)c; }
-HLE_FUNC("nnsocketGetHostByNameWithOptions", so_ghbn) { c->x[0] = 0; }
+// GetHostByNameWithOptions(name, options, count) -> hostent* {char *name; char **aliases; int addrtype, length;
+// char **addr_list}, NULL when not found
+HLE_FUNC("nnsocketGetHostByNameWithOptions", so_ghbn) {
+    const char *name = (const char *)(uintptr_t)c->x[0];
+    uint32_t ip;
+    if (!lookup(name, &ip)) { c->x[0] = 0; return; }
+    uint8_t *m = name_slot();
+    memset(m, 0, NAME_SLOT);
+    uint8_t *nm = m + 64, *aliases = m + 320, *list = m + 336, *addr = m + 360;
+    snprintf((char *)nm, 255, "%s", name);
+    uint32_t be = htonl(ip);
+    memcpy(addr, &be, 4);
+    uint64_t a = (uint64_t)(uintptr_t)addr, p;
+    memcpy(list, &a, 8);
+    p = (uint64_t)(uintptr_t)nm, memcpy(m, &p, 8);
+    p = (uint64_t)(uintptr_t)aliases, memcpy(m + 8, &p, 8);
+    int type = 2, len = 4;
+    memcpy(m + 16, &type, 4), memcpy(m + 20, &len, 4);
+    p = (uint64_t)(uintptr_t)list, memcpy(m + 24, &p, 8);
+    c->x[0] = (uint64_t)(uintptr_t)m;
+}
 
 // For the menu (Settings > Online): where things stand, one line
 void netplay_status(char *out, size_t n) {

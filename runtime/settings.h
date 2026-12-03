@@ -156,6 +156,7 @@ typedef struct {
     char net_room[8];    // online co-op: the room code to join (empty: the public rooms)
     bool net_public;     // online co-op: a hosted room is listed for everyone, not only those with its code
     int net_overlay;     // online co-op: the players panel over the game - 0 never, 1 when there's lag, 2 always
+    bool nextendo;       // Online Play through Nextendo Network, once signed in (runtime/hle/nextendo.h)
     float stick_pointer_speed;  // degrees a second at full tilt (STICK_POINTER_MIN..MAX)
     bool mouse_aim;      // the mouse turns and tilts the view itself (runtime/hle/game.c), captured while playing
     float mouse_sens;    // mouse aim: 1 = 0.044 degrees per mouse count (MOUSE_SENS_MIN..MAX)

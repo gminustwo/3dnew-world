@@ -32,3 +32,6 @@ android/.kotlin/
 *.iml
 tools/android/*.log
 tools/android/logcat.txt
+# Nextendo Network sign-in (runtime/hle/nextendo.c): a player's tokens - never in the repository
+nextendo_account.json
+nextendo_account.json.tmp

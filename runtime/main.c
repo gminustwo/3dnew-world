@@ -252,6 +252,10 @@ int main(int argc, char **argv) {
     skip_launcher = true;  // (for now: the start screen's setup builds the game code, which a phone can't)
 #endif
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
+    {   // LARECOMP_NX_SIGNIN=1: Nextendo's sign-in page opens at the start (runtime/hle/nextendo.c)
+        extern void nextendo_boot(void);
+        nextendo_boot();
+    }
     if (options.prepare) {
         if (!freopen("3dworldrecomp-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);

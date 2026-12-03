@@ -2,14 +2,16 @@
 # Online co-op's transport (runtime/hle/netplay.c: WebRTC data channels, and the WebSocket to the room service):
 # libdatachannel with libjuice (ICE), usrsctp (SCTP) and plog, over Mbed TLS (DTLS, and TLS for wss://) - static
 # libraries from pinned sources (SHA-256 checked) into <prefix>/lib and <prefix>/include, their license texts into
-# <prefix>/licenses/netplay for the packages. Licenses: libdatachannel and libjuice MPL-2.0 (the package points at
+# <prefix>/licenses/netplay for the packages. Mbed TLS's headers go into <prefix>/include too (the Nextendo client's
+# TLS and HTTPS, runtime/hle/nxtls.c, use it directly). Licenses: libdatachannel and libjuice MPL-2.0 (the package points at
 # these sources), usrsctp BSD-3-Clause, plog MIT, Mbed TLS Apache-2.0.
 #   tools/build_netdeps.sh windows            MSYS2 UCRT64 shell (clang, cmake, ninja) -> build/deps-win
 #   tools/build_netdeps.sh linux <arch> <P>   tools/linux/build_deps.sh, inside the build container -> its deps
 #   tools/build_netdeps.sh android            Android NDK (tools/android/env.sh), arm64-v8a -> build/android/netdeps
 #                                             (its own folder: build/android/deps may be another port's, linked)
 #   tools/build_netdeps.sh macos              on the Mac -> build/deps
-# The sources are fetched once into build/netdeps-src. Skipped when <prefix>/lib/libdatachannel.a exists.
+# The sources are fetched once into build/netdeps-src. Skipped when <prefix>/lib/libdatachannel.a exists (then only
+# Mbed TLS's headers are added, if the prefix has none yet).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TARGET=${1:?windows, linux, android or macos}
@@ -64,9 +66,6 @@ macos)
     CM+=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_MIN:-15.0}) ;;
 *) echo "unknown target $TARGET"; exit 1 ;;
 esac
-if [ -f "$P/lib/libdatachannel.a" ]; then echo "netdeps $TARGET: built ($P)"; exit 0; fi
-B=$P/netdeps-build
-rm -rf "$B" && mkdir -p "$B" "$P/lib" "$P/include" "$P/licenses/netplay"
 unpack() {  # (no bzip2 in the Linux build container: Python's bz2 then)
     mkdir -p "$2"
     if [[ "$1" == *.bz2 ]] && ! command -v bzip2 >/dev/null; then
@@ -74,12 +73,30 @@ unpack() {  # (no bzip2 in the Linux build container: Python's bz2 then)
             tar -x -C "$2" --strip-components 1
     else tar -xf "$SRC/$1" -C "$2" --strip-components 1; fi
 }
+# Mbed TLS's configuration: DTLS-SRTP on (libdatachannel's DTLS transport sets its profiles even without media), in the
+# header itself so the library and everything including it agree
+mbed_config() {
+    perl -pi -e 's|^//#define MBEDTLS_SSL_DTLS_SRTP$|#define MBEDTLS_SSL_DTLS_SRTP|' "$1/include/mbedtls/mbedtls_config.h"
+    grep -q '^#define MBEDTLS_SSL_DTLS_SRTP$' "$1/include/mbedtls/mbedtls_config.h"
+}
+mbed_headers() {  # <unpacked Mbed TLS, configured>: its headers into the prefix
+    rm -rf "$P/include/mbedtls" "$P/include/psa" && mkdir -p "$P/include"
+    cp -r "$1/include/mbedtls" "$1/include/psa" "$P/include/"
+}
+if [ -f "$P/lib/libdatachannel.a" ]; then
+    if [ ! -f "$P/include/mbedtls/ssl.h" ]; then
+        H=$P/netdeps-headers
+        rm -rf "$H" && unpack mbedtls-$MBED.tar.bz2 "$H" && mbed_config "$H" && mbed_headers "$H" && rm -rf "$H"
+        echo "netdeps $TARGET: Mbed TLS headers added ($P/include)"
+    fi
+    echo "netdeps $TARGET: built ($P)"; exit 0
+fi
+B=$P/netdeps-build
+rm -rf "$B" && mkdir -p "$B" "$P/lib" "$P/include" "$P/licenses/netplay"
 
-# Mbed TLS: static, no programs or tests; DTLS-SRTP on (libdatachannel's DTLS transport sets its profiles even
-# without media), in the header itself so the library and everything including it agree
+# Mbed TLS: static, no programs or tests; configured by mbed_config
 unpack mbedtls-$MBED.tar.bz2 "$B/mbedtls"
-perl -pi -e 's|^//#define MBEDTLS_SSL_DTLS_SRTP$|#define MBEDTLS_SSL_DTLS_SRTP|' "$B/mbedtls/include/mbedtls/mbedtls_config.h"
-grep -q '^#define MBEDTLS_SSL_DTLS_SRTP$' "$B/mbedtls/include/mbedtls/mbedtls_config.h"
+mbed_config "$B/mbedtls"
 "$CMAKE" -S "$(W "$B/mbedtls")" -B "$(W "$B/mbedtls/out")" "${CM[@]}" -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF \
     -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON -DMBEDTLS_FATAL_WARNINGS=OFF \
     -DCMAKE_INSTALL_PREFIX="$(W "$B/mbedtls-inst")"
@@ -106,6 +123,7 @@ CROSS=()  # (a cross toolchain finds packages only under its roots: Mbed TLS's i
 
 # into the prefix: the libraries under fixed names, the C API header, the licenses
 cp "$B/mbedtls-inst/lib/libmbedtls.a" "$B/mbedtls-inst/lib/libmbedx509.a" "$B/mbedtls-inst/lib/libmbedcrypto.a" "$P/lib/"
+mbed_headers "$B/mbedtls"
 cp "$(find "$B/ldc/out" -name 'libjuice*.a' | head -1)" "$P/lib/libjuice.a"
 cp "$(find "$B/ldc/out" -name 'libusrsctp*.a' | head -1)" "$P/lib/libusrsctp.a"
 rm -rf "$P/include/rtc" && cp -r "$B/ldc/include/rtc" "$P/include/rtc"  # (the C++ API: netrelay.cpp)

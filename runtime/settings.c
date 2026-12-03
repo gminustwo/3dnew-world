@@ -55,6 +55,7 @@ Settings g_settings = {
     .net_upnp = true,
     .net_name = "Player",
     .net_mode = "direct",
+    .nextendo = true,
     .net_overlay = 1,
     .stick_pointer_speed = 60.0f,
     .aniso = 16,
@@ -298,6 +299,7 @@ void settings_load(void) {
         else if (!strcmp(key, "net_upnp")) g_settings.net_upnp = atoi(val) != 0;
         else if (!strcmp(key, "net_name")) snprintf(g_settings.net_name, sizeof g_settings.net_name, "%s", val);
         else if (!strcmp(key, "net_mode")) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", val), mode_key = true;
+        else if (!strcmp(key, "nextendo")) g_settings.nextendo = atoi(val) != 0;
         else if (!strcmp(key, "net_room")) snprintf(g_settings.net_room, sizeof g_settings.net_room, "%s", val);
         else if (!strcmp(key, "net_public")) g_settings.net_public = atoi(val) != 0;
         else if (!strcmp(key, "net_overlay")) g_settings.net_overlay = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);
@@ -463,6 +465,7 @@ static void write_settings(void *o) {
     put(o, "net_name = %s\n", g_settings.net_name);
     put(o, "net_mode = %s\nnet_room = %s\nnet_public = %d\nnet_overlay = %d\n", g_settings.net_mode, g_settings.net_room,
         g_settings.net_public, g_settings.net_overlay);
+    put(o, "nextendo = %d\n", g_settings.nextendo);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
