@@ -54,7 +54,8 @@ Settings g_settings = {
     .net_port = 41500,
     .net_upnp = true,
     .net_name = "Player",
-    .net_mode = "relay",
+    .net_mode = "direct",
+    .net_overlay = 1,
     .stick_pointer_speed = 60.0f,
     .aniso = 16,
     .mouse_aim = true,
@@ -298,6 +299,7 @@ void settings_load(void) {
         else if (!strcmp(key, "net_mode")) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", val), mode_key = true;
         else if (!strcmp(key, "net_room")) snprintf(g_settings.net_room, sizeof g_settings.net_room, "%s", val);
         else if (!strcmp(key, "net_public")) g_settings.net_public = atoi(val) != 0;
+        else if (!strcmp(key, "net_overlay")) g_settings.net_overlay = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);
         else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
@@ -374,7 +376,7 @@ void settings_load(void) {
     // (a host typed in before the room service came: that way of playing stays until the menu changes it)
     if (!mode_key && g_settings.net_join[0]) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "port");
     if (strcmp(g_settings.net_mode, "relay") && strcmp(g_settings.net_mode, "direct") && strcmp(g_settings.net_mode, "port"))
-        snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "relay");
+        snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "direct");
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.rumble_strength >= 0)) g_settings.rumble_strength = 0;  // (NaN too)
@@ -453,7 +455,8 @@ static void write_settings(void *o) {
     put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
     put(o, "net_join = %s\nnet_port = %d\nnet_upnp = %d\n", g_settings.net_join, g_settings.net_port, g_settings.net_upnp);
     put(o, "net_name = %s\n", g_settings.net_name);
-    put(o, "net_mode = %s\nnet_room = %s\nnet_public = %d\n", g_settings.net_mode, g_settings.net_room, g_settings.net_public);
+    put(o, "net_mode = %s\nnet_room = %s\nnet_public = %d\nnet_overlay = %d\n", g_settings.net_mode, g_settings.net_room,
+        g_settings.net_public, g_settings.net_overlay);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,

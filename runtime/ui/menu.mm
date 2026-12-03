@@ -759,9 +759,7 @@ static void tab_display(void) {
 
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
-extern "C" void netplay_status(char *out, size_t n);  // runtime/hle/netplay.c
-extern "C" void netplay_room_code(char *out, size_t n);
-extern "C" bool netplay_has_service(void);
+#include "../hle/netplay.h"
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
 extern "C" const char *discord_status_text(void);  // runtime/discord.c
@@ -803,7 +801,23 @@ static void tab_gameplay(void) {
         opt_slider("Stick pointer speed", &g_settings.stick_pointer_speed, STICK_POINTER_MIN, STICK_POINTER_MAX, 5,
                    60, "%.0f", "How fast the left stick moves the touch cursor at full tilt.");
     }
-    opt_section("Online co-op");
+    opt_section("Discord");
+    {   // (runtime/discord.c; the words: runtime/hle/presence.c)
+        char d[700];
+        snprintf(d, sizeof d,
+                 "Your Discord profile shows that you're playing and where - the course (\"World 1-3: Mount "
+                 "Beanpole\"), the world map, Bowser's Fury's Lake Lapcat, an online co-op room - and for how long. "
+                 "Only the Discord app on this computer is told.\n\nNow: %s", discord_status_text());
+        opt_toggle("Discord status", &g_settings.discord, true, d);
+    }
+    opt_end();
+}
+
+// Online: online co-op (runtime/hle/netplay.c - the game's Local Wireless Play carried over the internet), its own tab
+// since v1.1.0's Gameplay tab had it at the bottom (user 2026-12-02)
+static void tab_online(void) {
+    opt_begin("##online", ImGui::GetFontSize() / 34);
+    opt_section("Room");
     {
         // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts; through
         // the port's room service by default, or straight to the host's port)
@@ -816,15 +830,18 @@ static void tab_gameplay(void) {
             static const char *const keys[] = {"relay", "direct", "port"};
             snprintf(d, sizeof d,
                      "How the players' copies reach each other.\n\n"
-                     "Private relay: rooms by a code, and play goes through Cloudflare's relay, so no player sees "
-                     "another's internet address. Works on any home network.\n\n"
-                     "Direct first: as Private relay, but the copies talk directly when they can (each then sees the "
-                     "other's address), through the relay when they can't. A little quicker.\n\n"
+                     "Direct first (the default): rooms by a code; the copies talk directly when they can - the least "
+                     "lag, most of all between players near each other - and through Cloudflare's relay when they "
+                     "can't. The players your copy talks to directly can find out your internet address (the game "
+                     "never shows it).\n\n"
+                     "Private relay: as Direct first, but play always goes through Cloudflare's relay, so no player "
+                     "can find out another's address. Works on any home network; a little more lag (some 30 ms more "
+                     "between players near each other).\n\n"
                      "Host on my own port: no room service - the host's router must let the others in, and they type "
-                     "the host's address. Also how you play with a copy older than this one.\n\n"
-                     "Everyone in a room uses the same kind: Private relay and Direct first can meet; Host on my own "
-                     "port only with itself.\n\nNow: %s.", st);
-            if (opt_choice("Connection", &mode, modes, 3, 0, d)) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", keys[mode]);
+                     "the host's address. Also how you play with a copy older than v1.1.0.\n\n"
+                     "Private relay and Direct first can meet in a room (between a player on Private relay and any "
+                     "other, play goes through the relay); Host on my own port only with itself.\n\nNow: %s.", st);
+            if (opt_choice("Connection", &mode, modes, 3, 1, d)) snprintf(g_settings.net_mode, sizeof g_settings.net_mode, "%s", keys[mode]);
         }
         opt_text("Your name", g_settings.net_name, sizeof g_settings.net_name, "Player",
                  "The name the other players see: in the room list and over your character. Up to 10 characters. "
@@ -835,7 +852,9 @@ static void tab_gameplay(void) {
                      "To join a friend's room: their room code here, then in the game Local/Online > Local Wireless "
                      "Play > Join Game. Empty: the game's room list shows the rooms their hosts made public.\n\n"
                      "To host: in the game, Local/Online > Local Wireless Play > Create Room; then \"Your room code\" "
-                     "below is what your friends enter.\n\nNow: %s.", st);
+                     "below is what your friends enter. Every player's play passes through the host's copy, so the "
+                     "player with the steadiest connection (cable rather than Wi-Fi), the fastest PC and the shortest "
+                     "distance to the others should host.\n\nNow: %s.", st);
             opt_text("Room code", g_settings.net_room, sizeof g_settings.net_room, "a friend's code, or empty", d);
             opt_toggle("Show my room to everyone", &g_settings.net_public, false,
                        "A room you host is listed for every player of this port who joins without a code, not only "
@@ -871,14 +890,30 @@ static void tab_gameplay(void) {
                 SDL_SetClipboardText(addr);
         }
     }
-    opt_section("Discord");
-    {   // (runtime/discord.c; the words: runtime/hle/presence.c)
-        char d[700];
+    opt_section("In a room");
+    {   // the players panel (runtime/hle/netplay.c measures; drawn by players_panel below)
+        static const char *const shows[] = {"Off", "When there's lag", "Always"};
+        NetPlayer pl[8];
+        int n = netplay_players(pl, 8);
+        char d[2400], rows[1400] = "";
+        int o = 0;
+        for (int i = 0; i < n && o < (int)sizeof rows - 160; i++) {
+            const NetPlayer *p = &pl[i];
+            o += snprintf(rows + o, sizeof rows - o, "\nPlayer %d%s%s: ", p->node + 1, p->node == 0 ? " (host)" : "",
+                          p->me ? " (you)" : "");
+            if (p->fps >= 0) o += snprintf(rows + o, sizeof rows - o, "%.0f fps, game speed %d%%, %d%% busy", p->fps, p->speed, p->load);
+            else o += snprintf(rows + o, sizeof rows - o, "not measured (an older version in the room)");
+            if (p->ping >= 0) o += snprintf(rows + o, sizeof rows - o, "; %d ms from you (%s)", p->ping, p->route);
+        }
         snprintf(d, sizeof d,
-                 "Your Discord profile shows that you're playing and where - the course (\"World 1-3: Mount "
-                 "Beanpole\"), the world map, Bowser's Fury's Lake Lapcat, an online co-op room - and for how long. "
-                 "Only the Discord app on this computer is told.\n\nNow: %s", discord_status_text());
-        opt_toggle("Discord status", &g_settings.discord, true, d);
+                 "A small panel over the game with every player's frame rate and their distance from you in ms (there "
+                 "and back). Every player's copy has to run at full speed (60 fps): one that can't falls behind the "
+                 "others, and the game then says the connection is unstable even when it's fine - lower that copy's "
+                 "graphics settings. The farther a player, the later their moves arrive.\n\n"
+                 "When there's lag: it comes up while a player's game runs below full speed, a copy is near its limit "
+                 "(\"busy\" near 100%%) or a player is more than 150 ms away, and goes 10 s after.\n\n%s%s",
+                 n ? "Now:" : "Now: not in a room.", rows);
+        opt_choice("Players' connection", &g_settings.net_overlay, shows, 3, 1, d);
     }
     opt_end();
 }
@@ -1535,7 +1570,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[11];
+    Tab tabs[13];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
     // (ids 2-4 were LAS Recomp's Save Editor, Randomizer and Warp, 5 and 6 its Cheats and Gameplay - now Metroid
@@ -1544,12 +1579,13 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (Mods, id 2: emulator mods and texture mods)
     // (Report a bug, id 10: runtime/report.c - a bug report to GitHub Issues with the log)
     // (Achievements, id 11: runtime/ui/achievements_ui.mm)
+    // (Online, id 12: online co-op, tab_online)
     static const char *names[] = {"Video", "Audio", "Mods", "", "", "Cheats", "Gameplay", "", "Controls", "Quit",
-                                  "Report a bug", "Achievements"};
-    // Gameplay, Cheats, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats is 3D World's own: its amiibo.
+                                  "Report a bug", "Achievements", "Online"};
+    // Gameplay, Online, Cheats, Video, Audio, Controls, Mods, Report a bug, Quit. (Cheats is 3D World's own: its amiibo.
     // Achievements, id 11, isn't shown: its list is Metroid Prime's until 3D World's own is made. Atmosphere cheat
     // files are on the Mods tab.)
-    static const int order[] = {6, 5, 0, 1, 8, 2, 10, 9};
+    static const int order[] = {6, 12, 5, 0, 1, 8, 2, 10, 9};
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
         if (i != 9 || !prelaunch) tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
@@ -1646,6 +1682,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 2: tab_mods(); break;
                 case 5: tab_cheats(); break;
                 case 6: tab_gameplay(); break;
+                case 12: tab_online(); break;
                 case 8: tab_about(); break;
                 case 9: tab_quit(scale, in_game); break;
                 case 10: tab_report(in_game); break;
@@ -1721,12 +1758,65 @@ bool menu_window_header(float scale, ImFont *title_font, const char *title) {
     return close;
 }
 
+// The players panel (Settings > Online > Players' connection): each player's frame rate and distance from this
+// copy, lower left (the game's course HUD keeps to the top and the lower right), and in a line what holds the room
+// back when something does: a copy below full speed falls behind (the game then says the connection is unstable), a far
+// player's moves arrive late
+static void players_panel(ImGuiIO &io, float scale) {
+    NetPlayer pl[8];
+    int n = netplay_players(pl, 8);
+    if (n < 2) return;
+    const ImVec4 white(1, 1, 1, 1), dim(0.78f, 0.86f, 0.93f, 1), warn(1, 0.80f, 0.25f, 1), bad(1, 0.42f, 0.38f, 1);
+    char hint[160] = "";
+    for (int i = 0; i < n && !hint[0]; i++)  // (the first cause found: a copy at its limit, then a far player)
+        if (pl[i].load >= 95 && pl[i].fps >= 0)
+            snprintf(hint, sizeof hint, pl[i].me ? "Your copy can't keep full speed: lower the graphics settings"
+                                                 : "Player %d's copy can't keep full speed", pl[i].node + 1);
+    for (int i = 0; i < n && !hint[0]; i++)
+        if (pl[i].ping > 150) snprintf(hint, sizeof hint, "Player %d is far away: their moves arrive late", pl[i].node + 1);
+    for (int i = 0; i < n && !hint[0]; i++)
+        if (pl[i].speed >= 0 && pl[i].speed < 95)
+            snprintf(hint, sizeof hint, pl[i].me ? "Your game runs at %d%% speed" : "Player %d's game runs at %d%% speed",
+                     pl[i].me ? pl[i].speed : pl[i].node + 1, pl[i].speed);
+    ImGui::SetNextWindowPos(ImVec2(16 * scale, io.DisplaySize.y - 16 * scale), 0, ImVec2(0, 1));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0.325f, 0.525f, 0.72f));  // (navy, white text: as the FPS box)
+    ImGui::PushStyleColor(ImGuiCol_Text, white);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * scale, 8 * scale));
+    ImGui::Begin("##players", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImGui::PopStyleVar(2);
+    ImGui::SetWindowFontScale(0.72f);
+    if (ImGui::BeginTable("##pl", 3, ImGuiTableFlags_SizingFixedFit, ImVec2(0, 0))) {
+        for (int i = 0; i < n; i++) {
+            const NetPlayer *p = &pl[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(p->me ? white : dim, "P%d %.12s%s", p->node + 1, p->me ? "You" : p->name[0] ? p->name : "Player",
+                               p->node == 0 ? " (host)" : "");
+            ImGui::TableNextColumn();
+            if (p->fps < 0) ImGui::TextColored(dim, "  -- fps");
+            else ImGui::TextColored(p->load >= 95 ? bad : p->speed >= 0 && p->speed < 95 ? warn : white, "  %.0f fps", p->fps);
+            ImGui::TableNextColumn();
+            if (p->me) ImGui::TextColored(dim, "  ");
+            else if (p->ping < 0) ImGui::TextColored(dim, "  -- ms");
+            else ImGui::TextColored(p->ping > 150 ? bad : p->ping > 100 ? warn : white, "  %d ms", p->ping);
+        }
+        ImGui::EndTable();
+    }
+    if (hint[0]) ImGui::TextColored(warn, "%s", hint);
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+}
+
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
     bool open = g_open.load();
     bool kbd = g_kbd.load() == 1;
     bool popup = achievements_popup_active(!open && !kbd);  // (one just earned: over the game, not over the menu)
-    if (!open && !kbd && !g_settings.show_fps && !popup) {
+    bool players = netplay_overlay_on();
+    if (!open && !kbd && !g_settings.show_fps && !popup && !players) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -1781,6 +1871,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #endif
         ImGui::End();
     }
+    if (players && !open) players_panel(io, scale);
 
     if (open) {
         // dim the game behind the menu (a little blue, as the game's pause menu's blur)

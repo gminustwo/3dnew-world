@@ -1,6 +1,6 @@
 // Online co-op: the game's local wireless play (nn::ldn, the Switch's console-to-console wireless) carried over the
 // internet. No server: the player who creates a room in the game hosts it - their copy listens on a port (TCP for
-// joining, UDP for play, the same number: Gameplay tab, Online co-op, Port for hosting), and the others' copies connect
+// joining, UDP for play, the same number: Online tab, Port for hosting), and the others' copies connect
 // to the host's address (Host to join, beside it). The game's own netcode (Nintendo's Pia, inside the game) keeps everyone in step,
 // each PC running its own game, exactly as on Switch consoles side by side.
 //
@@ -17,11 +17,13 @@
 // 169.254.X.Y addresses are made up here).
 // Between the copies (all through the host: a star): TCP frames [u32 length][u8 type][payload] for joining and the
 // room's state, and UDP datagrams for play once a member's UDP got through (until then its packets go by TCP too).
-// The link between copies comes two ways (Settings > Online co-op > Connection, g_settings.net_mode):
-//   - through the room service (service/relay: our Cloudflare Worker), the default: the host's copy makes a room there
-//     and gets a code; a player's copy finds the room by its code (or in the public list), and the two set up a
-//     WebRTC connection (runtime/hle/netrelay.cpp, libdatachannel) - "Private relay": only through Cloudflare's relay
-//     (TURN), so no player's address reaches another; "Direct first": a direct path when one works, else the relay.
+// The link between copies comes two ways (Settings > Online > Connection, g_settings.net_mode):
+//   - through the room service (service/relay: our Cloudflare Worker): the host's copy makes a room there and gets a
+//     code; a player's copy finds the room by its code (or in the public list), and the two set up a WebRTC
+//     connection (runtime/hle/netrelay.cpp, libdatachannel) - "Direct first" (the default after v1.1.0): a direct
+//     path when one works, else Cloudflare's relay (TURN); "Private relay" (v1.1.0's default): only through the relay,
+//     so no player's address reaches another. Members in one room also link to each other (F_MESH, below), so their
+//     packets for each other skip the host; the star below stays for the room's state and as the fallback.
 //     The same frames as below travel on its two channels: "ctrl" (reliable, in order) and "play" (F_DATA: unordered,
 //     no resends - what UDP carries otherwise).
 //   - "Host on my own port": no service - the host's copy listens on its port, the others type its address.
@@ -56,6 +58,7 @@ typedef int sock_t;
 #define SOCK_WOULDBLOCK(e) ((e) == EAGAIN || (e) == EWOULDBLOCK || (e) == EINPROGRESS)
 #endif
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +69,7 @@ typedef int sock_t;
 #include "../kernel.h"
 #include "../platform.h"
 #include "../settings.h"
+#include "netplay.h"
 #include "netrelay.h"
 
 #define NET_PORT_DEFAULT 41500
@@ -133,8 +137,33 @@ enum { DR_NONE = 0, DR_USER = 1, DR_SYSTEM = 2, DR_DESTROYED_USER = 3, DR_DESTRO
 #define R_INVALID_ARG LDN_RESULT(96)
 #define R_TOO_MANY LDN_RESULT(144)
 
-// Frames between the copies
-enum { F_HELLO = 1, F_INFO, F_JOIN, F_ACCEPT, F_REJECT, F_DATA, F_LEAVE, F_PING, F_PONG, F_CLOSED };
+// Frames between the copies. Added after v1.1.0 (a copy only sends them to one that said it reads them: the caps byte
+// a member adds to its HELLO and the host to its ACCEPT - older copies send and read neither, and play on as before):
+//   F_MESH      [u8 op][u8 node][text]: two members linking up directly (through the room service only): the host
+//               tells both (MESH_LINK, [u8 offer] after the node), then passes their WebRTC descriptions and
+//               candidates between them (MESH_DESC "<type>\n<sdp>", MESH_CAND "<mid>\n<candidate>"); MESH_UNLINK:
+//               that member left
+//   F_DATAM     [u8 nodes][DATA]: a member's packet the host passes on to everyone except the nodes (bits) the member
+//               already sent it to over their direct link
+//   F_STATS     member -> host, each second: its own NetStat and its direct links' ([u8 n] NetStat...)
+//   F_ROOMSTATS host -> members, each second: every player's NetStat ([u8 n] NetStat...)
+enum { F_HELLO = 1, F_INFO, F_JOIN, F_ACCEPT, F_REJECT, F_DATA, F_LEAVE, F_PING, F_PONG, F_CLOSED,
+       F_MESH, F_DATAM, F_STATS, F_ROOMSTATS };
+enum { CAP_MESH = 1, CAP_STATS = 2 };
+enum { MESH_LINK = 1, MESH_DESC, MESH_CAND, MESH_UNLINK };
+// One player's copy, as it measures itself (the overlay and menu: netplay_players): frame rate, game speed, how busy
+// its rendering or GPU is (of real time: near 100, it can't go faster) and its round trip to the host
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t node;
+    uint16_t fps10;            // frames shown a second, x10
+    uint8_t speed;             // game time against real time, % (100: full speed)
+    uint8_t load;              // its rendering or GPU busy, % of real time (the busier one)
+    uint16_t ping;             // ms to the host (a direct link's: to that player); 0xFFFF: not known
+    uint8_t route;             // that link: 0 not known, 1 direct, 2 relay, 3 TCP/UDP (Host on my own port)
+} NetStat;
+#pragma pack(pop)
+_Static_assert(sizeof(NetStat) == 8, "NetStat");
 
 static pthread_mutex_t g_net = PTHREAD_MUTEX_INITIALIZER;  // everything below
 static pthread_cond_t g_net_cond = PTHREAD_COND_INITIALIZER;
@@ -193,9 +222,11 @@ static void room_view_update(int s) {
                              : "the room ended: the view is as the Video tab has it again");
 }
 
+static void mesh_reset_all(void);
 static void set_state(int s) {
     if (L.state == s) return;
     LOG("[net] wireless: %s -> %s\n", st_name[L.state], st_name[s]);
+    if (L.state == ST_STATION_CONNECTED) mesh_reset_all();  // (a member's direct links last as long as its room)
     L.state = s;
     room_view_update(s);
     signal_state();
@@ -219,9 +250,16 @@ typedef struct {
     int seat;                  // host: the seat the room service gave this player (1..7), 0: none
     uint64_t pc_started;       // when its connection was started
     uint64_t bytes_in, bytes_out;
+    uint8_t caps;              // host: what the member said it reads (CAP_*)
+    bool mesh;                 // member: a direct link to another member (node), not the host
+    uint8_t route;             // as NetStat's, each second (stats_tick)
 } Peer;
 enum { MAX_PEERS = 8 };
-static Peer g_peers[MAX_PEERS];          // host: the members' connections; member: [0] the host
+static Peer g_peers[MAX_PEERS];          // host: the members' connections; member: [0] the host, then direct links
+static uint8_t g_host_caps;              // member: what the host said it reads (CAP_*)
+// every player's copy as last measured (by node; the host's from the members' F_STATS, a member's from F_ROOMSTATS)
+static struct { NetStat s; uint64_t at; } g_rs[8];
+static NetStat g_my_stat;                // this copy's, each second (net_thread)
 static bool peer_up(const Peer *p) { return p->tcp != BAD_SOCK || p->pc; }
 static sock_t g_listen = BAD_SOCK, g_udp = BAD_SOCK;
 static bool g_hosting, g_thread_on;
@@ -415,15 +453,32 @@ static void send_data_to(Peer *p, const DataHdr *h, const uint8_t *d, int n) {
     send_frame(p, F_DATA, h, sizeof *h, d, n);
 }
 
-// A packet from node `from` (host: any member or itself; member: itself) to where it's going
-static void route(int from, const DataHdr *h, const uint8_t *d, int n) {
+static bool mesh_up(const Peer *p) { return p->mesh && p->pc && p->ch_open[0] && p->ch_open[1] && p->node > 0 && p->node < 8; }
+// A packet from node `from` (host: any member or itself; member: itself) to where it's going. skip (host): the nodes
+// the member already sent it to directly (F_DATAM)
+static void route(int from, const DataHdr *h, const uint8_t *d, int n, uint8_t skip) {
     bool bcast = h->dst_ip == 0xFFFFFFFFu || (h->dst_ip & 0xFF) == 0xFF;
-    if (!g_hosting) {  // a member: everything goes to the host (a broadcast too: it passes it on)
+    if (!g_hosting) {  // a member: to the host (a broadcast too: it passes it on), or straight to a member linked directly
         if (from == L.my_node) {
             if (h->dst_ip == L.my_ip) { deliver_local(h->src_ip, h->src_port, h->dst_ip, h->dst_port, d, n); return; }
+            uint8_t sent = 0;  // (the nodes it went to directly)
+            if (g_host_caps & CAP_MESH)
+                for (int i = 1; i < MAX_PEERS; i++) {
+                    Peer *q = &g_peers[i];
+                    if (!mesh_up(q) || (!bcast && L.info.ldn.nodes[q->node].ip != h->dst_ip)) continue;
+                    send_frame(q, F_DATA, h, sizeof *h, d, n);
+                    sent |= (uint8_t)(1u << q->node);
+                    L.data_out++;
+                }
+            if (sent && !bcast) return;  // (one player's, and it's there)
             if (!peer_up(&g_peers[0])) return;
             Peer *p = &g_peers[0];
-            if (!p->pc && g_udp_ok && g_udp != BAD_SOCK) {
+            if (sent) {  // (a broadcast: the host passes it on to the others)
+                uint8_t mh[1 + sizeof *h];
+                mh[0] = sent;
+                memcpy(mh + 1, h, sizeof *h);
+                send_frame(p, F_DATAM, mh, (int)sizeof mh, d, n);
+            } else if (!p->pc && g_udp_ok && g_udp != BAD_SOCK) {
                 uint8_t buf[0x10000];
                 uint32_t m = MAGIC_UDP;
                 if (12 + (int)sizeof *h + n > (int)sizeof buf) return;
@@ -441,7 +496,7 @@ static void route(int from, const DataHdr *h, const uint8_t *d, int n) {
     if (bcast && from != 0) deliver_local(h->src_ip, h->src_port, h->dst_ip, h->dst_port, d, n);
     for (int i = 0; i < MAX_PEERS; i++) {
         Peer *p = &g_peers[i];
-        if (!peer_up(p) || p->node < 0 || p->node == from) continue;
+        if (!peer_up(p) || p->node < 0 || p->node == from || (p->node < 8 && (skip >> p->node) & 1)) continue;
         if (!bcast && L.info.ldn.nodes[p->node].ip != h->dst_ip) continue;
         send_data_to(p, h, d, n);
         L.data_out++;
@@ -457,13 +512,20 @@ static void broadcast_info(void) {
     svc_info_changed();  // (and the room service's copy, for those looking at the room)
 }
 
+static void host_mesh_unlink(int node);
+static void host_mesh_pair(Peer *p);
+static void mesh_frame(Peer *p, const uint8_t *d, int n);
+static void stats_in(Peer *p, int type, const uint8_t *d, int n);
 static void host_drop_member(Peer *p, const char *why) {
     if (p->node > 0 && p->node < 8) {
         NodeInfo *ni = &L.info.ldn.nodes[p->node];
-        LOG("[net] player %d left: %s\n", p->node + 1, why);
+        int node = p->node;
+        LOG("[net] player %d left: %s\n", node + 1, why);
         memset(ni, 0, sizeof *ni);
         if (L.info.ldn.node_count > 1) L.info.ldn.node_count--;
         peer_reset(p);
+        memset(&g_rs[node], 0, sizeof g_rs[node]);
+        host_mesh_unlink(node);
         broadcast_info();
         signal_state();
         return;
@@ -513,17 +575,21 @@ static void host_join(Peer *p, const uint8_t *d, int n) {
     rnd_bytes((uint8_t *)&p->token, 4);
     char b[16];
     LOG("[net] player %d joined (node %d, %s in the room)\n", slot + 1, slot, ip_str(ni->ip, b));
-    uint8_t acc[9];
+    uint8_t acc[10];  // (and what this host reads: an older member reads the first 9 bytes only)
     acc[0] = (uint8_t)slot;
     memcpy(acc + 1, &ni->ip, 4), memcpy(acc + 5, &p->token, 4);
-    send_frame(p, F_ACCEPT, acc, 9, NULL, 0);
+    acc[9] = CAP_MESH | CAP_STATS;
+    send_frame(p, F_ACCEPT, acc, 10, NULL, 0);
+    memset(&g_rs[slot], 0, sizeof g_rs[slot]);
     broadcast_info();
     signal_state();
+    host_mesh_pair(p);
 }
 
 // One frame from a peer (under g_net)
 static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
     p->last_rx = now_ms();
+    if (p->mesh && type != F_DATA && type != F_PING && type != F_PONG) return;  // (a direct link: play only)
     switch (type) {
     case F_HELLO:
         if (g_hosting) {
@@ -535,6 +601,7 @@ static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
                 peer_reset(p);
                 return;
             }
+            p->caps = n >= 7 ? d[6] : 0;  // (what the member reads: an older one sent no byte)
             uint8_t has = L.state == ST_AP_CREATED;
             send_frame(p, F_INFO, &has, 1, &L.info, sizeof L.info);
         }
@@ -555,6 +622,8 @@ static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
         if (!g_hosting && n >= 9) {
             L.my_node = d[0];
             memcpy(&L.my_ip, d + 1, 4), memcpy(&g_my_token, d + 5, 4);
+            g_host_caps = n >= 10 ? d[9] : 0;  // (an older host: nothing more)
+            memset(g_rs, 0, sizeof g_rs);
             pthread_cond_broadcast(&g_net_cond);
         }
         break;
@@ -569,8 +638,22 @@ static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
         if (n >= (int)sizeof(DataHdr)) {
             DataHdr h;
             memcpy(&h, d, sizeof h);
-            route(g_hosting ? p->node : -1, &h, d + sizeof h, n - (int)sizeof h);
+            route(g_hosting ? p->node : -1, &h, d + sizeof h, n - (int)sizeof h, 0);
         }
+        break;
+    case F_DATAM:  // (host: a member's packet some got from it directly)
+        if (g_hosting && p->node > 0 && n >= 1 + (int)sizeof(DataHdr)) {
+            DataHdr h;
+            memcpy(&h, d + 1, sizeof h);
+            route(p->node, &h, d + 1 + sizeof h, n - 1 - (int)sizeof h, d[0]);
+        }
+        break;
+    case F_MESH:
+        mesh_frame(p, d, n);
+        break;
+    case F_STATS:
+    case F_ROOMSTATS:
+        stats_in(p, type, d, n);
         break;
     case F_LEAVE:
         if (g_hosting) host_drop_member(p, "left the room");
@@ -582,7 +665,9 @@ static void on_frame(Peer *p, int type, const uint8_t *d, int n) {
         if (n >= 8) {
             uint64_t t;
             memcpy(&t, d, 8);
-            p->ping_ms = (int)(now_ms() - t);
+            // (tests: a simulated link holds the game's packets on the way in at each copy - as both copies run it,
+            // twice its delay is what the games see on top)
+            p->ping_ms = (int)(now_ms() - t) + (g_sim.delay || g_sim.jitter ? 2 * g_sim.delay + g_sim.jitter : 0);
         }
         break;
     case F_CLOSED:
@@ -650,7 +735,7 @@ static void udp_read(void) {
                     DataHdr h;
                     memcpy(&h, buf + 12, sizeof h);
                     L.data_udp_in++;
-                    route(p->node, &h, buf + 12 + sizeof h, k - 12 - (int)sizeof h);
+                    route(p->node, &h, buf + 12 + sizeof h, k - 12 - (int)sizeof h, 0);
                 }
                 break;
             }
@@ -669,9 +754,11 @@ static void udp_read(void) {
 
 static void relay_poll(void);
 static void relay_tick(uint64_t t);
+static void stats_tick(uint64_t t);
+static void stats_log(void);
 static void *net_thread(void *arg) {
     (void)arg;
-    uint64_t last_ping = 0, last_stats = now_ms(), last_hello = 0;
+    uint64_t last_ping = 0, last_stats = now_ms(), last_hello = 0, last_tick = 0;
     intptr_t wake = nr_available() ? nr_wake_socket() : -1;  // (readable while WebRTC / room service events wait)
     for (;;) {
 #ifdef _WIN32
@@ -726,6 +813,7 @@ static void *net_thread(void *arg) {
             for (int i = 0; i < MAX_PEERS; i++)
                 if (peer_up(&g_peers[i])) send_frame(&g_peers[i], F_PING, &t, 8, NULL, 0);
         }
+        if (t - last_tick >= 1000) last_tick = t, stats_tick(t);
         if (!g_hosting && g_peers[0].tcp != BAD_SOCK && L.my_node > 0 && !g_udp_ok && g_udp != BAD_SOCK && t - last_hello > 500) {
             last_hello = t;  // (a UDP hello until the host answers one)
             uint8_t h[12];
@@ -742,8 +830,9 @@ static void *net_thread(void *arg) {
                 Peer *p = &g_peers[i];
                 if (!peer_up(p)) continue;
                 n++;
-                char who[16], route[16] = "";
+                char who[32], route[16] = "";
                 if (g_hosting) snprintf(who, sizeof who, "player %d", p->node + 1);
+                else if (p->mesh) snprintf(who, sizeof who, "player %d (direct link%s)", p->node + 1, mesh_up(p) ? "" : ", not up");
                 else snprintf(who, sizeof who, "host");
                 if (p->pc) nr_pc_route(p->pc, route, sizeof route, NULL);
                 o += snprintf(line + o, sizeof line - (size_t)o, " %s %d ms %s, %llu KB in, %llu KB out;", who, p->ping_ms,
@@ -752,6 +841,7 @@ static void *net_thread(void *arg) {
                 if (o > (int)sizeof line - 96) break;
             }
             if (n) LOG("%s packets in %u (UDP %u), out %u (UDP %u)\n", line, L.data_in, L.data_udp_in, L.data_out, L.data_udp_out);
+            if (n) stats_log();
         }
         pthread_mutex_unlock(&g_net);
     }
@@ -881,16 +971,19 @@ static bool member_connect(const NetworkInfo *want) {
         else if (u != BAD_SOCK) sock_close(u);
     }
     g_udp_ok = false;
-    uint8_t hello[6];
+    uint8_t hello[7];  // (magic, version, what this copy reads: an older host reads the first 6 bytes only)
     uint32_t m = MAGIC_TCP;
     uint16_t v = PROTO_VERSION;
     memcpy(hello, &m, 4), memcpy(hello + 4, &v, 2);
-    send_frame(&g_peers[0], F_HELLO, hello, 6, NULL, 0);
+    hello[6] = CAP_STATS;
+    send_frame(&g_peers[0], F_HELLO, hello, 7, NULL, 0);
     LOG("[net] connected to the host\n");
     return true;
 }
 static void member_close(void) {
     peers_init();
+    mesh_reset_all();
+    g_host_caps = 0;
     if (peer_up(&g_peers[0])) send_frame(&g_peers[0], F_LEAVE, NULL, 0, NULL, 0), peer_reset(&g_peers[0]);
     if (g_udp != BAD_SOCK && !g_hosting) sock_close(g_udp), g_udp = BAD_SOCK;
     g_udp_ok = false;
@@ -973,6 +1066,10 @@ static struct {
     bool rooms_fresh;
     uint64_t listed;
 } S;
+
+static NrIce g_mesh_ice[6];     // member: the WebRTC servers the service gave it, for direct links (S's go with its socket)
+static int g_mesh_nice;
+static bool g_mesh_relay;        // member: they include the relay's (TURN)
 
 // the public rooms the game's scan last returned, by session: the code to join one by (kept apart from S - the game
 // closes and reopens its station between the scan and the connect, which ends the service's socket and clears S)
@@ -1181,6 +1278,291 @@ static Peer *peer_by_seat(int seat) {
     return NULL;
 }
 static bool relay_only(void) { return net_mode() == NM_RELAY; }
+
+// ---- direct links between members. In a room of 3 or more, a member's play packets for another member would go
+// through the host's home connection (both ways); members that both read F_MESH and came through the room service get
+// their own link instead, set up through the host (which passes their descriptions and candidates on, as the room
+// service does for the host's), each side as its Connection setting has it (Private relay: relayed only). Until a link
+// is up, or when it fails, their packets go through the host as before.
+static bool mesh_able(void) { return !relay_only() || g_mesh_relay; }  // (Private relay needs the relay's credentials)
+static Peer *mesh_peer(int node) {
+    for (int i = 1; i < MAX_PEERS; i++) if (g_peers[i].mesh && g_peers[i].node == node) return &g_peers[i];
+    return NULL;
+}
+static void mesh_drop(Peer *p, const char *why) {
+    if (why) LOG("[net] the direct link to player %d %s: its play goes through the host\n", p->node + 1, why);
+    peer_reset(p);
+}
+static void mesh_reset_all(void) {
+    for (int i = 1; i < MAX_PEERS; i++) if (g_peers[i].mesh) peer_reset(&g_peers[i]);
+}
+// host: a member that can link up (read F_MESH, came through the room service)
+static bool host_mesh_ok(const Peer *p) { return peer_up(p) && p->pc && (p->caps & CAP_MESH) && p->node > 0 && p->node < 8; }
+// host: a new member (p) and each one already here that can, linked; the one already here makes the offer
+static void host_mesh_pair(Peer *p) {
+    if (!host_mesh_ok(p)) return;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        Peer *q = &g_peers[i];
+        if (q == p || !host_mesh_ok(q)) continue;
+        uint8_t a[3] = {MESH_LINK, (uint8_t)p->node, 1}, b[3] = {MESH_LINK, (uint8_t)q->node, 0};
+        send_frame(q, F_MESH, a, 3, NULL, 0);
+        send_frame(p, F_MESH, b, 3, NULL, 0);
+        LOG("[net] players %d and %d: linking them directly\n", q->node + 1, p->node + 1);
+    }
+}
+static void host_mesh_unlink(int node) {
+    uint8_t a[2] = {MESH_UNLINK, (uint8_t)node};
+    for (int i = 0; i < MAX_PEERS; i++)
+        if (host_mesh_ok(&g_peers[i]) && g_peers[i].node != node) send_frame(&g_peers[i], F_MESH, a, 2, NULL, 0);
+}
+// member: a description or candidate of a direct link's, to the other member through the host
+static void mesh_signal_out(Peer *p, bool desc, const char *text) {
+    uint8_t h[2] = {(uint8_t)(desc ? MESH_DESC : MESH_CAND), (uint8_t)p->node};
+    if (peer_up(&g_peers[0])) send_frame(&g_peers[0], F_MESH, h, 2, text, (int)strlen(text));
+}
+static void mesh_frame(Peer *p, const uint8_t *d, int n) {
+    if (n < 2) return;
+    int op = d[0], node = d[1];
+    if (g_hosting) {  // (from a member, for another: passed on as from this one)
+        if ((op != MESH_DESC && op != MESH_CAND) || !host_mesh_ok(p) || node == p->node) return;
+        Peer *q = NULL;
+        for (int i = 0; i < MAX_PEERS; i++) if (host_mesh_ok(&g_peers[i]) && g_peers[i].node == node) q = &g_peers[i];
+        if (!q) {
+            uint8_t a[2] = {MESH_UNLINK, (uint8_t)node};
+            send_frame(p, F_MESH, a, 2, NULL, 0);
+            return;
+        }
+        uint8_t h[2] = {(uint8_t)op, (uint8_t)p->node};
+        send_frame(q, F_MESH, h, 2, d + 2, n - 2);
+        return;
+    }
+    if (p != &g_peers[0] || node <= 0 || node >= 8 || node == L.my_node) return;  // (the host's word only)
+    Peer *q = mesh_peer(node);
+    if (op == MESH_LINK) {
+        if (!(g_host_caps & CAP_MESH) || !g_peers[0].pc || !mesh_able()) return;
+        if (q) peer_reset(q);
+        q = NULL;
+        for (int i = 1; i < MAX_PEERS && !q; i++) if (!peer_up(&g_peers[i])) q = &g_peers[i];
+        if (!q) return;
+        peer_reset(q);
+        q->mesh = true, q->node = node, q->pc_started = q->last_rx = now_ms(), q->ping_ms = -1;
+        snprintf(q->name, sizeof q->name, "player %d", node + 1);
+        q->pc = nr_pc_new(g_mesh_ice, g_mesh_nice, relay_only(), n >= 3 && d[2]);
+        if (!q->pc) { peer_reset(q); return; }
+        LOG("[net] linking directly to player %d (%s)\n", node + 1, n >= 3 && d[2] ? "offering" : "answering");
+    } else if (op == MESH_UNLINK) {
+        if (q) peer_reset(q);
+    } else if (q && q->pc && (op == MESH_DESC || op == MESH_CAND) && n > 2) {
+        char *t = malloc((size_t)n - 1);
+        if (!t) return;
+        memcpy(t, d + 2, (size_t)n - 2), t[n - 2] = 0;
+        char *nl = strchr(t, '\n');
+        if (nl) {
+            *nl = 0;
+            if (op == MESH_CAND) nr_pc_candidate(q->pc, t, nl + 1);
+            else if (!strcmp(t, "offer") || !strcmp(t, "answer")) nr_pc_remote(q->pc, t, nl + 1);
+        }
+        free(t);
+    }
+}
+
+// ---- every player's copy, measured each second (net_thread): its frame rate, game speed, how busy its rendering or
+// GPU is, and the round trips; members send theirs to the host (F_STATS), the host sends everyone's to them
+// (F_ROOMSTATS). For the overlay and the menu (netplay_players), the lag watch below and the log. Old copies send
+// none: their frame rate shows as not known.
+static uint16_t g_link_ping[8][8];   // host: members' direct links (from their F_STATS): [a][b] ms, 0xFFFF none
+static uint8_t g_link_route[8][8];
+static int route_code(const Peer *p) {
+    if (!p->pc) return p->tcp != BAD_SOCK ? 3 : 0;
+    char r[16];
+    nr_pc_route(p->pc, r, sizeof r, NULL);
+    return !strcmp(r, "direct") ? 1 : !strcmp(r, "relay") ? 2 : 0;
+}
+static const char *route_name(int r) { return r == 1 ? "direct" : r == 2 ? "relay" : r == 3 ? "own port" : ""; }
+static bool in_room(void) { return (g_hosting && L.state == ST_AP_CREATED) || L.state == ST_STATION_CONNECTED; }
+static Peer *peer_of_node(int node) {  // host: that member's connection
+    for (int i = 0; i < MAX_PEERS; i++) if (peer_up(&g_peers[i]) && !g_peers[i].mesh && g_peers[i].node == node) return &g_peers[i];
+    return NULL;
+}
+static uint16_t ping16(int ms) { return ms < 0 ? 0xFFFF : ms > 0xFFFE ? 0xFFFE : (uint16_t)ms; }
+static void stat_measure(uint64_t t) {
+    extern uint64_t renderer_present_count(void), game_sim_ns(void);
+    extern void renderer_frame_times(float out[3]);
+    static uint64_t lt, lf, ls;
+    uint64_t f = renderer_present_count(), sim = game_sim_ns();
+    if (lt && t > lt) {
+        double dt = (double)(t - lt) / 1000.0;
+        double fps = (double)(f - lf) / dt, speed = (double)(sim - ls) / 1e9 / dt;
+        float ms[3];
+        renderer_frame_times(ms);
+        double busy = ms[1] > ms[2] ? ms[1] : ms[2];  // (per frame: the render thread's work or the GPU's)
+        double load = busy > 0 ? busy * fps / 10.0 : -1;  // (% of real time)
+        g_my_stat.fps10 = (uint16_t)(fps * 10 > 0xFFFE ? 0xFFFE : fps * 10 + 0.5);
+        g_my_stat.speed = (uint8_t)(speed * 100 > 250 ? 250 : speed * 100 + 0.5);
+        g_my_stat.load = load < 0 ? 255 : (uint8_t)(load > 250 ? 250 : load + 0.5);
+    } else g_my_stat.fps10 = 0xFFFF, g_my_stat.speed = 255, g_my_stat.load = 255;
+    lt = t, lf = f, ls = sim;
+}
+// the players as this copy sees them (under g_net)
+static int players_view(NetPlayer *out, int cap) {
+    if (!in_room()) return 0;
+    uint64_t t = now_ms();
+    int k = 0, me = g_hosting ? 0 : L.my_node;
+    for (int nd = 0; nd < 8 && k < cap; nd++) {
+        const NodeInfo *ni = &L.info.ldn.nodes[nd];
+        if (nd && !ni->connected) continue;
+        NetPlayer *o = &out[k++];
+        memset(o, 0, sizeof *o);
+        o->node = nd, o->me = nd == me, o->ping = -1, o->route = "";
+        snprintf(o->name, sizeof o->name, "%s", ni->name);
+        bool fresh = o->me || (g_rs[nd].at && t - g_rs[nd].at < 5000);
+        NetStat st = o->me ? g_my_stat : g_rs[nd].s;
+        o->fps = fresh && st.fps10 != 0xFFFF ? st.fps10 / 10.0f : -1;
+        o->speed = fresh && st.speed != 255 ? st.speed : -1;
+        o->load = fresh && st.load != 255 ? st.load : -1;
+        if (o->me) continue;
+        Peer *p = g_hosting ? peer_of_node(nd) : nd == 0 ? &g_peers[0] : mesh_peer(nd);
+        if (p && (g_hosting || nd == 0 || mesh_up(p))) {  // (the round trip on the link to it)
+            o->ping = p->ping_ms, o->route = route_name(p->route), o->linked = p->mesh;
+        } else if (!g_hosting && g_peers[0].ping_ms >= 0 && fresh && st.ping != 0xFFFF) {  // (through the host)
+            o->ping = g_peers[0].ping_ms + st.ping, o->route = "through the host";
+        }
+    }
+    return k;
+}
+// The lag watch: a player whose game runs slow, whose copy is near its limit or who is far away, for 5 s or more:
+// logged (where the log says what it was) and the overlay shows (Settings > Online > Players' connection).
+// Measured (2026-12-02, two copies on one PC): a copy held to ~31 fps ran its game at half speed while the host's ran
+// at full speed, the room never got past character select and the host's game said "Your network connection is
+// unstable" (with 1 ms between them); 220 ms between two copies left both at full speed.
+static atomic_int g_overlay_on;
+static uint64_t g_lag_since, g_lag_logged, g_show_until;
+static int g_lag_lines;
+// printf onto the end of out (o: what's there), never past cap (what doesn't fit is cut)
+static int cat(char *out, size_t cap, int o, const char *fmt, ...) {
+    if (o < 0 || (size_t)o >= cap - 1) return o;
+    va_list ap;
+    va_start(ap, fmt);
+    int k = vsnprintf(out + o, cap - (size_t)o, fmt, ap);
+    va_end(ap);
+    return k < 0 ? o : (size_t)o + (size_t)k >= cap ? (int)cap - 1 : o + k;
+}
+static void lag_watch(uint64_t t) {
+    NetPlayer pl[8];
+    int n = players_view(pl, 8);
+    char why[1024] = "";
+    int o = 0;
+    for (int i = 0; i < n && n > 1; i++) {
+        const NetPlayer *p = &pl[i];
+        char who[24];
+        snprintf(who, sizeof who, p->me ? "this copy (player %d)" : "player %d", p->node + 1);
+        if (p->load >= 95 && p->fps >= 0)
+            o = cat(why, sizeof why, o, "%s%s can't keep full speed (%d%% busy at %.0f fps: it falls behind the others, and "
+                    "the game takes that for a bad connection)", o ? "; " : "", who, p->load, p->fps);
+        else if (p->speed >= 0 && p->speed < 95)
+            o = cat(why, sizeof why, o, "%s%s runs at %d%% speed (%.0f fps)", o ? "; " : "", who, p->speed, p->fps < 0 ? 0 : p->fps);
+        if (p->ping > 150)
+            o = cat(why, sizeof why, o, "%s%s is %d ms away (%s: moves arrive that much later)", o ? "; " : "", who, p->ping,
+                    p->route);
+    }
+    if (o) {
+        if (!g_lag_since) g_lag_since = t;
+        if (t - g_lag_since >= 5000) {
+            g_show_until = t + 10000;
+            if (!g_lag_logged && g_lag_lines < 40) {
+                g_lag_lines++;
+                LOG("[net] lag: %s\n", why);
+            }
+            if (!g_lag_logged) g_lag_logged = t;
+        }
+    } else {
+        if (g_lag_logged && g_lag_lines < 40) g_lag_lines++, LOG("[net] lag over after %d s\n", (int)((t - g_lag_logged) / 1000));
+        g_lag_since = 0, g_lag_logged = 0;
+    }
+    int mode = g_settings.net_overlay;
+    atomic_store(&g_overlay_on, n > 1 && (mode == 2 || (mode == 1 && t < g_show_until)));
+}
+static void stats_tick(uint64_t t) {
+    stat_measure(t);
+    for (int i = 0; i < MAX_PEERS; i++) if (peer_up(&g_peers[i])) g_peers[i].route = (uint8_t)route_code(&g_peers[i]);
+    if (!in_room()) { atomic_store(&g_overlay_on, 0); g_lag_since = g_lag_logged = g_show_until = 0; return; }
+    if (g_hosting) {  // (everyone's, to the members that read them)
+        uint8_t buf[1 + 8 * sizeof(NetStat)];
+        int k = 0;
+        for (int nd = 0; nd < 8; nd++) {
+            Peer *p = nd ? peer_of_node(nd) : NULL;
+            if (nd && !p) continue;
+            NetStat st = nd ? g_rs[nd].s : g_my_stat;
+            if (nd && !(g_rs[nd].at && t - g_rs[nd].at < 5000)) st.fps10 = 0xFFFF, st.speed = 255, st.load = 255;
+            st.node = (uint8_t)nd;
+            st.ping = nd ? ping16(p->ping_ms) : 0xFFFF, st.route = nd ? p->route : 0;
+            memcpy(buf + 1 + k++ * sizeof st, &st, sizeof st);
+        }
+        buf[0] = (uint8_t)k;
+        for (int i = 0; i < MAX_PEERS; i++)
+            if (peer_up(&g_peers[i]) && g_peers[i].node > 0 && (g_peers[i].caps & CAP_STATS))
+                send_frame(&g_peers[i], F_ROOMSTATS, buf, 1 + k * (int)sizeof(NetStat), NULL, 0);
+    } else if ((g_host_caps & CAP_STATS) && peer_up(&g_peers[0]) && L.my_node > 0) {  // (mine and my direct links')
+        uint8_t buf[sizeof(NetStat) + 1 + 8 * sizeof(NetStat)];
+        NetStat me = g_my_stat;
+        me.node = (uint8_t)L.my_node, me.ping = ping16(g_peers[0].ping_ms), me.route = g_peers[0].route;
+        memcpy(buf, &me, sizeof me);
+        int k = 0;
+        for (int i = 1; i < MAX_PEERS; i++) {
+            Peer *q = &g_peers[i];
+            if (!mesh_up(q)) continue;
+            NetStat l = {.node = (uint8_t)q->node, .fps10 = 0xFFFF, .speed = 255, .load = 255, .ping = ping16(q->ping_ms), .route = q->route};
+            memcpy(buf + sizeof me + 1 + k++ * sizeof l, &l, sizeof l);
+        }
+        buf[sizeof me] = (uint8_t)k;
+        send_frame(&g_peers[0], F_STATS, buf, (int)sizeof me + 1 + k * (int)sizeof(NetStat), NULL, 0);
+    }
+    lag_watch(t);
+}
+static void stats_in(Peer *p, int type, const uint8_t *d, int n) {
+    uint64_t t = now_ms();
+    if (type == F_STATS && g_hosting && p->node > 0 && p->node < 8 && n >= (int)sizeof(NetStat) + 1) {
+        NetStat st;
+        memcpy(&st, d, sizeof st);
+        st.node = (uint8_t)p->node;
+        g_rs[p->node].s = st, g_rs[p->node].at = t;
+        for (int b = 0; b < 8; b++) g_link_ping[p->node][b] = 0xFFFF;
+        for (int i = 0, k = d[sizeof st]; i < k && (int)(sizeof st + 1 + (size_t)(i + 1) * sizeof st) <= n; i++) {
+            NetStat l;
+            memcpy(&l, d + sizeof st + 1 + (size_t)i * sizeof l, sizeof l);
+            if (l.node < 8) g_link_ping[p->node][l.node] = l.ping, g_link_route[p->node][l.node] = l.route;
+        }
+    } else if (type == F_ROOMSTATS && !g_hosting && p == &g_peers[0] && n >= 1) {
+        for (int i = 0, k = d[0]; i < k && 1 + (i + 1) * (int)sizeof(NetStat) <= n; i++) {
+            NetStat st;
+            memcpy(&st, d + 1 + (size_t)i * sizeof st, sizeof st);
+            if (st.node < 8) g_rs[st.node].s = st, g_rs[st.node].at = t;
+        }
+    }
+}
+// the log's 30 s line on the players (net_thread, under g_net)
+static void stats_log(void) {
+    NetPlayer pl[8];
+    int n = players_view(pl, 8);
+    if (n < 2) return;
+    char line[1200];
+    int o = cat(line, sizeof line, 0, "[net] players:");
+    for (int i = 0; i < n; i++) {
+        const NetPlayer *p = &pl[i];
+        o = cat(line, sizeof line, o, " %d%s%s", p->node + 1, p->node == 0 ? " (host)" : "", p->me ? " (this copy)" : "");
+        if (p->fps >= 0) o = cat(line, sizeof line, o, " %.1f fps %d%% speed %d%% busy", p->fps, p->speed, p->load);
+        else o = cat(line, sizeof line, o, " (not measured: an older version in the room)");
+        if (p->ping >= 0) o = cat(line, sizeof line, o, ", %d ms %s", p->ping, p->route);
+        o = cat(line, sizeof line, o, ";");
+    }
+    if (g_hosting)  // (the members' direct links, as they said)
+        for (int a = 1; a < 8; a++)
+            for (int b = a + 1; b < 8; b++)
+                if (g_rs[a].at && g_link_ping[a][b] != 0xFFFF)
+                    o = cat(line, sizeof line, o, " link %d-%d %d ms %s;", a + 1, b + 1, g_link_ping[a][b],
+                            route_name(g_link_route[a][b]));
+    LOG("%s\n", line);
+}
 // host: a player took a seat at the service; its offer comes next
 static Peer *host_seat(int seat) {
     Peer *p = peer_by_seat(seat);
@@ -1243,6 +1625,7 @@ static void signal_in(int from, const char *j) {
     free(v);
 }
 static void link_lost(Peer *p, const char *why) {
+    if (p->mesh) { mesh_drop(p, p->pc_up ? "closed" : "couldn't be made"); return; }
     if (g_hosting) {
         if (p->node > 0) host_drop_member(p, why);
         else peer_reset(p);
@@ -1258,7 +1641,8 @@ static void pc_state(Peer *p, int st) {
         char route[16];
         int rtt;
         nr_pc_route(p->pc, route, sizeof route, &rtt);
-        if (g_hosting) LOG("[net] a player's connection is up in %d ms (%s)\n", (int)(now_ms() - p->pc_started), route[0] ? route : "?");
+        if (p->mesh) LOG("[net] direct link to player %d up in %d ms (%s)\n", p->node + 1, (int)(now_ms() - p->pc_started), route[0] ? route : "?");
+        else if (g_hosting) LOG("[net] a player's connection is up in %d ms (%s)\n", (int)(now_ms() - p->pc_started), route[0] ? route : "?");
         else LOG("[net] connection to the host up in %d ms (%s)\n", (int)(now_ms() - p->pc_started), route[0] ? route : "?");
     } else if (st == 4) link_lost(p, p->pc_up ? "the connection failed" : "no path between the copies (firewall?)");
     else if (st == 5 && p->pc_up) link_lost(p, "the connection closed");
@@ -1267,12 +1651,13 @@ static void ch_opened(Peer *p, int which) {
     p->ch_open[which & 1] = true;
     if (!p->ch_open[0] || !p->ch_open[1]) return;
     p->last_rx = now_ms();
-    if (!g_hosting) {  // (a member: its hello, as on TCP)
-        uint8_t hello[6];
+    if (!g_hosting && !p->mesh) {  // (a member: its hello, as on TCP, and what it reads - an older host: the first 6 bytes)
+        uint8_t hello[7];
         uint32_t m = MAGIC_TCP;
         uint16_t v = PROTO_VERSION_RTC;
         memcpy(hello, &m, 4), memcpy(hello + 4, &v, 2);
-        send_frame(p, F_HELLO, hello, 6, NULL, 0);
+        hello[6] = (uint8_t)(CAP_STATS | (mesh_able() ? CAP_MESH : 0));
+        send_frame(p, F_HELLO, hello, 7, NULL, 0);
     }
 }
 
@@ -1334,6 +1719,8 @@ static void svc_message(const char *j) {
         S.relay = json_bool(j, "relay");
         if (!S.relay) json_str(j, "why", S.why, sizeof S.why);
         S.joined = true;
+        memcpy(g_mesh_ice, S.ice, sizeof g_mesh_ice);  // (kept for direct links to the other players: the
+        g_mesh_nice = S.nice, g_mesh_relay = S.relay;  // service's socket closes once this one is in the room)
     } else if (!strcmp(t, "rooms")) {  // lobby: [{code, name, players, max, info}]
         S.nrooms = 0;
         const char *p = strstr(j, "\"rooms\":[");
@@ -1385,7 +1772,8 @@ static void relay_poll(void) {
             break;
         case NR_PC_DESC:
         case NR_PC_CAND:
-            if (p && e.text) svc_signal(p, e.kind == NR_PC_DESC, e.text);
+            if (p && e.text && p->mesh) mesh_signal_out(p, e.kind == NR_PC_DESC, e.text);
+            else if (p && e.text) svc_signal(p, e.kind == NR_PC_DESC, e.text);
             break;
         case NR_PC_STATE:
             if (p) pc_state(p, e.value);
@@ -1421,6 +1809,10 @@ static void relay_tick(uint64_t t) {
             LOG("[net] the room service stayed out of reach: new players can't join this room (those in it play on)\n");
             S.lost_at = 0, S.failed = true, S.role = SV_NONE;
         } else svc_host_start();
+    }
+    for (int i = 1; i < MAX_PEERS && !g_hosting; i++) {
+        Peer *q = &g_peers[i];
+        if (q->mesh && q->pc && !mesh_up(q) && t - q->pc_started > 20000) mesh_drop(q, "didn't come up in 20 s");
     }
     if (g_hosting)
         for (int i = 0; i < MAX_PEERS; i++) {
@@ -1478,7 +1870,7 @@ static bool relay_member_connect(const NetworkInfo *want) {
         for (int i = 0; i < g_nlisted; i++)
             if (!memcmp(g_listed[i].session, want->id.session, 16)) snprintf(code, sizeof code, "%s", g_listed[i].code);
     if (!code[0]) {
-        LOG("[net] no room to join: Settings > Online co-op > Room code (or a room from the public list)\n");
+        LOG("[net] no room to join: Settings > Online > Room code (or a room from the public list)\n");
         return false;
     }
     if (S.role != SV_LOOK || strcmp(S.code, code) || !S.ws) svc_look(code);
@@ -1967,7 +2359,7 @@ static int s_sendto(int fd, uint64_t buf, uint64_t len, uint32_t ip, uint16_t po
         char a[16];
         LOG("[net] out: %d bytes from port %u to %s:%u\n", (int)len, v->port, ip_str(ip, a), port);
     }
-    route(L.my_node, &h, (const uint8_t *)(uintptr_t)buf, (int)len);
+    route(L.my_node, &h, (const uint8_t *)(uintptr_t)buf, (int)len, 0);
     pthread_mutex_unlock(&g_net);
     return (int)len;
 }
@@ -2182,12 +2574,12 @@ HLE_FUNC("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", so_fai) { (void)c; }
 HLE_FUNC("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", so_fai2) { (void)c; }
 HLE_FUNC("nnsocketGetHostByNameWithOptions", so_ghbn) { c->x[0] = 0; }
 
-// For the menu (Settings > Gameplay > Online co-op): where things stand, one line
+// For the menu (Settings > Online): where things stand, one line
 void netplay_status(char *out, size_t n) {
     pthread_mutex_lock(&g_net);
     int ping = -1, members = L.info.ldn.node_count;
     for (int i = 0; i < MAX_PEERS; i++)
-        if (peer_up(&g_peers[i]) && g_peers[i].ping_ms > ping) ping = g_peers[i].ping_ms;
+        if (peer_up(&g_peers[i]) && !g_peers[i].mesh && g_peers[i].ping_ms > ping) ping = g_peers[i].ping_ms;
     bool relay = net_mode() != NM_PORT;
     if (relay && g_hosting && L.state == ST_AP_CREATED) {
         if (S.created && S.open)
@@ -2210,6 +2602,16 @@ void netplay_status(char *out, size_t n) {
     else snprintf(out, n, "Not in a room");
     pthread_mutex_unlock(&g_net);
 }
+
+// For the overlay and the menu: the room's players as this copy sees them (0 outside a room)
+int netplay_players(NetPlayer *out, int cap) {
+    pthread_mutex_lock(&g_net);
+    int n = players_view(out, cap);
+    pthread_mutex_unlock(&g_net);
+    return n;
+}
+// For the overlay: whether the players panel shows now (the setting, the room and the lag watch: each second)
+bool netplay_overlay_on(void) { return atomic_load(&g_overlay_on) != 0; }
 
 // For the menu: the room code of the room this copy hosts through the room service ("" otherwise)
 void netplay_room_code(char *out, size_t n) {
