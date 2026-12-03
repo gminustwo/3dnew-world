@@ -70,9 +70,13 @@ void output_scale(double dw, double dh, double bw, double bh, bool reshape_allow
     if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
     if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
     double shape = wide_test > 0 ? wide_test : (dw / dh) / (bw / bh);
-    // (wider only: a taller window would narrow the game's view - its vertical field of view stays - so it keeps
-    // the game's shape, with bars)
-    bool reshape = reshape_allowed && shape > 1.005;
+    // A taller window (4:3, the Steam Deck's 16:10; issue #5) is reshaped too: the game's cameras then see as much to
+    // the sides as at 16:9 and more above and below (runtime/hle/game.c rt_projection_aspect widens their vertical
+    // field of view by the shape), and the HUD goes where runtime/hle/layout.c places it. LARECOMP_NO_TALL=1: bars, as
+    // before.
+    static int no_tall = -1;
+    if (no_tall < 0) no_tall = getenv("LARECOMP_NO_TALL") != NULL;
+    bool reshape = reshape_allowed && (shape > 1.005 || (shape < 0.995 && !no_tall));
     if (!reshape) shape = 1.0;
     // render height in units of the game's own (bh lines)
     double h;

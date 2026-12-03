@@ -304,10 +304,22 @@ void rt_projection_aspect(Cpu *c) {
     }
     if (g_ver && c->x[30] == MAIN_BASE + g_ver->layout_projection_lr) return;
     if (fabsf(a - base) > 1e-4f || !widescreen_allowed()) return;
-    float want = base * (float)output_scale_shape();
+    float shape = (float)output_scale_shape(), want = base * shape;
     if (want == a) return;
     memcpy(&bits, &want, 4);
     c->v[3] = bits;  // (a scalar write: the rest of the register cleared, as the game's own fmov would)
+    if (shape < 1) {  // (taller than 16:9: the vertical field of view widened, so the sides stay where they were)
+        float fov;
+        uint32_t b = (uint32_t)c->v[2];
+        memcpy(&fov, &b, 4);
+        bool deg = fov >= 3.2f;  // (radians, or degrees)
+        float r = deg ? fov * 3.14159265f / 180 : fov;
+        r = 2 * atanf(tanf(r / 2) / shape);
+        if (r > 2.8f) r = 2.8f;
+        fov = deg ? r * 180 / 3.14159265f : r;
+        memcpy(&b, &fov, 4);
+        c->v[2] = b;
+    }
     static float logged;
     if (want != logged) LOG("[wide] projections 16:9 -> %.3f:1\n", want), logged = want;
 }

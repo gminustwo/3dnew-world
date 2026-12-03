@@ -34,8 +34,8 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Any resolution up to 8K, with Eden's scaling filters (bilinear, nearest neighbor, bicubic, Gaussian, Lanczos, area)
   and AMD FSR 1 with a sharpness setting; SMAA or FXAA anti-aliasing; anisotropic texture filtering; V-Sync off,
   mailbox, FIFO or FIFO relaxed; an option to keep the GPU at its full clock speed
-- Ultrawide and any aspect ratio: the world fills the screen, and the HUD, menus and speech bubbles are placed for
-  it, not stretched (Original 16:9 is an option)
+- Any aspect ratio, wider or taller than 16:9 (21:9, 32:9, the Steam Deck's 16:10, 4:3): the world fills the
+  screen, and the HUD, menus and speech bubbles are placed for it, not stretched (Original 16:9 is an option)
 - Field of view (F1 menu, Gameplay tab)
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected

@@ -490,13 +490,14 @@ static void tab_display(void) {
     {   // (runtime/hle/game.c widescreen_allowed / rt_camera_update; the renderers' output_scale reshape; netplay.c
         // netplay_view_locked: 16:9 in an online room)
         const char *aspects[] = {"Unlocked", "Original 16:9"};
-        char d[700];
+        char d[900];
         snprintf(d, sizeof d,
-                 "Unlocked: a window wider than 16:9 - an ultrawide screen, 21:9 or 32:9 - shows more of the world "
-                 "to the sides instead of black bars. The HUD, the menus and the game's movies keep their 16:9 shape "
-                 "in the middle. Original 16:9: the game's own framing, with bars.\n\nIn online co-op the view is "
-                 "16:9 while you're in a room, whatever this says: the game runs what's near its view, so every "
-                 "player's game has to see the same, or they drift apart and the game ends the session.%s",
+                 "Unlocked: the world fills the window, whatever its shape, instead of black bars. A wider one - an "
+                 "ultrawide screen, 21:9 or 32:9 - shows more to the sides; a taller one - the Steam Deck's 16:10, or "
+                 "4:3 - shows more above and below. The HUD goes out to the window's edges; the menus and the game's "
+                 "movies keep their shape. Original 16:9: the game's own framing, with bars.\n\nIn online co-op the "
+                 "view is 16:9 while you're in a room, whatever this says: the game runs what's near its view, so "
+                 "every player's game has to see the same, or they drift apart and the game ends the session.%s",
                  netplay_view_locked() ? "\n\nNow: in a room - 16:9." : "");
         opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED, d);
     }
