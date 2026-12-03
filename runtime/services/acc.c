@@ -14,7 +14,7 @@ static void write_uid_list(IpcReq *req) {
     if (c->size >= 16) memcpy((void *)(uintptr_t)c->addr, g_user_id, 16);
 }
 
-// The user's nickname: the online co-op name (Settings > Gameplay > Online co-op: what the other players see in the
+// The user's nickname: the online co-op name (Settings > Online: what the other players see in the
 // room list and over the character), at most 10 characters as on a Switch; "Player" when empty
 static void nickname(char *out) {
     const char *n = g_settings.net_name;

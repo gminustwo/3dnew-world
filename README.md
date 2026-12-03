@@ -40,9 +40,10 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected
 - Online co-op: the game's Local Wireless Play carried over the internet. One player makes a room and gets a code,
-  friends join with it (or from the list of public rooms); play goes through a relay, so no one sees another player's
-  internet address, on any home network. Hosting on your own port, with no server at all, is still there (F1 menu,
-  Gameplay tab: Online co-op; see [Online co-op](#online-co-op))
+  friends join with it (or from the list of public rooms); the copies talk directly when they can and through a
+  relay when they can't, on any home network (or always through the relay, so no one sees another player's internet
+  address). A panel shows each player's frame rate and distance when there's lag. Hosting on your own port, with no
+  server at all, is still there (F1 menu, Online tab; see [Online co-op](#online-co-op))
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
   360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
   on player 1's controller, no figure needed
@@ -170,7 +171,7 @@ pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
 ## Online co-op
 
 The game's Local Wireless Play, over the internet: each player runs their own copy, and the game keeps everyone in
-step as it does with Switches side by side. Settings are in the F1 menu, Gameplay tab, Online co-op.
+step as it does with Switches side by side. Settings are in the F1 menu, Online tab.
 
 - **Host:** in the game, Local/Online > Local Wireless Play > Create Room. The menu's **Your room code** (hidden until
   you ask, so it stays out of screenshots and streams) or **Copy my room code** gives you the code for your friends.
@@ -180,13 +181,31 @@ step as it does with Switches side by side. Settings are in the F1 menu, Gamepla
 
 **Connection** picks how the copies reach each other:
 
-- **Private relay** (the default): play goes through Cloudflare's relay, so no player sees another's internet address.
-  Works on any home network, including mobile and carrier-shared connections.
-- **Direct first**: the copies talk directly when they can (each then sees the other's address) and use the relay when
-  they can't.
+- **Direct first** (the default): the copies talk directly when they can - the least lag, most of all between players
+  near each other - and through Cloudflare's relay when they can't. The players your copy talks to directly can find
+  out your internet address (the game never shows it).
+- **Private relay**: play always goes through Cloudflare's relay, so no player can find out another's address. Works on
+  any home network, including mobile and carrier-shared connections; a little more lag (in a test on one PC, about
+  30 ms more there and back than a direct link).
 - **Host on my own port**: no room service. The host's router must let the others in (the port is opened by UPnP when
   the router allows it, or by hand); the others type the host's address. Copies from before room codes (v1.0.x) play
   only this way.
+
+Private relay and Direct first meet in one room: between a player on Private relay and any other, play goes through
+the relay. Copies from v1.1.0 had Private relay as the default and keep the setting they have; switch to Direct first
+for less lag. In a room of three or four, the players link to each other too, not only to the host, so one player's
+moves reach another without a detour through the host's connection (with copies of v1.1.0 in the room, those go
+through the host as before).
+
+**Less lag.** Every player's copy has to run at full speed (60 fps). A copy that can't falls behind the others, and
+the game then says "Your network connection is unstable" even when the connection is fine: lower that copy's graphics
+settings (the Video tab: resolution, anti-aliasing). Distance alone doesn't slow the game (in a test with 220 ms
+between two copies, both ran at full speed), but the farther a player is, the later their moves reach the others.
+Every player's play passes through the host's copy, so the player with the steadiest connection (cable rather than
+Wi-Fi), a fast PC and the shortest distance to the others should host. **Players' connection** (same menu) shows a
+small panel with each player's frame rate and distance from you in milliseconds, there and back: by default it comes
+up when there's lag - a game below full speed, a copy at its limit (its frame rate in red), or a player more than
+150 ms away - and says which it is.
 
 Private relay and Direct first use this port's room service, a small Cloudflare Worker (its code: `service/relay/`).
 It sees the room code, the game's room details (the player count, and the host's name for a public room) and each

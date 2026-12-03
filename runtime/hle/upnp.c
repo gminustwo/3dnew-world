@@ -6,7 +6,7 @@
 // for an hour, renewed every half hour while hosting; when the room closes (or the program exits) it asks the router to
 // remove them. A crash leaves them for at most the hour. The router's own internet address is asked too: it's the
 // address friends join (the menu's "Copy my address", to the clipboard only - never shown, never logged).
-// Settings > Gameplay > Online co-op: "Open the port on the router" (net_upnp) turns it off.
+// Settings > Online: "Open the port on the router" (net_upnp) turns it off.
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
