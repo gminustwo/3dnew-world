@@ -546,6 +546,13 @@ static bool hdr_wanted(void) { return g_frame_wants_hdr && g_vk.colorspace_ext; 
 static int present_key(void) { return (g_settings.vsync ? g_settings.vsync_mode : VSYNC_OFF) | hdr_wanted() << 3; }
 static int sc_present_key = -1;
 
+// The swapchain's preTransform: IDENTITY when the surface is turned (an Android phone's panel is portrait, so in landscape
+// currentTransform is a 90 / 270 degree turn and currentExtent the landscape size): the image is drawn unturned at that
+// size and the compositor turns it. Passing currentTransform claimed the image was already turned for the panel, and
+// phones showed it tilted and stretched (issue #12). Elsewhere currentTransform is IDENTITY anyway. The surface then
+// answers each present with SUBOPTIMAL (it would rather be handed turned images): not a reason to make a new swapchain.
+static bool sc_turned_by_compositor;
+
 static void create_swapchain(void) {
     sc_present_key = present_key();
     VkSurfaceCapabilitiesKHR caps;
@@ -587,11 +594,20 @@ static void create_swapchain(void) {
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
     VkSwapchainKHR old = g_vk.swapchain;
+    VkSurfaceTransformFlagBitsKHR pre = caps.currentTransform;
+    sc_turned_by_compositor = false;
+    if (pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)) {
+        static int told;
+        if (!told++) LOG("[vk] the surface is turned (transform %#x): the image is drawn as it is and the system turns it\n",
+                         (unsigned)pre);
+        pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        sc_turned_by_compositor = true;
+    }
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = pre,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
     VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
@@ -784,7 +800,7 @@ void vk_frame_end(const char *shot_path) {
     uint64_t t_present = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     g_blocked_ns += SDL_GetTicksNS() - t_present;
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) recreate_swapchain();
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)) recreate_swapchain();
     cur_frame.ok = false;
     if (shot_path && hdr) {
         vk_wait_seq(seq);

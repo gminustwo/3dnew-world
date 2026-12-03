@@ -50,7 +50,9 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Motion controls: your controller's gyro is the game's motion sensor (hold R and the touch cursor follows where you
   point), also through Steam Input; or the left stick moves the cursor
 - Rumble with a strength setting, and HD rumble: the game's own two-tone vibration on a Switch Pro Controller,
-  a single Joy-Con or a DualSense over USB
+  a single Joy-Con or a DualSense over USB (F1 menu, Controls tab)
+- Mouse camera (Controls tab): while a course or the world map is on, the mouse turns the camera, with its own speed
+  and direction each way; its buttons and wheel can be bound like keys; a middle click lets the mouse go
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch or keyboard - in the game's style
 - 5.1 and 7.1 surround sound: the game's own 5.1 mix on as many speakers as your output has
 - Emulator mods (F1 menu, Mods tab): game file (RomFS) mods made for Ryujinx / yuzu or a modded Switch, and
@@ -147,8 +149,12 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 4. Open 3DWorldRecomp on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
 
 It hasn't been tried on a real phone yet: if it doesn't start, please report it on the
-[Issues page](https://github.com/gminustwo/3dnew-world/issues) with `3dworldrecomp.log` from
-`Android/data/io.github.sm3dwrecomp/files`. More in [docs/android.md](docs/android.md).
+[Issues page](https://github.com/gminustwo/3dnew-world/issues) with `3dworldrecomp.log`. It is in the same folder as
+`extracted`, `Android/data/io.github.sm3dwrecomp/files`, which the phone's own file manager usually hides: connect
+the phone to the computer with USB (File transfer) as in step 3 and copy it from there (or `adb pull
+/sdcard/Android/data/io.github.sm3dwrecomp/files/3dworldrecomp.log`). The next start renames it to
+`3dworldrecomp.previous.log` and the one after that loses it, so copy it before opening the app again. More in
+[docs/android.md](docs/android.md).
 
 ### Updating
 

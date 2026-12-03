@@ -159,7 +159,12 @@ typedef struct {
     float stick_pointer_speed;  // degrees a second at full tilt (STICK_POINTER_MIN..MAX)
     bool mouse_aim;      // the mouse turns and tilts the view itself (runtime/hle/game.c), captured while playing
     float mouse_sens;    // mouse aim: 1 = 0.044 degrees per mouse count (MOUSE_SENS_MIN..MAX)
-    bool mouse_invert;   // mouse aim: moving the mouse forward looks down
+    bool mouse_invert;   // mouse aim / mouse camera: moving the mouse forward turns the view down
+    bool mouse_camera;   // the mouse turns the camera - its motion as the right stick - while a course or the world map
+                         // is on, caught by the window; a middle click lets it go and takes it back (issue #10;
+                         // runtime/hle/input.c). mouse_sens: left and right, mouse_sens_y: up and down
+    float mouse_sens_y;  // mouse camera: up and down speed (MOUSE_SENS_MIN..MAX; 1: Super3D's)
+    bool mouse_invert_x; // mouse camera: moving the mouse right turns the camera left
     bool mouse_flick_jump;  // in the Morph Ball a quick push up of the mouse presses jump (the Spring Ball; issue #89):
                             // runtime/hle/game.c mouse_flick
     bool keyboard_only;  // play with the keyboard alone: the mouse isn't captured, and the keyboard's bindings are the

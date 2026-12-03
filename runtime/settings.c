@@ -60,6 +60,7 @@ Settings g_settings = {
     .aniso = 16,
     .mouse_aim = true,
     .mouse_sens = 1.0f,
+    .mouse_sens_y = 1.0f,
     .key_turn_ease = 0.2f,
     .wiimote = true,
     .wiimote_area = 0.5f,
@@ -304,6 +305,9 @@ void settings_load(void) {
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "mouse_invert")) g_settings.mouse_invert = atoi(val) != 0;
+        else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = atoi(val) != 0;
+        else if (!strcmp(key, "mouse_sens_y")) g_settings.mouse_sens_y = (float)atof(val);
+        else if (!strcmp(key, "mouse_invert_x")) g_settings.mouse_invert_x = atoi(val) != 0;
         else if (!strcmp(key, "mouse_flick_jump")) g_settings.mouse_flick_jump = atoi(val) != 0;
         else if (!strcmp(key, "keyboard_only")) g_settings.keyboard_only = atoi(val) != 0;
         else if (!strcmp(key, "key_turn_ease")) g_settings.key_turn_ease = (float)atof(val);
@@ -387,6 +391,8 @@ void settings_load(void) {
     }
     if (!(g_settings.mouse_sens >= MOUSE_SENS_MIN)) g_settings.mouse_sens = MOUSE_SENS_MIN;  // (NaN too)
     if (g_settings.mouse_sens > MOUSE_SENS_MAX) g_settings.mouse_sens = MOUSE_SENS_MAX;
+    if (!(g_settings.mouse_sens_y >= MOUSE_SENS_MIN)) g_settings.mouse_sens_y = MOUSE_SENS_MIN;
+    if (g_settings.mouse_sens_y > MOUSE_SENS_MAX) g_settings.mouse_sens_y = MOUSE_SENS_MAX;
     if (!(g_settings.stick_pointer_speed >= STICK_POINTER_MIN)) g_settings.stick_pointer_speed = STICK_POINTER_MIN;
     if (g_settings.stick_pointer_speed > STICK_POINTER_MAX) g_settings.stick_pointer_speed = STICK_POINTER_MAX;
     if (!(g_settings.key_turn_ease >= 0)) g_settings.key_turn_ease = 0;  // (NaN too)
@@ -461,6 +467,8 @@ static void write_settings(void *o) {
     put(o, "discord_status = %d\n", g_settings.discord);
     put(o, "mouse_aim = %d\nmouse_sens = %.2f\nmouse_invert = %d\n", g_settings.mouse_aim, g_settings.mouse_sens,
             g_settings.mouse_invert);
+    put(o, "mouse_camera = %d\nmouse_sens_y = %.2f\nmouse_invert_x = %d\n", g_settings.mouse_camera, g_settings.mouse_sens_y,
+        g_settings.mouse_invert_x);
     put(o, "mouse_flick_jump = %d\n", g_settings.mouse_flick_jump);
     put(o, "keyboard_only = %d\nkey_turn_ease = %.2f\n", g_settings.keyboard_only, g_settings.key_turn_ease);
     put(o, "flick_stick = %d\nlegacy_sticks = %d\nswap_map_sticks = %d\n", g_settings.flick_stick,
