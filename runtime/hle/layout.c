@@ -22,6 +22,10 @@
 // children follow (their matrices are worked out from it, right after). Judged again each frame they're worked out:
 // a piece sliding across the middle changes sides on the way (the title screen's logo going to the corner).
 // Some screens need a hand (layout_rule): pieces named there go where the table says.
+// A window taller than 16:9 (4:3, the Steam Deck's 16:10; issue #5) is the same turned on its side: the layouts' camera
+// is made that much taller, and the pieces are judged and placed up and down instead - those near the top or bottom
+// of the 16:9 screen go to the window's top or bottom, screen-tall ones (fades, dimmers) are stretched to its height,
+// everything else stays in the middle (g_ax: 1).
 // Video tab "HUD position" (g_settings.hud): Edges (the window's sides), 21:9 (no further out than a 21:9 window's
 // sides), Middle (the 16:9 middle, nothing moved; screen-wide pieces still stretched).
 // LARECOMP_LAYOUT_WIDE=0: the layouts left alone (boxed in the 16:9 middle as before). LARECOMP_LOG_LAYOUT=1: each
@@ -117,7 +121,24 @@ static const Rule rules[] = {
     {NULL, "TouchEffect", C_SPREAD},
     {NULL, NULL, 0},
 };
+// The same for a taller window only (layout_rule: before the table above)
+static const Rule rules_tall[] = {
+    // Select a character: each player's panel (Base) and its player squares (Controller, the lit one: which player)
+    // hang from the header as on the 16:9 screen, running down behind the bottom bar - judged on their own (the panels
+    // slide in from below, taller than the screen) the header went to the window's top, the squares with it, the
+    // panels stayed in the middle: they go up together
+    {"ParPlayerDRC", "Base", C_RIGHT}, {"ParPlayer1", "Base", C_RIGHT}, {"ParPlayer2", "Base", C_RIGHT},
+    {"ParPlayer3", "Base", C_RIGHT}, {"ParPlayerDRC", "Controller", C_RIGHT}, {"ParPlayer1", "Controller", C_RIGHT},
+    {"ParPlayer2", "Controller", C_RIGHT}, {"ParPlayer3", "Controller", C_RIGHT},
+    // (and the card that covers a panel once its player joined: the character's picture, its name, Cancel)
+    {"ParPlayerDRC", "PlayerEntryMini", C_RIGHT}, {"ParPlayer1", "PlayerEntryMini", C_RIGHT},
+    {"ParPlayer2", "PlayerEntryMini", C_RIGHT}, {"ParPlayer3", "PlayerEntryMini", C_RIGHT},
+    {NULL, NULL, 0},
+};
+static int g_ax;  // (the axis the pieces are placed along: below)
+static int g_rule_tall;  // (the last layout_rule's answer came from rules_tall)
 static int layout_rule(uint64_t parent, uint64_t p) {
+    g_rule_tall = 0;
     const char *n = pname(p);
     {   // (test) LARECOMP_LAYOUT_RULE=<pane>=<middle|left|right|stretch|zoom|parts|wipe|grow|spread>,...: so instead
         static char names[16][32];
@@ -142,6 +163,8 @@ static int layout_rule(uint64_t parent, uint64_t p) {
         for (int i = 0; i < nr; i++)
             if (!strcmp(n, names[i])) return cls[i];
     }
+    for (const Rule *r = rules_tall; g_ax && r->name; r++)  // (a taller window's first)
+        if (!strcmp(n, r->name) && (!r->parent || !strcmp(pname(parent), r->parent))) return g_rule_tall = 1, r->cls;
     for (const Rule *r = rules; r->name; r++)
         if (!strcmp(n, r->name) && (!r->parent || !strcmp(pname(parent), r->parent))) return r->cls;
     // the screen transitions (WipeCircle, WipeCurtain*, WipeFade*, ...: their top panes are named Wipe..., one Wipw...)
@@ -302,8 +325,14 @@ static int capture_shown(uint64_t root, uint64_t p) {  // the class of the captu
     return -1;
 }
 
+// The axis the pieces are placed along: 0 across (a wider window), 1 up and down (a taller one). C_LEFT / C_RIGHT are
+// then the bottom / the top, C_WIDEN stretches up and down, C_SPREAD spreads up and down. (g_ax: declared above)
+static inline float e_lo(const Ext *e) { return g_ax ? e->y0 : e->x0; }
+static inline float e_hi(const Ext *e) { return g_ax ? e->y1 : e->x1; }
+
 // Judges p's children (p: a layout's root, or a pane whose content spans the screen); p's matrix is this frame's.
-// W2: the layout's half width; (rx, rs): the root's x and scale in global units.
+// W2: the layout's half size along the axis (g_ax: its width, or its height); (rx, rs) / (ry, rsy): the root's
+// position and scale in global units.
 #define MAXK 96
 static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, float ry, float rsy) {
     uint64_t kid[MAXK];
@@ -326,9 +355,9 @@ static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, 
     int grp[MAXK];
     for (int i = 0; i < n; i++) grp[i] = i;
     for (int i = 0; i < n; i++) {
-        if (!ex[i].any || ex[i].x1 - ex[i].x0 >= BIG) continue;
+        if (!ex[i].any || e_hi(&ex[i]) - e_lo(&ex[i]) >= BIG) continue;
         for (int j = i + 1; j < n; j++) {
-            if (!ex[j].any || ex[j].x1 - ex[j].x0 >= BIG) continue;
+            if (!ex[j].any || e_hi(&ex[j]) - e_lo(&ex[j]) >= BIG) continue;
             float dx = fmaxf(ex[i].x0 - ex[j].x1, ex[j].x0 - ex[i].x1), dy = fmaxf(ex[i].y0 - ex[j].y1, ex[j].y0 - ex[i].y1);
             if (dx < GAP && dy < GAP) {
                 int a = grp[i], b = grp[j];
@@ -348,16 +377,27 @@ static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, 
             // (stretched: a picture or window made screen-wide - its own width, not one an animation scales up for a
             // moment: the map's X speech bubble pops in from big, and stretched for those frames it came out an oval
             // that snapped round, its X beside it)
-            if (g.x1 - g.x0 >= SPAN)
-                cls = has_kids(c) ? C_DESCEND : (k == K_PIC || k == K_WND) && rdf(c + P_SIZE) >= SPAN ? C_WIDEN : C_MIDDLE;
-            else if (g.x1 < 0 && g.x0 < -0.6f * W2) cls = C_LEFT;
-            else if (g.x0 > 0 && g.x1 > 0.6f * W2) cls = C_RIGHT;
+            float g0 = e_lo(&g), g1 = e_hi(&g);
+            if (g1 - g0 >= SPAN)
+                cls = has_kids(c) ? C_DESCEND
+                      : (k == K_PIC || k == K_WND) && rdf(c + P_SIZE + 4 * g_ax) >= SPAN ? C_WIDEN : C_MIDDLE;
+            // (up and down: three quarters of it or more on one side of the middle - a column of counters at the top
+            // left reaching down past the screen's middle, the green stars' frame under the coins, still goes up with
+            // the lives above it; the player panels of Select a character, a little more below the middle than above,
+            // stay put)
+            else if (g_ax && g1 > 0.6f * W2 && g1 >= 0.75f * (g1 - g0)) cls = C_RIGHT;
+            else if (g_ax && g0 < -0.6f * W2 && -g0 >= 0.75f * (g1 - g0)) cls = C_LEFT;
+            else if (!g_ax && g1 < 0 && g0 < -0.6f * W2) cls = C_LEFT;
+            else if (!g_ax && g0 > 0 && g1 > 0.6f * W2) cls = C_RIGHT;
             // (alone and reaching a side of the screen: what it holds is judged - the title selection's footer holds
             // the OK prompt at the bottom right, its band and texts in the middle)
-            else if (members == 1 && has_kids(c) && (g.x0 <= -0.9f * W2 || g.x1 >= 0.9f * W2)) cls = C_DESCEND;
+            else if (members == 1 && has_kids(c) && (g0 <= -0.9f * W2 || g1 >= 0.9f * W2)) cls = C_DESCEND;
             else cls = C_MIDDLE;
         }
         int r = layout_rule(p, c);
+        // (a taller window's rules are for pieces on the 16:9 screen: parked below it - the cards of players who
+        // haven't joined, waiting to slide in - they're placed by where they are, further down, out of sight)
+        if (r >= 0 && g_rule_tall && ex[i].any && ex[i].y1 < -W2) r = -1;
         if (r >= 0) cls = r;
         if (is_capture(c)) {
             capture_noted(root, c, cls);
@@ -372,8 +412,9 @@ static void judge_kids(uint64_t root, uint64_t p, float W2, float rx, float rs, 
         if (s->cls != cls) *(uint8_t *)(uintptr_t)(c + P_FLAG) |= 0x10;
         if (cls == C_SPREAD) g_any_spread = true;
         if (s->cls != cls && log_on())
-            LOG("[layout] %s / %s: %s (x %.0f .. %.0f, y %.0f .. %.0f)%s\n", pname(p), pname(c), cls_name[cls],
-                ex[i].x0, ex[i].x1, ex[i].y0, ex[i].y1, r >= 0 ? " (by name)" : "");
+            LOG("[layout] %s / %s: %s (x %.0f .. %.0f, y %.0f .. %.0f)%s\n", pname(p), pname(c),
+                g_ax && cls == C_LEFT ? "bottom" : g_ax && cls == C_RIGHT ? "top" : cls_name[cls], ex[i].x0, ex[i].x1,
+                ex[i].y0, ex[i].y1, r >= 0 ? " (by name)" : "");
         s->cls = (int8_t)cls;
     }
 }
@@ -391,15 +432,19 @@ bool layout_wide(void) {
 // sit in the window's middle with room at their sides.
 #define MAX_DI 8
 static uint64_t di_at[MAX_DI];
-static float di_row0[MAX_DI][4], di_k[MAX_DI];  // (the first row times the aspect it was made with; the shape set)
-static int n_di;
+static float di_row0[MAX_DI][4], di_row1[MAX_DI][4], di_k[MAX_DI];  // (the first row times the aspect it was made
+static int n_di;                                                       // with, the second as made; the shape set)
+// k: the window's shape against 16:9 - wider (k > 1): the first row narrowed, the view wider; taller (k < 1): the
+// second row, the view taller
 static void layout_projection_update(float k) {
     for (int i = 0; i < n_di; i++) {
         if (di_k[i] == k) continue;
-        float *pm = (float *)(uintptr_t)(di_at[i] + 0x10), a = (16.0f / 9.0f) * k;
-        for (int j = 0; j < 4; j++) pm[j] = di_row0[i][j] / a;
+        float *pm = (float *)(uintptr_t)(di_at[i] + 0x10), a = (16.0f / 9.0f) * (k > 1 ? k : 1);
+        for (int j = 0; j < 4; j++) pm[j] = di_row0[i][j] / a, pm[4 + j] = di_row1[i][j] * (k < 1 ? k : 1);
         di_k[i] = k;
-        LOG("[layout] the layouts' camera %s (%.3f:1)\n", k > 1.005f ? "widened with the window" : "at 16:9", a);
+        LOG("[layout] the layouts' camera %s (%.3f:1)\n",
+            k > 1.005f ? "widened with the window" : k < 0.995f ? "made taller with the window" : "at 16:9",
+            (16.0f / 9.0f) * k);
     }
 }
 void rt_layout_projection(Cpu *c) {  // (tools/patches.py: just after the DrawInfo (x19) got its projection)
@@ -412,7 +457,7 @@ void rt_layout_projection(Cpu *c) {  // (tools/patches.py: just after the DrawIn
     if (i == MAX_DI) return;
     if (i == n_di) n_di++;
     di_at[i] = di;
-    for (int j = 0; j < 4; j++) di_row0[i][j] = pm[j] * a0;
+    for (int j = 0; j < 4; j++) di_row0[i][j] = pm[j] * a0, di_row1[i][j] = pm[4 + j];
     di_k[i] = 1;
     LOG("[layout] the layouts' camera noted (DrawInfo %llx, made at %.3f:1)\n", (unsigned long long)di, a0);
 }
@@ -421,17 +466,19 @@ void rt_layout_projection(Cpu *c) {  // (tools/patches.py: just after the DrawIn
 static void pane_matrix(Cpu *c) {
     extern double output_scale_shape(void);
     extern uint64_t game_ticks_total(void);
-    float k = layout_wide() ? (float)output_scale_shape() : 1;
-    if (k < 1.005f) k = 1;
-    layout_projection_update(k);
-    if (k == 1) { touch_note(c->x[0]); return; }
+    float shape = layout_wide() ? (float)output_scale_shape() : 1;
+    if (shape > 0.995f && shape < 1.005f) shape = 1;
+    layout_projection_update(shape);
+    if (shape == 1) { touch_note(c->x[0]); return; }
+    float k = shape > 1 ? shape : 1 / shape;  // (how much more room there is along the axis)
+    g_ax = shape < 1;
     uint64_t p = c->x[0];
     if (!in_guest(p)) return;
     // the root (its children judged against its size) and the parent
     uint64_t parent = rd64(p + P_PARENT), root = p;
     for (int i = 0; i < 64 && in_guest(rd64(root + P_PARENT)); i++) root = rd64(root + P_PARENT);
-    float W2 = rdf(root + P_SIZE) * 0.5f;
-    if (!(W2 > 100 && W2 < 4000)) return;
+    float W2 = rdf(root + P_SIZE + 4 * g_ax) * 0.5f;  // (half its width, or its height: along the axis)
+    if (!(W2 > 60 && W2 < 4000)) return;
     const float *rm = glb(root);
     float rx = rm[3], rs = rm[0], ry = rm[7], rsy = rm[5];
     if (!(fabsf(rs) > 1e-6f) || !(fabsf(rsy) > 1e-6f)) return;
@@ -488,10 +535,14 @@ static void pane_matrix(Cpu *c) {
     // a capture: what its ancestors' placement moved it by taken back out (they're only shifted: a capture inside a
     // stretched pane isn't known)
     float undo = 0;
+    // (along the axis: T the translation's index in the 3x4 matrix, C the basis column, o / sc the root's position and
+    // scale; HUD position's 21:9 limit is for wider windows)
+    const int T = g_ax ? 7 : 3, C = g_ax ? 1 : 0;
+    const float o = g_ax ? ry : rx, sc = g_ax ? rsy : rs;
     if (is_capture(p)) {
         int place = g_settings.hud;
         float full = W2 * (k - 1);
-        float e = place == HUD_MIDDLE ? 0 : place == HUD_21_9 ? fminf(full, W2 * ((21.0f / 9) / (16.0f / 9) - 1)) : full;
+        float e = place == HUD_MIDDLE ? 0 : place == HUD_21_9 && !g_ax ? fminf(full, W2 * ((21.0f / 9) / (16.0f / 9) - 1)) : full;
         for (uint64_t a = parent; in_guest(a) && a != root; a = rd64(a + P_PARENT)) {
             Slot *s = slot_of(a, false);
             if (s && s->cls == C_LEFT) undo += e;
@@ -499,24 +550,24 @@ static void pane_matrix(Cpu *c) {
         }
     }
     pthread_mutex_unlock(&lock);
-    if (undo != 0) glb(p)[3] += undo * rs;
+    if (undo != 0) glb(p)[T] += undo * sc;
     if (text_moved) {
         float *m = glb(p);
-        m[3] = rx + (m[3] - rx) * k;
+        m[T] = o + (m[T] - o) * k;
         return;
     }
     if (cls == C_SPREAD) {  // (about the screen's middle, 0: the touch cursor's layout moves its root, rx with it)
         float *m = glb(p);
-        float H2 = rdf(root + P_SIZE + 4) * 0.5f;
-        if (W2 > 0 && H2 > 0) g_touch_x = m[3] / W2, g_touch_y = m[7] / H2, g_touch_tick = tick;
-        m[3] *= k;
+        float HW = rdf(root + P_SIZE) * 0.5f, HH = rdf(root + P_SIZE + 4) * 0.5f;
+        if (HW > 0 && HH > 0) g_touch_x = m[3] / HW, g_touch_y = m[7] / HH, g_touch_tick = tick;
+        m[T] *= k;
         return;
     }
     // inside a C_SPREAD pane (the game may move a child of it): its own offset from its parent spread too - worked
     // out from its parent's matrix, already placed, it is where the spread puts it then
     if (g_any_spread && cls == C_NONE && in_guest(parent) && spread_inside(parent, root)) {
         float *m = glb(p);
-        m[3] += (k - 1) * (m[3] - glb(parent)[3]);
+        m[T] += (k - 1) * (m[T] - glb(parent)[T]);
         return;
     }
     if (cls != C_LEFT && cls != C_RIGHT && cls != C_WIDEN && cls != C_ZOOM && cls != C_GROW) return;
@@ -525,19 +576,21 @@ static void pane_matrix(Cpu *c) {
         for (int r = 0; r < 3; r++) m[r * 4] *= k, m[r * 4 + 1] *= k;
         return;
     }
-    float full = W2 * (k - 1);  // (the window's extra half width, layout units)
-    if (cls == C_WIDEN || cls == C_ZOOM) {  // stretched / scaled about the screen's middle to the window's width
-        for (int r = 0; r < 3; r++) m[r * 4] *= k;
-        m[3] = rx + (m[3] - rx) * k;
+    float full = W2 * (k - 1);  // (the window's extra half width - or height -, layout units)
+    if (cls == C_WIDEN || cls == C_ZOOM) {  // stretched / scaled about the screen's middle to the window's size
+        for (int r = 0; r < 3; r++) m[r * 4 + C] *= k;
+        m[T] = o + (m[T] - o) * k;
         if (cls == C_ZOOM) {
-            for (int r = 0; r < 3; r++) m[r * 4 + 1] *= k;
-            m[7] = ry + (m[7] - ry) * k;
+            const int T2 = g_ax ? 3 : 7, C2 = g_ax ? 0 : 1;
+            const float o2 = g_ax ? rx : ry;
+            for (int r = 0; r < 3; r++) m[r * 4 + C2] *= k;
+            m[T2] = o2 + (m[T2] - o2) * k;
         }
         return;
     }
     int place = g_settings.hud;
-    float e = place == HUD_MIDDLE ? 0 : place == HUD_21_9 ? fminf(full, W2 * ((21.0f / 9) / (16.0f / 9) - 1)) : full;
-    m[3] += (cls == C_LEFT ? -e : e) * rs;
+    float e = place == HUD_MIDDLE ? 0 : place == HUD_21_9 && !g_ax ? fminf(full, W2 * ((21.0f / 9) / (16.0f / 9) - 1)) : full;
+    m[T] += (cls == C_LEFT ? -e : e) * sc;
 }
 
 // (debug) LARECOMP_LOG_PANES=<from>:<to> (presented frames): each pane whose matrix this moves or stretches then -
