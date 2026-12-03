@@ -50,6 +50,8 @@ typedef struct {
     bool geometry;  // geometry shaders (geometryShader): programs with one are translated with it (else exec.c gs_emul)
     bool clip_distance;  // gl_ClipDistance (shaderClipDistance): vertex shaders' clip distances kept (maxwell_clip_distances)
     bool radv_rdna3;  // Mesa's RADV on an RDNA 3 GPU (GFX11: NAVI3x, the 7x0M APUs): exec.c leaves out the map's FXAA pass
+    int radv_mesa;    // RADV's Mesa version as major * 100 + minor (2603 = 26.3), 0 for other drivers
+    bool amd_driver;  // AMD's own driver (Windows, or AMDVLK): shaders.c optimizes the SPIR-V for it (issue #7)
     // window
     VkSurfaceKHR surface;
     VkSwapchainKHR swapchain;

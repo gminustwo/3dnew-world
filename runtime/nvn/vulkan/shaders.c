@@ -114,9 +114,17 @@ static uint32_t *no_contraction(uint32_t *spv, size_t *nwords) {
 // compiler per thread (a shared one behind a lock serialised all the pipeline workers).
 // No spirv-opt by default: it rewrote the depth pre-pass and colour-pass vertex shaders differently enough that
 // their depths stopped matching (EQUAL test: black holes in foliage), and it was most of the compile time; the
-// driver optimises anyway. LARECOMP_VK_OPT=1 turns it back on (experiments).
+// driver optimises anyway (vertex shaders have kept their positions invariant and precise since, which that needed).
+// On AMD's own driver it's on: without it the RX 570's driver drew noise over the models (issue #7).
+// LARECOMP_VK_OPT=1 / 0 overrides.
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
-    uint64_t h = src_hash(src, stage);
+    static int opt = -1;
+    if (opt < 0) {
+        const char *e = getenv("LARECOMP_VK_OPT");
+        opt = e ? strcmp(e, "0") != 0 : g_vk.amd_driver;
+        if (opt) LOG("[shader] SPIR-V optimized%s\n", e ? "" : " (AMD's driver)");
+    }
+    uint64_t h = src_hash(src, stage) ^ (opt ? 0x9E3779B97F4A7C15ull : 0);  // (optimized ones cached apart)
     static int nocache = -1;
     if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
@@ -125,8 +133,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
     shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-    shaderc_compile_options_set_optimization_level(o, getenv("LARECOMP_VK_OPT") ? shaderc_optimization_level_performance
-                                                                                  : shaderc_optimization_level_zero);
+    shaderc_compile_options_set_optimization_level(o, opt ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
     uint64_t t0 = plat_now_ns();
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, src, strlen(src), kind_of(stage), name, "main", o);
     shaderc_compile_options_release(o);
