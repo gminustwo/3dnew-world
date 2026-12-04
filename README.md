@@ -184,7 +184,10 @@ pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
 ## Online co-op
 
 The game's Local Wireless Play, over the internet: each player runs their own copy, and the game keeps everyone in
-step as it does with Switches side by side. Settings are in the F1 menu, Online tab.
+step as it does with Switches side by side. Settings are in the F1 menu, Online tab. Every way to get online - a room
+code, your own port, and Online Play through Nextendo Network - in two minutes:
+
+https://github.com/user-attachments/assets/f8ce242b-5608-4550-9b67-5ae4ec836d0c
 
 - **Host:** in the game, Local/Online > Local Wireless Play > Create Room. The menu's **Your room code** (hidden until
   you ask, so it stays out of screenshots and streams) or **Copy my room code** gives you the code for your friends.
