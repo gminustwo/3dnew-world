@@ -58,6 +58,9 @@ typedef struct Module {
 extern Module g_modules[4];
 extern int g_nmodules;
 void loader_load(const char *exefs_dir);  // (again after a reboot: modules are reloaded into wiped memory)
+// An NSO file's memory image - its segments where loader_load puts them, from offset 0, without bss -, malloc'd, NULL if
+// it isn't one: the shipped shader list reads main's shader binaries from it while the start screen is up (vulkan/exec.c)
+uint8_t *loader_nso_image(const uint8_t *raw, size_t len, size_t *size);
 uint64_t loader_find_symbol(const char *name);
 const char *loader_symbol_at(uint64_t addr, uint64_t *offset);
 

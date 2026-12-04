@@ -3084,18 +3084,35 @@ static void shader_list_seed(void) {
     uint8_t *outer = NULL, *inner = NULL;
     size_t outer_n = 0, inner_n = 0;
     const ListLoc *outer_of = NULL, *inner_of = NULL;
+    uint8_t *mod = NULL;  // (kind 4: an exefs module's image, read while it isn't loaded)
+    size_t mod_n = 0;
+    int mod_of = -1;
     uint64_t inflated = 0;
     for (int i = 0; i < nrefs; i++) {
         const ListLoc *L = refs[i].loc;
         if (L->file >= lh.nfiles) continue;
         ListProg *p = &lp[refs[i].prog];
         uint32_t len = p->r.len[refs[i].stage];
-        if (L->kind == 4) {  // (3D World: in a loaded module - main's read-only data, where the game keeps a few)
-            for (int k = 0; k < g_nmodules; k++) {
-                const Module *m = &g_modules[k];
-                if (strcmp(m->name, files[L->file]) || L->code_off > m->size || len > m->size - L->code_off || len <= 0x80) continue;
+        if (L->kind == 4) {  // (3D World: in a module - main's read-only data, where the game keeps a few)
+            const uint8_t *img = NULL;
+            size_t img_n = 0;
+            for (int k = 0; k < g_nmodules; k++)
+                if (!strcmp(g_modules[k].name, files[L->file])) img = (const uint8_t *)(uintptr_t)g_modules[k].base, img_n = g_modules[k].size;
+            if (!img) {  // not loaded yet (the start screen is up): the exefs file's image, laid out the same
+                if (mod_of != (int)L->file) {
+                    free(mod), mod = NULL, mod_n = 0, mod_of = L->file;
+                    char path[300];
+                    snprintf(path, sizeof path, "../exefs/%s", files[L->file]);
+                    int64_t fsz = game_files_size(gf, path);
+                    uint8_t *raw = fsz > 0x100 ? malloc((size_t)fsz) : NULL;
+                    if (raw && game_files_read(gf, path, 0, raw, (uint64_t)fsz)) mod = loader_nso_image(raw, (size_t)fsz, &mod_n);
+                    free(raw);
+                }
+                img = mod, img_n = mod_n;
+            }
+            if (img && L->code_off <= img_n && len <= img_n - L->code_off && len > 0x80) {
                 p->code[refs[i].stage] = malloc(len);
-                memcpy(p->code[refs[i].stage], (const uint8_t *)(uintptr_t)m->base + L->code_off, len);
+                memcpy(p->code[refs[i].stage], img + L->code_off, len);
             }
             continue;
         }
@@ -3127,7 +3144,7 @@ static void shader_list_seed(void) {
             memcpy(p->code[refs[i].stage], data + L->code_off, len);
         }
     }
-    free(outer), free(inner), free(refs);
+    free(outer), free(inner), free(mod), free(refs);
     // each program whose code was all found and has its hash: into the record, then the pipelines of those it has
     int added = 0, missing = 0, pipes_added = 0, pipes_skipped = 0;
     for (uint32_t i = 0; i < lh.nprogs; i++) {
