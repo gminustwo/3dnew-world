@@ -129,6 +129,7 @@ typedef struct TexBackend {
     uint32_t pending_w, pending_h, pending_stride;
     uint8_t astc_bw, astc_bh;  // ASTC without GPU support: decoded to RGBA8 on upload (runtime/nvn/astc.c)
     bool astc_srgb;
+    uint8_t bc_kind;     // BC without GPU support (phones): decoded on upload (runtime/nvn/bc.h BC_*; 0 none)
     uint8_t *sparse;     // sparse textures: their bytes gathered from the virtual pool's mapped pages
     uint32_t sparse_gen; // the pool's mapping generation those bytes reflect
     uint64_t sparse_hot; // (no write tracking) looked at closely at every check until this frame: the mapping just changed

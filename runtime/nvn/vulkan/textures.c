@@ -11,6 +11,7 @@
 
 #include "vk.h"
 #include "suitmods.h"
+#include "../bc.h"
 #include "texmods.h"
 #include "../../glyphs.h"
 #include "../astc.h"
@@ -392,14 +393,33 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     }
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
-    if (!format_supports(vf, need)) {
+    b->bc_kind = 0;
+    static int no_bc_env = -1;  // (LARECOMP_VK_NO_BC=1, test: BC formats taken as unsupported, as on a phone)
+    if (no_bc_env < 0) no_bc_env = getenv("LARECOMP_VK_NO_BC") != NULL;
+    bool no_bc = no_bc_env && bc_kind_of(vf);
+    if (no_bc || !format_supports(vf, need)) {
         bool astc = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         const FormatInfo *fi = t->layout.fmt;
+        int bk = bc_kind_of(vf);
+        VkFormat bc_to = bk ? (VkFormat)bc_target_format(bk, bc_srgb(vf)) : VK_FORMAT_UNDEFINED;
         if (astc && fi && fi->bpb == 16) {  // desktop GPUs: decoded on the CPU into an RGBA8 image of the same color space
             b->astc_bw = fi->bw;
             b->astc_bh = fi->bh;
             b->astc_srgb = t->format >= 0x87;
             vf = b->astc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        } else if (bk && fi && fi->bpb == (uint32_t)bc_block_bytes(bk) && samples == 1 && format_supports(bc_to, need)) {
+            // phones: decoded on the CPU (runtime/nvn/bc.h)
+            static uint32_t seen;  // (once for each kind, 2D and volume)
+            uint32_t bit = 1u << (bk + (depth > 1 ? 16 : 0));
+            if (!(seen & bit)) {
+                static const char *const nm[] = {"", "BC1", "BC2", "BC3", "BC4", "BC4 signed", "BC5", "BC5 signed", "BC6H",
+                                                 "BC6H signed", "BC7"};
+                seen |= bit;
+                LOG("[vk] %s %s decoded on the CPU into format %d: this GPU can't sample BC formats\n", nm[bk],
+                    depth > 1 ? "volumes" : "textures", bc_to);
+            }
+            b->bc_kind = (uint8_t)bk;
+            vf = bc_to;
         } else {
             static int nlog;
             if (nlog++ < 20) LOG("[vk] format %d (nvn %#x) not supported: RGBA8 instead\n", vf, t->format);
@@ -431,6 +451,7 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
         ci.flags &= ~VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL));
         depthfmt = false;
+        b->bc_kind = 0;
     }
     b->format = vf;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
@@ -769,7 +790,7 @@ static const uint8_t *sparse_gather(NvnTexture *t, TexBackend *b, uint64_t total
 // change: a room's lighting at its door, half a dozen of them on loading a save.
 static bool sparse_by_page(NvnTexture *t, TexBackend *b, uint64_t total) {
     const FormatInfo *fi = t->layout.fmt;
-    if (t->target != 2 || t->layout.levels != 1 || t->layout.layers > 1 || b->depth <= 1 || b->astc_bw) return false;
+    if (t->target != 2 || t->layout.levels != 1 || t->layout.layers > 1 || b->depth <= 1 || b->astc_bw || b->bc_kind) return false;
     if ((t->pool_offset | total) & (NVN_SPARSE_PAGE - 1)) return false;
     VkFmt mf = fmt_of(t->format);
     if (b->format != mf.vf || mf.expand_rgb) return false;
@@ -1193,7 +1214,7 @@ static bool mod_apply(NvnTexture *t, TexBackend *b, ModImage *m) {
     destroy_image(b);
     b->image = img, b->mem = mem, b->format = vf;
     b->width = m->w, b->height = m->h, b->depth = 1, b->layers = 1, b->levels = m->levels;
-    b->base_type = VK_IMAGE_VIEW_TYPE_2D, b->aspect = VK_IMAGE_ASPECT_COLOR_BIT, b->astc_bw = b->astc_bh = 0;
+    b->base_type = VK_IMAGE_VIEW_TYPE_2D, b->aspect = VK_IMAGE_ASPECT_COLOR_BIT, b->astc_bw = b->astc_bh = 0, b->bc_kind = 0;
     b->mod = true, b->mod_sx = (float)m->w / (float)t->width, b->mod_sy = (float)m->h / (float)t->height;
     LOG("[mods] tex_%ux%u_%016llx replaced: %ux%u, %u levels\n", t->width, t->height, (unsigned long long)m->key, m->w, m->h,
         m->levels);
@@ -1391,7 +1412,7 @@ upload:
     if ((b->mod || b->mod_img || b->suit || texmods_active() || suitmods_candidate(t->width, t->height, t->format)) &&
         mod_upload(t, b, base, sparse))
         return;
-    if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
+    if (b->format != mf.vf && !b->astc_bw && !b->bc_kind) return;  // unsupported format: nothing sensible to copy
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
@@ -1429,15 +1450,18 @@ upload:
             uint32_t row = l.wb * fi->bpb;
             uint64_t sz = (uint64_t)row * l.hb * l.d;
             bool expand = mf.expand_rgb && fi->bpb == 3;
+            // BC on a GPU without it (b->bc_kind, phones): the blocks are filled aside - the button glyphs below are
+            // drawn into them as for the GPU's own BC - and decoded into texels for the copy (runtime/nvn/bc.h)
+            uint32_t tb = b->bc_kind ? (uint32_t)bc_texel_bytes(b->bc_kind) : 0;
             uint32_t out_row = expand ? l.wb * 4 : row;
-            VkSpan s = vk_transient((uint64_t)out_row * l.hb * l.d, 16);
-            uint8_t *lin = expand ? malloc(sz) : s.ptr;
+            VkSpan s = vk_transient(tb ? (uint64_t)l.w * l.h * l.d * tb : (uint64_t)out_row * l.hb * l.d, 16);
+            uint8_t *lin = expand || tb ? malloc(sz) : s.ptr;
             const uint8_t *src = base + layer * layer_size + l.offset;
             uint64_t q0 = slow_ms ? SDL_GetTicksNS() : 0;
             {
                 Fill f = {.src = src, .dst = lin, .stride = t->stride, .wb = l.wb, .hb = l.hb, .d = l.d, .bpb = fi->bpb,
                           .bhl = l.block_height_log2, .bdl = l.block_depth_log2, .row = row, .linear = linear};
-                if (expand || dumping || (b->glyph_font && lv == 0)) fill_run(&f);  // (read below: RGB expanded, dumped, a font's buttons)
+                if (expand || tb || dumping || (b->glyph_font && lv == 0)) fill_run(&f);  // (read below: RGB expanded, BC decoded, dumped, a font's buttons)
                 else tex_fill(&f, sz);                // (the button icons' check reads only 36 x 36: filled inline)
             }
             if (slow_ms) ut_swz += SDL_GetTicksNS() - q0;
@@ -1474,6 +1498,13 @@ upload:
                 for (uint64_t i = 0; i < n; i++) { o[i * 4] = lin[i * 3]; o[i * 4 + 1] = lin[i * 3 + 1]; o[i * 4 + 2] = lin[i * 3 + 2]; o[i * 4 + 3] = 255; }
                 free(lin);
             }
+            if (tb) {  // BC blocks -> texels
+                uint64_t q1 = slow_ms ? SDL_GetTicksNS() : 0;
+                for (uint32_t z = 0; z < l.d; z++)
+                    bc_decode(b->bc_kind, lin + (uint64_t)z * row * l.hb, l.w, l.h, s.ptr + (uint64_t)z * l.w * l.h * tb);
+                if (slow_ms) ut_astc += SDL_GetTicksNS() - q1;
+                free(lin);
+            }
             uint32_t w = l.w, hh = l.h, d = l.d;
             // the copy stays inside the image's level: a texture allocated at the internal resolution (16:9, render
             // target sized) can still be filled from the CPU - the save slots' screenshots on the title screen. Its
@@ -1481,7 +1512,7 @@ upload:
             // a device loss below 1x after a seed switch.
             if (w > level_w(b, lv)) w = level_w(b, lv);
             if (hh > level_h(b, lv)) hh = level_h(b, lv);
-            VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.wb * fi->bw, .bufferImageHeight = l.hb * fi->bh,
+            VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = tb ? l.w : l.wb * fi->bw, .bufferImageHeight = tb ? l.h : l.hb * fi->bh,
                                     .imageSubresource = {b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : b->aspect, lv,
                                                          b->depth > 1 ? 0 : layer, 1},
                                     .imageExtent = {w, b->base_type == VK_IMAGE_VIEW_TYPE_1D || b->base_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? 1 : hh,
@@ -1621,6 +1652,7 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     if (v && (v->setmask & 4) && !(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))) {
         VkFormat vf = fmt_of(v->format).vf;
         if (vk_format(t->format) == b->format) fmt = vf;  // (fallback images keep their own format)
+        else if (b->bc_kind && bc_kind_of(vf) == b->bc_kind) fmt = (VkFormat)bc_target_format(b->bc_kind, bc_srgb(vf));
     }
     uint32_t lv0 = v && (v->setmask & 1) ? v->base_level : 0;
     uint32_t nlv = v && (v->setmask & 1) && v->num_levels ? v->num_levels : b->levels - (lv0 < b->levels ? lv0 : 0);
