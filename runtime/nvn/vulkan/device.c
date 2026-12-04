@@ -319,6 +319,7 @@ static void create_device(void) {
             dlss_exts = true;
         } else if (ndl) LOG("[dlss] the GPU lacks Vulkan extensions NGX needs: DLSS stays off\n");
     }
+    bool eds_offered = has_ext(ep, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);  // (RADV's epilogs: below)
     free(ep);
     // gl_Layer from vertex shaders (exec.c: passthrough geometry shaders that only pick the layer)
     g_vk.output_layer = have12.shaderOutputLayer && have12.shaderOutputViewportIndex;
@@ -377,6 +378,25 @@ static void create_device(void) {
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
                                            .pNext = &f11};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
+    // RADV from Mesa 26.3 gives a fragment shader that writes depth (or stencil) an epilog when depth (stencil) test
+    // enable is dynamic state - ours is, as core Vulkan 1.3 has it - but sets up the cache those epilogs come from
+    // only when VK_EXT_extended_dynamic_state's feature (or shader objects, pipeline libraries, ...) was enabled: the
+    // shadow pass's first draw called through its null function table inside vkCmdDrawIndexed (radv_bind_ps_epilog >
+    // lookup_ps_epilog > radv_shader_part_cache_get; issue #6, RDNA 2 and 3.5, Mesa 26.3.1). Enabling that feature too
+    // makes RADV set it up; nothing else in RADV reads it. LARECOMP_VK_EDS=1 / 0 overrides.
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
+                                                           .extendedDynamicState = VK_TRUE};
+    {
+        const char *e = getenv("LARECOMP_VK_EDS");
+        bool want = e ? atoi(e) != 0 : g_vk.radv_mesa >= 2603;
+        bool listed = false;
+        for (uint32_t i = 0; i < n_ext; i++) listed |= !strcmp(ext[i], VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+        if (want && eds_offered && n_ext < 32) {
+            if (!listed) ext[n_ext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME;
+            eds.pNext = f.pNext, f.pNext = &eds;
+            LOG("[vk] VK_EXT_extended_dynamic_state enabled%s\n", e ? "" : " (RADV from Mesa 26.3 sets up its fragment shader epilogs with it: issue #6)");
+        }
+    }
 #ifdef VK_KHR_portability_subset
     if (portability) port.pNext = f.pNext, f.pNext = &port;
 #endif
@@ -388,14 +408,12 @@ static void create_device(void) {
     b->textureCompressionBC = h->textureCompressionBC;
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
-    // Depth clamp (issue #3's shadows): not on RADV from Mesa 26.3 - its first depth-clamped draw ended the game (a
-    // null read inside vkCmdDrawIndexed) or hung the GPU there, on RDNA 2 and 3.5 (issue #6; Mesa 26.2 runs it).
+    // Depth clamp (issue #3's shadows). (v1.2.0 left it off on RADV from Mesa 26.3 for issue #6's crash, which came
+    // with the first depth-clamped draw - but that was the shadow pass's depth-writing shader: see eds below.)
     // LARECOMP_DEPTH_CLAMP=1 / 0 overrides.
     {
         const char *e = getenv("LARECOMP_DEPTH_CLAMP");
-        bool want = e ? atoi(e) != 0 : !(g_vk.radv_mesa >= 2603);
-        if (!e && !want && h->depthClamp) LOG("[vk] depth clamp left off on this driver (RADV, Mesa 26.3 and later: issue #6)\n");
-        b->depthClamp = h->depthClamp && want;
+        b->depthClamp = h->depthClamp && (!e || atoi(e) != 0);
         g_vk.depth_clamp = b->depthClamp;
     }
     b->largePoints = h->largePoints;
