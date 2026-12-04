@@ -2916,11 +2916,16 @@ static int preload_count(void) {
 
 // ---- the shipped shader list (runtime/nvn/shader_list.inc, made by tools/shader_list.py)
 // The programs and pipelines of shader records from earlier runs, without the game's code: for each stage, where its
-// code is in the game's own files instead. Metroid Prime Remastered's shader binaries are in its materials - zlib
-// streams inside the zlib-packed MTRL assets of its .pak files, and in MaterialArchive.arc. At the pre-load's start the
-// ones this player's record doesn't have are added to it, their code inflated from the player's files (the romfs
-// folder) and checked against the program's hash, so the pre-load builds them too: a first visit
-// anywhere the list covers draws at once, with no pop-in and no build hitch. Once per list (cache/shader_list.done
+// code is in the game's own files instead. Super Mario 3D World + Bowser's Fury keeps every shader binary in Yaz0
+// archives (.szs): ShaderData/ (materials, lighting, post effects), EffectData/ (particles), SystemData/AglResource.szs
+// and LayoutData/ - a location of kind 2 (or 3: a plain file) -, and a few in main's read-only data (kind 4: read from
+// the loaded module). (Kinds 0 and 1, zlib streams in Metroid Prime Remastered's .pak / .arc files, stay from
+// PrimeRecomp.) At the pre-load's start the programs this player's record doesn't have are added to it, their code
+// read from the player's files (the romfs folder) and checked against the program's hash, so the pre-load builds them
+// too: a first visit anywhere the list covers draws at once, with no pop-in and no build hitch (v1.2.2, a first start
+// on an empty cache: 1787 programs and 3426 pipelines in 4 s on an RTX 5090, 27 s on a Radeon iGPU with AMD's driver;
+// World 1's map and 1-1 and Lake Lapcat then built nothing). Compute shaders aren't in it (Bowser's Fury has a couple:
+// built at their first dispatch). Once per list (cache/shader_list.done
 // holds its hash). Pipelines are made this device's: depth / stencil and vertex formats as draw_ picks them here (an
 // AMD GPU, the Steam Deck's, has no D24S8: the list's pipelines come from an NVIDIA one), and each with an 8-bit sRGB
 // or 16-bit float target also gets its twin with the other one (HDR on or off: textures.c hdr_target). A program with
@@ -3016,6 +3021,10 @@ static void shader_list_seed(void) {
         free(t);
         LOG("[shader] shader list from %s\n", getenv("LARECOMP_SHADER_LIST"));
     }
+    if (!text && !shader_list_b64[0]) {
+        LOG("[shader] shipped shader list: none in this build\n");
+        return;
+    }
     uint8_t *z = b64_decode(text ? text : shader_list_b64, &zn), *b = z ? rt_inflate(z, zn, &n) : NULL;
     free(z), free(text);
     ListHdr lh;
@@ -3075,10 +3084,38 @@ static void shader_list_seed(void) {
     uint8_t *outer = NULL, *inner = NULL;
     size_t outer_n = 0, inner_n = 0;
     const ListLoc *outer_of = NULL, *inner_of = NULL;
+    uint8_t *mod = NULL;  // (kind 4: an exefs module's image, read while it isn't loaded)
+    size_t mod_n = 0;
+    int mod_of = -1;
     uint64_t inflated = 0;
     for (int i = 0; i < nrefs; i++) {
         const ListLoc *L = refs[i].loc;
         if (L->file >= lh.nfiles) continue;
+        ListProg *p = &lp[refs[i].prog];
+        uint32_t len = p->r.len[refs[i].stage];
+        if (L->kind == 4) {  // (3D World: in a module - main's read-only data, where the game keeps a few)
+            const uint8_t *img = NULL;
+            size_t img_n = 0;
+            for (int k = 0; k < g_nmodules; k++)
+                if (!strcmp(g_modules[k].name, files[L->file])) img = (const uint8_t *)(uintptr_t)g_modules[k].base, img_n = g_modules[k].size;
+            if (!img) {  // not loaded yet (the start screen is up): the exefs file's image, laid out the same
+                if (mod_of != (int)L->file) {
+                    free(mod), mod = NULL, mod_n = 0, mod_of = L->file;
+                    char path[300];
+                    snprintf(path, sizeof path, "../exefs/%s", files[L->file]);
+                    int64_t fsz = game_files_size(gf, path);
+                    uint8_t *raw = fsz > 0x100 ? malloc((size_t)fsz) : NULL;
+                    if (raw && game_files_read(gf, path, 0, raw, (uint64_t)fsz)) mod = loader_nso_image(raw, (size_t)fsz, &mod_n);
+                    free(raw);
+                }
+                img = mod, img_n = mod_n;
+            }
+            if (img && L->code_off <= img_n && len <= img_n - L->code_off && len > 0x80) {
+                p->code[refs[i].stage] = malloc(len);
+                memcpy(p->code[refs[i].stage], img + L->code_off, len);
+            }
+            continue;
+        }
         if (!outer_of || outer_of->file != L->file || outer_of->outer_off != L->outer_off || outer_of->kind != L->kind) {
             free(outer), free(inner);
             outer = inner = NULL, outer_n = inner_n = 0, outer_of = L, inner_of = NULL;
@@ -3086,24 +3123,28 @@ static void shader_list_seed(void) {
             uint8_t *raw = fsz > 0x20 ? malloc((size_t)fsz) : NULL;
             if (raw && game_files_read(gf, files[L->file], L->kind == 1 ? L->outer_off : 0, raw, (uint64_t)fsz)) {
                 if (L->kind == 1) outer = rt_inflate(raw + 0x20, (size_t)fsz - 0x20, &outer_n), free(raw);  // (RFRM > MTRL)
+                else if (L->kind == 2) outer = rt_yaz0(raw, (size_t)fsz, &outer_n), free(raw);        // (a .szs)
                 else outer = raw, outer_n = (size_t)fsz;
                 inflated += outer_n;
             } else free(raw);
         }
         if (!outer) continue;
-        if (!inner_of || inner_of->inner_off != L->inner_off) {
-            free(inner);
-            inner = L->inner_off < outer_n ? rt_inflate(outer + L->inner_off, outer_n - L->inner_off, &inner_n) : NULL;
-            inner_of = L;
+        const uint8_t *data = outer;  // kinds 2 and 3 (3D World): the code right in the file's data
+        size_t data_n = outer_n;
+        if (L->kind < 2) {            // 0 and 1 (Metroid Prime Remastered): in a zlib stream inside it
+            if (!inner_of || inner_of->inner_off != L->inner_off) {
+                free(inner);
+                inner = L->inner_off < outer_n ? rt_inflate(outer + L->inner_off, outer_n - L->inner_off, &inner_n) : NULL;
+                inner_of = L;
+            }
+            data = inner, data_n = inner_n;
         }
-        ListProg *p = &lp[refs[i].prog];
-        uint32_t len = p->r.len[refs[i].stage];
-        if (inner && L->code_off <= inner_n && len <= inner_n - L->code_off && len > 0x80) {
+        if (data && L->code_off <= data_n && len <= data_n - L->code_off && len > 0x80) {
             p->code[refs[i].stage] = malloc(len);
-            memcpy(p->code[refs[i].stage], inner + L->code_off, len);
+            memcpy(p->code[refs[i].stage], data + L->code_off, len);
         }
     }
-    free(outer), free(inner), free(refs);
+    free(outer), free(inner), free(mod), free(refs);
     // each program whose code was all found and has its hash: into the record, then the pipelines of those it has
     int added = 0, missing = 0, pipes_added = 0, pipes_skipped = 0;
     for (uint32_t i = 0; i < lh.nprogs; i++) {
@@ -6311,9 +6352,9 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     TexBackend *b = vk_tex(t, false);  // prior CPU contents uploaded first
     renderer_mark_gpu_owned(t);
     if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return;
-    if (b->astc_bw) {  // (blocks would need the CPU decode: not seen in the game yet)
+    if (b->astc_bw || b->bc_kind) {  // (blocks would need the CPU decode: not seen in the game yet)
         static int nlog;
-        if (nlog++ < 5) LOG("[vk] buffer -> ASTC texture copy skipped (%ux%u)\n", t->width, t->height);
+        if (nlog++ < 5) LOG("[vk] buffer -> %s texture copy skipped (%ux%u)\n", b->bc_kind ? "BC" : "ASTC", t->width, t->height);
         return;
     }
     bool array = b->layers > 1 && b->depth == 1;

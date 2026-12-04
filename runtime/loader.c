@@ -49,6 +49,27 @@ static uint8_t *read_file(const char *path, size_t *len) {
     return p;
 }
 
+uint8_t *loader_nso_image(const uint8_t *raw, size_t len, size_t *size) {
+    if (len < 0x100 || memcmp(raw, "NSO0", 4)) return NULL;
+    uint32_t flags = *(const uint32_t *)(raw + 0xC);
+    uint32_t seg[3][3];  // file_off, mem_off, size
+    for (int i = 0; i < 3; i++) memcpy(seg[i], raw + 0x10 + i * 0x10, 12);
+    size_t n = (size_t)seg[2][1] + seg[2][2];
+    uint8_t *img = calloc(1, n ? n : 1);
+    for (int i = 0; img && i < 3; i++) {
+        uint32_t csize = *(const uint32_t *)(raw + 0x60 + i * 4);
+        size_t in = flags & (1 << i) ? csize : seg[i][2];
+        if ((uint64_t)seg[i][1] + seg[i][2] > n || (uint64_t)seg[i][0] + in > len) goto bad;
+        if (!(flags & (1 << i))) memcpy(img + seg[i][1], raw + seg[i][0], seg[i][2]);
+        else if (lz4_decompress(raw + seg[i][0], csize, img + seg[i][1], seg[i][2]) != seg[i][2]) goto bad;
+    }
+    *size = n;
+    return img;
+bad:
+    free(img);
+    return NULL;
+}
+
 static void load_nso(Module *m, const char *path, uint64_t base) {
     size_t len;
     uint8_t *raw = read_file(path, &len);

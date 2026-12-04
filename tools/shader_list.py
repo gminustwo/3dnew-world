@@ -5,24 +5,31 @@
 
 A shader record (cache/shaders.bin, runtime/nvn/vulkan/exec.c) holds the inputs of every program translated in a
 player's runs - each stage's code as the game had it, and the shader keys - and every pipeline built for one. The list
-keeps all of that but the code: for each stage, where its code is in the game's own files instead. Metroid Prime
-Remastered's shaders are in its materials: each MTRL asset in a .pak (RFRM > MTRL form, zlib from 0x20) holds zlib
-streams with the shader binaries in them (an NVN header, 78 56 34 12, before each), and MaterialArchive.arc holds such
-streams as they are. The runtime inflates the streams the list names from the player's files, takes the code, and
-checks it against the program's hash (its ckey: keys and code), so another version of the game file just finds
-nothing. No code of the game's is in the list: the program records (keys, lengths, ckey), the locations, and the
+keeps all of that but the code: for each stage, where its code is in the game's own files instead (an NVN header,
+78 56 34 12, before each shader binary). Super Mario 3D World + Bowser's Fury keeps them in Yaz0 archives (.szs):
+ShaderData/ (materials, lighting, post effects), EffectData/ (particles), SystemData/AglResource.szs, LayoutData/; a
+few in plain .bin files (SystemData/primitive_drawer_*), and a few dozen in the program itself (main's read-only data:
+menus, wipes - the runtime reads those from the loaded module). ObjectData/ and SoundData/ have none (v1.2.2: every
+model archive looked at) and are skipped (--skip). Metroid Prime Remastered's are in zlib streams inside its .pak / .arc
+files (kinds 0 and 1, from PrimeRecomp). The runtime reads the files the list names from the player's own, takes the
+code, and checks it against the program's hash (its ckey: keys and code), so another version of the game file just
+finds nothing. No code of the game's is in the list: the program records (keys, lengths, ckey), the locations, and the
 pipeline records (render state: formats, vertex layout, blend).
 
 List format (little-endian; zlib, then base64 in the .inc):
   u32 magic "PRSL", version, key_size, prog_size, pipe_size, nfiles, nprogs, npipes
   nfiles x { u16 length, the file's romfs path (UTF-8) }
   nprogs x { prog_size bytes: the program's record; for each of its stages a location:
-             u16 file, u16 kind (1: an MTRL asset at outer_off, outer_size bytes; 0: the stream right in the file),
-             u32 outer_size, u64 outer_off, u32 inner_off (the zlib stream: in the asset's data, or in the file),
-             u32 code_off (where the stage's code starts in that stream's data) }
+             u16 file, u16 kind (2: a Yaz0 file, 3: a plain file - the code at code_off in its data; 1: an MTRL asset
+             at outer_off, outer_size bytes, 0: a zlib stream right in the file - the code at code_off in the stream
+             inner_off points at; 4: a module of the exefs, "file" its name - the code at code_off from where it is
+             loaded), u32 outer_size, u64 outer_off, u32 inner_off, u32 code_off }
   npipes x { pipe_size bytes: the pipeline's record }
 """
 import argparse, base64, collections, hashlib, os, struct, sys, zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nso  # noqa: E402 (tools/nso.py: an exefs module's memory image)
 
 REC_MAGIC, REC_VERSION = 0x31435250, 1
 LIST_MAGIC, LIST_VERSION = 0x4C535250, 1
@@ -67,6 +74,39 @@ def canon_pipe(p):
     return bytes(p)
 
 
+def yaz0(d):
+    """a Yaz0 file's data (Nintendo's LZ77), None if it isn't one"""
+    if d[:4] != b"Yaz0":
+        return None
+    n = struct.unpack_from(">I", d, 4)[0]
+    out, i, o, ln = bytearray(n), 16, 0, len(d)
+    while o < n and i < ln:
+        flags = d[i]
+        i += 1
+        for bit in range(8):
+            if o >= n or i >= ln:
+                break
+            if flags & (0x80 >> bit):
+                out[o] = d[i]
+                o, i = o + 1, i + 1
+                continue
+            b1, b2 = d[i], d[i + 1]
+            i += 2
+            dist, cnt = ((b1 & 0xF) << 8 | b2) + 1, b1 >> 4
+            if cnt == 0:
+                cnt, i = d[i] + 0x12, i + 1
+            else:
+                cnt += 2
+            s = o - dist
+            if dist >= cnt:
+                out[o:o + cnt] = out[s:s + cnt]
+            else:
+                for k in range(cnt):
+                    out[o + k] = out[s + k]
+            o += cnt
+    return bytes(out)
+
+
 def inner_streams(buf):
     """every zlib stream in buf that unpacks cleanly: (offset, data)"""
     out, pos = [], 0
@@ -92,8 +132,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--romfs", required=True)
     ap.add_argument("-o", default=os.path.join(os.path.dirname(__file__), "..", "runtime", "nvn", "shader_list.inc"))
+    ap.add_argument("--skip", default="ObjectData,SoundData", help="romfs folders with no shader binaries")
+    ap.add_argument("--exefs", help="the exefs folder (default: next to --romfs)")
     ap.add_argument("records", nargs="+")
     a = ap.parse_args()
+    skip = {s for s in a.skip.split(",") if s}
 
     # the programs and pipelines of every record (once each)
     key_size = prog_size = pipe_size = None
@@ -103,7 +146,8 @@ def main():
         if key_size is None:
             key_size, pipe_size = ks, ps
         elif (ks, ps) != (key_size, pipe_size):
-            sys.exit("%s: another build's layout" % r)
+            print("%s: another build's layout - skipped" % r)
+            continue
         n0, l0 = len(progs), len(pipes)
         for rec, code in pr:
             ckey = rec[:8]
@@ -128,11 +172,31 @@ def main():
                 where[data[p + 0x30:p + 0x70]].append((fi, kind, outer_off, outer_size, inner_off, p, data))
                 p = data.find(NVN_HDR, p + 4)
 
-    for root, _, fs in sorted(os.walk(a.romfs)):
+    exefs = a.exefs or os.path.join(os.path.dirname(os.path.abspath(a.romfs)), "exefs")
+    for m in sorted(os.listdir(exefs)) if os.path.isdir(exefs) else []:
+        if "." in m or m == "rtld":  # (rtld isn't loaded as a module)
+            continue
+        try:
+            img = bytes(nso.Nso(os.path.join(exefs, m)).image)
+        except Exception:
+            continue
+        if NVN_HDR in img:
+            files.append(m)
+            index(len(files) - 1, 4, 0, 0, [(0, img)])
+
+    for root, dirs, fs in sorted(os.walk(a.romfs)):
+        if os.path.relpath(root, a.romfs) == ".":
+            dirs[:] = [d for d in dirs if d not in skip]
         for f in sorted(fs):
             full = os.path.join(root, f)
             rel = os.path.relpath(full, a.romfs).replace(os.sep, "/")
-            if f.endswith(".arc"):
+            if f.endswith(".szs") or f.endswith(".bin"):  # (3D World: kinds 2 and 3)
+                raw = open(full, "rb").read()
+                data = yaz0(raw) if f.endswith(".szs") else raw
+                if data and NVN_HDR in data:
+                    files.append(rel)
+                    index(len(files) - 1, 2 if f.endswith(".szs") else 3, 0, 0, [(0, data)])
+            elif f.endswith(".arc"):
                 files.append(rel)
                 index(len(files) - 1, 0, 0, 0, inner_streams(open(full, "rb").read()))
             elif f.endswith(".pak"):

@@ -58,7 +58,7 @@ typedef struct {
     hsock s;
     int64_t rcv_timeout_ms, snd_timeout_ms;  // 0: none
     // what it did, for the log (its close writes it; players attach the log: the first half of each address only)
-    uint16_t port;
+    uint16_t port, asked;  // (asked: the port the game bound, when a stand-in serves it - see hn_bind)
     int sent, recvd, send_errs, last_send_err;
     Peer4 to[4], from[4];
 } HSock;
@@ -238,20 +238,57 @@ static void peers_str(const Peer4 *t, char *out, size_t n) {
 }
 static int verbose(void) { return ENV("LARECOMP_LOG_NET") ? 1 : 0; }
 
+// Ports Windows keeps for itself: with Hyper-V, WSL or Docker it reserves blocks of ports (netsh int ipv4 show
+// excludedportrange), and binding one fails with "access denied". The game picks its peer-to-peer port at random and
+// binds it more than once (its NAT check, then its session, on the same port): a reserved one failed its Online Play
+// (2618-0201). Such a port gets a stand-in - a free port the system picks, the same one each time the game asks for
+// that port again - and the game keeps seeing the port it asked for.
+static struct { uint16_t asked, got; } g_alias[16];
+static int g_nalias;
+static uint16_t alias_of(uint16_t asked) {  // (g_hl held)
+    for (int i = 0; i < g_nalias; i++)
+        if (g_alias[i].asked == asked) return g_alias[i].got;
+    return 0;
+}
+
 int hn_bind(int fd, uint32_t ip, uint16_t port) {
     HSock *h = get(fd);
     if (!h) return -X_EBADF;
     struct sockaddr_in a;
-    to_host(&a, ip, port);
-    int r = bind(h->s, (struct sockaddr *)&a, sizeof a) ? -last_err() : 0;
+    uint16_t stand_in = port ? alias_of(port) : 0, use = stand_in ? stand_in : port;
+    to_host(&a, ip, use);
+    // (LARECOMP_NET_STANDIN_TEST=1, development: every port the game asks for taken as reserved)
+    int r = ENV("LARECOMP_NET_STANDIN_TEST") && port >= 1024 && !stand_in ? -X_EACCES
+          : bind(h->s, (struct sockaddr *)&a, sizeof a) ? -last_err() : 0;
+    if (r == -X_EACCES && port >= 1024 && !stand_in) {  // (a reserved port: a free one stands in)
+        to_host(&a, ip, 0);
+        r = bind(h->s, (struct sockaddr *)&a, sizeof a) ? -last_err() : 0;
+        stand_in = 1;
+    } else if (r && stand_in) {  // (its stand-in is taken now: another free one)
+        to_host(&a, ip, 0);
+        r = bind(h->s, (struct sockaddr *)&a, sizeof a) ? -last_err() : 0;
+    }
     if (!r) {
         struct sockaddr_in b;
         socklen_t bl = sizeof b;
         if (!getsockname(h->s, (struct sockaddr *)&b, &bl)) h->port = ntohs(b.sin_port);
+        if (stand_in) {
+            h->asked = port;
+            int i = 0;
+            while (i < g_nalias && g_alias[i].asked != port) i++;
+            if (i == g_nalias && g_nalias < 16) g_nalias++;
+            if (i < 16) g_alias[i].asked = port, g_alias[i].got = h->port;
+        }
     }
     put();
     static int nlog;
-    if (nlog++ < 24) LOG("[net] internet socket %d on port %u%s%s\n", fd, port, ip ? " (one address)" : "", r ? " - failed" : "");
+    if (nlog++ < 24) {
+        if (!r && h->asked)
+            LOG("[net] internet socket %d on port %u (port %u is reserved by Windows - Hyper-V, WSL or Docker - so %u stands in)\n",
+                fd, port, port, h->port);
+        else LOG("[net] internet socket %d on port %u%s%s\n", fd, port, ip ? " (one address)" : "", r ? " - failed" : "");
+    }
+    if (r) LOG("[net] internet socket %d: port %u refused (errno %d)\n", fd, port, -r);
     return r;
 }
 
@@ -541,8 +578,10 @@ int hn_sockname(int fd, bool peer, uint32_t *ip, uint16_t *port) {
     socklen_t n = sizeof a;
     memset(&a, 0, sizeof a);
     int r = (peer ? getpeername(h->s, (struct sockaddr *)&a, &n) : getsockname(h->s, (struct sockaddr *)&a, &n)) ? -last_err() : 0;
+    uint16_t asked = peer ? 0 : h->asked;
     put();
     if (!r) sa_from_host(&a, ip, port);
+    if (!r && asked && port) *port = asked;  // (the port the game asked for, not its stand-in)
     return r;
 }
 
