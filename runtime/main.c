@@ -13,6 +13,7 @@
 #include "launcher_cli.h"
 #include <signal.h>
 #include "settings.h"
+#include "sysinfo.h"
 #include "hle.h"
 #include "kernel.h"
 
@@ -237,6 +238,7 @@ int main(int argc, char **argv) {
     const char *arch = "x86-64";
 #endif
     LOG("[version] 3DWorldRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
+    sysinfo_log();
 #ifdef __ANDROID__
     if (!g_guest_reserved) {  // (no re-exec here: what took the range, then out)
         FILE *m = fopen("/proc/self/maps", "r");
