@@ -119,7 +119,7 @@ static bool nup_open(Nup *n, const char *path, char *why, size_t why_size) {
     if (!n->f) FAIL("The .nup file can't be opened (%s).", strerror(errno));
     uint8_t sb[0x80];
     if (fread(sb, 1, sizeof sb, n->f) != sizeof sb || memcmp(sb, "NUP", 3)) FAIL("This isn't a .nup file.");
-    if (sb[3] != 1) FAIL("This .nup file is of a newer format version (%u) than 3DWorldRecomp reads (1).", sb[3]);
+    if (sb[3] != 1) FAIL("This .nup file is of a newer format version (%u) than 3DNewWorld reads (1).", sb[3]);
     uint16_t header_size = u16(sb + 4);
     uint64_t toc_off = u64(sb + 8);
     n->toc_size = u64(sb + 0x10);
@@ -158,7 +158,7 @@ static bool nup_open(Nup *n, const char *path, char *why, size_t why_size) {
         k->version = u32(p + 0x14), k->kind = p[0x18], k->flags = p[0x19];
         if (k->kind >= 5 || (k->flags & ~1u) || k->root >= n->ndirs || (k->exefs != NONE && k->exefs >= n->ndirs) ||
             (k->romfs != NONE && k->romfs >= n->ndirs))
-            FAIL("This .nup file holds a package of a kind 3DWorldRecomp doesn't know.");
+            FAIL("This .nup file holds a package of a kind 3DNewWorld doesn't know.");
     }
     return true;
 }
@@ -372,7 +372,7 @@ bool nup_unpack(const char *path, const char *dest, void (*progress)(uint64_t, u
     }
     if (pick < 0) {
         snprintf(why, why_size, "This .nup file holds no version of Super Mario 3D World + Bowser's Fury that "
-                                "3DWorldRecomp runs (1.0.0 or 1.2.2).");
+                                "3DNewWorld runs (1.0.0 or 1.2.2).");
         nup_close(&n);
         return false;
     }

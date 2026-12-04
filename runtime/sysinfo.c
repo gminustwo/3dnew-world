@@ -87,7 +87,7 @@ static int jex(JNIEnv *env) {
 }
 
 // ApplicationExitInfo (Android 11+) for this app's last process: why it ended. Logged here, and added to the end of
-// 3dworldrecomp.previous.log when it is that session's (its time at or after the log's last write), so the log a
+// 3dnewworld.previous.log when it is that session's (its time at or after the log's last write), so the log a
 // player attaches says it.
 static void last_exit(void) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -138,7 +138,7 @@ static void last_exit(void) {
              r >= 0 && r < (int)(sizeof why / sizeof *why) ? why[r] : "reason ?", sig, d, kb / 1048576.0,
              im <= 100 ? "in the foreground" : im <= 230 ? "visible" : "in the background");
     LOG("[last session] %s", line);
-    const char *lp = plat_log_path();  // (.../3dworldrecomp.log -> .../3dworldrecomp.previous.log)
+    const char *lp = plat_log_path();  // (.../3dnewworld.log -> .../3dnewworld.previous.log)
     size_t n = lp ? strlen(lp) : 0;
     if (n < 4 || strcmp(lp + n - 4, ".log")) goto out;
     char prev[1100];

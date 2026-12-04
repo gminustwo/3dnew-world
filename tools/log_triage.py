@@ -233,11 +233,11 @@ def summarize(r):
 def render(entries, total):
     """entries: newest first, (source description, parse result or error string)"""
     out = [MARKER,
-           "This is an automatic summary of the 3DWorldRecomp log files attached to this issue. It only reads the logs, "
+           "This is an automatic summary of the 3DNewWorld log files attached to this issue. It only reads the logs, "
            "so a person will still look at the details.",
            "",
-           "For a new report, please attach `3dworldrecomp.log` from the folder that holds 3DWorldRecomp's `save` folder (it "
-           "always holds the latest run; `3dworldrecomp.previous.log` there is the run before)."]
+           "For a new report, please attach `3dnewworld.log` (`3dworldrecomp.log` before v1.3.1) from the folder that holds 3DNewWorld's `save` folder (it "
+           "always holds the latest run; `3dnewworld.previous.log` there is the run before)."]
     for k, (src, r) in enumerate(entries):
         out += ["", f"#### {'Newest log' if k == 0 else 'Earlier log'}: {src}"]
         out.append(summarize(r) if isinstance(r, dict) else f"- Could not read this log: {clean(r, 120)}")
@@ -297,7 +297,7 @@ def attachments(text):
     seen, out = set(), []
     for u in ATTACH_RE.findall(text or ""):
         name = urllib.parse.unquote(u.rsplit("/", 1)[1]).lower()
-        if name.startswith("3dworldrecomp") and name.endswith((".log", ".txt")) and u not in seen:
+        if name.startswith(("3dnewworld", "3dworldrecomp")) and name.endswith((".log", ".txt")) and u not in seen:
             seen.add(u)
             out.append(u)
     return out

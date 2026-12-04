@@ -208,7 +208,7 @@ int nx_https(const char *method, const char *url, const char *headers, const cha
         size_t cap = 1024 + (headers ? strlen(headers) : 0) + body_len + strlen(url);
         char *req = malloc(cap);
         if (!req) goto done;
-        int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: 3DWorldRecomp\r\nAccept: application/json\r\n"
+        int n = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: 3DNewWorld\r\nAccept: application/json\r\n"
                                    "Connection: close\r\n%s",
                          method, path, host, headers ? headers : "");
         if (body) n += snprintf(req + n, cap - (size_t)n, "Content-Length: %zu\r\n", body_len);

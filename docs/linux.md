@@ -1,46 +1,46 @@
-# 3DWorldRecomp on Linux (x86-64, aarch64)
+# 3DNewWorld on Linux (x86-64, aarch64)
 
 Status: **x86-64 builds and runs.** The x86-64 AppImage (`make appimage`) was tested in WSL2 (Ubuntu 24.04) on Mesa's
 software renderer (llvmpipe): the start screen, a full setup from the game files (game code generated and compiled
 in 106 s on 32 threads), the title screen and a loaded save in Chozo Ruins. v0.0.2 ran on a Steam Deck at about 25
 fps; v0.0.3 removes the Linux-only costs found behind that (below) and adds Steam Deck presets. Other real GPUs
-(Intel ANV, NVIDIA) haven't been tried yet. aarch64 isn't built for 3DWorldRecomp yet.
+(Intel ANV, NVIDIA) haven't been tried yet. aarch64 isn't built for 3DNewWorld yet.
 
 ## Steam Deck
 The Steam Deck runs the x86-64 AppImage (current SteamOS has a newer glibc than the 2.35 it needs, RADV, and an AVX2
 CPU). Set it up once in Desktop Mode; play it from Game Mode afterwards:
 
-1. In Desktop Mode, copy `3DWorldRecomp-<version>-linux-x86_64.AppImage` somewhere in your home folder (e.g.
-   `~/Games/3DWorldRecomp/`). In Dolphin: right-click it -> Properties -> Permissions -> "Is executable" (or
+1. In Desktop Mode, copy `3DNewWorld-<version>-linux-x86_64.AppImage` somewhere in your home folder (e.g.
+   `~/Games/3DNewWorld/`). In Dolphin: right-click it -> Properties -> Permissions -> "Is executable" (or
    `chmod +x` in Konsole).
 2. Copy your own game files (the folder holding `exefs` and `romfs`) onto the Deck or its SD card.
 3. Start the AppImage. On the start screen pick that folder under Game files folder, then **Set up game files**. It
-   copies the game files to `~/.local/share/3dworldrecomp` (about 8 GB on the internal drive) and recompiles the
+   copies the game files to `~/.local/share/3dnewworld` (about 8 GB on the internal drive) and recompiles the
    game for the Deck; that takes several minutes. Your copied game files can be deleted afterwards.
 4. Add it to Steam: Steam (desktop) -> Games -> Add a Non-Steam Game to My Library -> Browse, set the file type to
    "All Files", pick the AppImage. It then shows up in Game Mode.
 5. In Game Mode the Deck's controls arrive as Steam's Xbox controller: A confirms in menus, and in play the bottom
-   button (A) jumps, as on a Switch. The 3DWorldRecomp menu opens with L3+R3 (press both sticks).
-6. Gyro aiming uses the Deck's own gyro, Steam Input or not: Steam's Xbox controller has none, so 3DWorldRecomp reads
+   button (A) jumps, as on a Switch. The 3DNewWorld menu opens with L3+R3 (press both sticks).
+6. Gyro aiming uses the Deck's own gyro, Steam Input or not: Steam's Xbox controller has none, so 3DNewWorld reads
    the Deck's controller directly for its motion only (read-only: Steam Input and your layout stay in charge of the
    buttons and sticks). Pick it in the game: pause, Options -> Controls -> Control Scheme -> Hybrid (sticks, aiming
-   by motion) or Pointer. The 3DWorldRecomp menu's Gameplay tab says "the Steam Deck's own gyro" when it's in use; a
+   by motion) or Pointer. The 3DNewWorld menu's Gameplay tab says "the Steam Deck's own gyro" when it's in use; a
    controller with a gyro of its own (DualSense, Switch Pro, Steam Controller...) takes over while it's the one in
    use, through Steam Input too (its own gyro is read the same way).
 
-To keep those 8 GB on the SD card instead, move `~/.local/share/3dworldrecomp` there before the setup and leave a
-link in its place (`ln -s /run/media/deck/<card name>/3dworldrecomp ~/.local/share/3dworldrecomp`). The folder picker is a
+To keep those 8 GB on the SD card instead, move `~/.local/share/3dnewworld` there before the setup and leave a
+link in its place (`ln -s /run/media/deck/<card name>/3dnewworld ~/.local/share/3dnewworld`). The folder picker is a
 desktop file dialog, which is why the setup is done in Desktop Mode. The log is
-`~/.local/share/3dworldrecomp/3dworldrecomp.log`: attach it to bug reports.
+`~/.local/share/3dnewworld/3dnewworld.log`: attach it to bug reports.
 
 ### Performance on the Deck
-On its first start on a Deck (no `3dworldrecomp.ini` yet) 3DWorldRecomp picks its **steady 30 fps** preset: 30 fps at
+On its first start on a Deck (no `3dnewworld.ini` yet) 3DNewWorld picks its **steady 30 fps** preset: 30 fps at
 full game speed, rendered at 1280 x 720, 4x texture filtering, no anti-aliasing. The Video tab has both presets
 under "Steam Deck": **Preset: steady 30 fps** and **Preset: 60 fps** (960 x 540 scaled up with AMD FSR 1, 2x
 filtering). Either can be changed afterwards like any option.
 
 Video -> **Show FPS** shows the frame rate and, below it, what a frame takes in milliseconds: GAME (the game's world
-update), RENDER (the game's drawing and 3DWorldRecomp's translation of it to Vulkan, on the CPU) and GPU. The largest is
+update), RENDER (the game's drawing and 3DNewWorld's translation of it to Vulkan, on the CPU) and GPU. The largest is
 the limit: a lower internal resolution helps only when GPU is the largest. The log has the same figures every two
 seconds (`per frame: game ... render ... gpu ... ms` on the `[vk] t=` lines).
 
@@ -63,18 +63,18 @@ Windows. On the Deck's frigate: the render thread's time per frame 15.2 -> 8.4 m
 `LARECOMP_NO_DMABUF=1` / `LARECOMP_NO_WRITE_WATCH=1` turn them off.
 
 ## Running the AppImage
-    chmod +x 3DWorldRecomp-<version>-linux-x86_64.AppImage
-    ./3DWorldRecomp-<version>-linux-x86_64.AppImage
+    chmod +x 3DNewWorld-<version>-linux-x86_64.AppImage
+    ./3DNewWorld-<version>-linux-x86_64.AppImage
 
 Needs: a distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, ...), a Vulkan 1.3 driver
 (Mesa RADV / ANV / NVK / Turnip / Asahi Honeykrisp, or NVIDIA's), and on x86-64 a CPU with SSE4.2 (2008 or newer;
 with AVX2, 2013 or newer, the game code is built to run faster).
 The start screen asks for the folder with your own game files and sets them up.
 
-Everything the app writes lives in `~/.local/share/3dworldrecomp` (`$XDG_DATA_HOME/3dworldrecomp`): game files (`extracted/`),
-saves, settings (`3dworldrecomp.ini`), shader caches, imported fonts. Started without a terminal the log is
-`~/.local/share/3dworldrecomp/3dworldrecomp.log` (from a terminal it prints there instead; the run before is
-`3dworldrecomp.previous.log`). `LARECOMP_DATA_ROOT=<dir>` uses another folder.
+Everything the app writes lives in `~/.local/share/3dnewworld` (`$XDG_DATA_HOME/3dnewworld`): game files (`extracted/`),
+saves, settings (`3dnewworld.ini`), shader caches, imported fonts. Started without a terminal the log is
+`~/.local/share/3dnewworld/3dnewworld.log` (from a terminal it prints there instead; the run before is
+`3dnewworld.previous.log`). `LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 Controllers work as on the other systems (SDL3's gamepad support, bundled): Xbox, PlayStation (DualShock 4,
 DualSense), Switch Pro / Joy-Con, 8BitDo and other pads through the kernel's drivers, plugged in or paired while the
@@ -84,7 +84,7 @@ them the controller still works through the kernel driver. Started from Steam wi
 Steam's virtual Xbox controller (its A confirms in menus).
 
 If the AppImage won't start with a FUSE error, install your distribution's `fuse3` package (the AppImage runtime
-needs `fusermount3`), or run it as `./3DWorldRecomp-...-linux-x86_64.AppImage --appimage-extract-and-run`.
+needs `fusermount3`), or run it as `./3DNewWorld-...-linux-x86_64.AppImage --appimage-extract-and-run`.
 
 ## Building from source
 Ubuntu / Debian packages (other distributions: the same libraries under their names; SDL3 3.2 or newer):
@@ -100,7 +100,7 @@ Then from the repo root:
     make -j         # -> build/3dworldrecomp and the game code library build/3dwgame.so
 
 Run `./build/3dworldrecomp` from the repo root: with `extracted/` in the starting folder it uses that folder for
-everything (dev mode) instead of `~/.local/share/3dworldrecomp`.
+everything (dev mode) instead of `~/.local/share/3dnewworld`.
 
 `ARCH` picks the target, separately from the OS: the generated code differs per arch (aarch64 runs the guest's
 FP/SIMD as inline asm, like Apple Silicon; x86-64 lowers it to C with `-march=x86-64-v3`, like Windows). `make gen`
@@ -111,7 +111,7 @@ keeps its own `generated-aarch64/` and `build/aarch64/`. Distributions that name
 ## AppImages
 Needs podman, and for aarch64 QEMU user emulation with binfmt (`sudo apt install podman qemu-user qemu-user-binfmt`).
 
-    make appimage                # this machine's arch -> build/dist/3DWorldRecomp-<version>-linux-<arch>.AppImage
+    make appimage                # this machine's arch -> build/dist/3DNewWorld-<version>-linux-<arch>.AppImage
     make appimage ARCH=aarch64   # cross-compiled from x86-64 (natively on an arm64 machine, below)
     make appimages               # both
 
@@ -128,7 +128,7 @@ game code goes in: the start screen's setup generates and compiles it on the pla
 From Windows, the same works inside WSL2 (Ubuntu with `podman` installed; build from a copy of the checkout on the
 WSL file system, not under `/mnt`).
 
-The AppImage holds `3dworldrecomp`, `3dwgen/`, `zig/`, the start screen font and the bundled libraries (SDL3,
+The AppImage holds `3dnewworld`, `3dwgen/`, `zig/`, the start screen font and the bundled libraries (SDL3,
 FFmpeg, shaderc). Not bundled: glibc, libstdc++, the Vulkan loader and the GPU drivers (always the system's). No game
 files or fonts.
 
@@ -155,14 +155,14 @@ The aarch64 AppImage is experimental: built on x86-64, only its start screen has
    `deviceName`, `driverName` and `driverInfo`.
 3. **What happened**: start screen? extraction? in game? where it stopped, any visual problems (screenshots help).
    With a controller: its model, and whether it works (the log names it: `[input] gamepad: ...`).
-4. **The log**: `~/.local/share/3dworldrecomp/3dworldrecomp.log` (or the terminal output when started from a terminal).
+4. **The log**: `~/.local/share/3dnewworld/3dnewworld.log` (or the terminal output when started from a terminal).
    A crash writes `*** signal ...` and a backtrace there; attach the whole file.
 5. **A crash backtrace with gdb** when the log's isn't enough:
 
-       ./3DWorldRecomp-<version>-linux-aarch64.AppImage --appimage-extract    # -> squashfs-root/
-       cd ~/.local/share/3dworldrecomp
+       ./3DNewWorld-<version>-linux-aarch64.AppImage --appimage-extract    # -> squashfs-root/
+       cd ~/.local/share/3dnewworld
        gdb -batch -ex 'handle SIGSEGV nostop noprint pass' -ex run -ex 'thread apply all bt 20' \
-           --args ~/squashfs-root/usr/bin/3dworldrecomp > gdb.txt 2>&1
+           --args ~/squashfs-root/usr/bin/3dnewworld > gdb.txt 2>&1
 
    (Adjust the `squashfs-root` path to where you extracted it. The game itself uses SIGSEGV for memory watches, hence
    the `handle` line; a real crash still ends in the backtrace. Attach `gdb.txt`.)

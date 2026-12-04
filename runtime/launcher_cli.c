@@ -71,11 +71,11 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
 }
 
 void app_cli_help(void) {
-    puts("3DWorldRecomp\n"
+    puts("3DNewWorld\n"
          "  --prepare --game=<folder or .nup file>\n"
          "      Set up Super Mario 3D World + Bowser's Fury (v1.0.0 or v1.2.2) from its extracted exefs and romfs folders\n"
          "      (or a .nup file of it) without a window; exit 0 when ready. Prints progress <0..1> <message>.\n"
-         "      Details: 3dworldrecomp-setup.log in the data folder.\n"
+         "      Details: 3dnewworld-setup.log in the data folder.\n"
          "  --play               Start the prepared game directly (once its shaders are built).\n"
          "  --preload-shaders    The same as --play.\n"
          "  --data-root=<path>    Use this data folder for setup, settings and saves.\n"

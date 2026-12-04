@@ -1,4 +1,4 @@
-# 3DWorldRecomp build
+# 3DNewWorld build (3DWorldRecomp until v1.3.1)
 # macOS: clang, SDL3 / FFmpeg / the Vulkan loader + MoltenVK + shaderc from `make deps` (or Homebrew), Vulkan renderer.
 # Windows: MSYS2 UCRT64 shell (see docs/BUILD-windows.md), clang + Vulkan renderer.
 # Linux: clang + Vulkan renderer, x86-64 or aarch64 (see docs/linux.md).
@@ -149,7 +149,7 @@ GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h);
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
             -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lcfgmgr32 -lws2_32 \
-            $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> 3dworldrecomp.log)
+            $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> 3dnewworld.log)
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
@@ -308,7 +308,7 @@ $(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico ru
 
 VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 
-# macOS: build/3DWorldRecomp.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
+# macOS: build/3DNewWorld.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
 # (`make deps`: SDL3, LGPL FFmpeg, the Vulkan loader, MoltenVK, shaderc, Python, from pinned sources), the generator
 # helper when built (`make gen-helper` after `make deps`), packaged by tools/bundle_macos.sh. No game files or fonts.
 APP_MIN  := 15.0
@@ -320,26 +320,32 @@ app:
 	$(MAKE) B=$(APP_B) MACOS_MIN=$(APP_MIN) DEPS=$(CURDIR)/build/deps $(APP_B)/3dworldrecomp
 	MACOS_MIN=$(APP_MIN) tools/bundle_macos.sh $(APP_B)/3dworldrecomp
 
-# macOS release disk image (the .app + an Applications shortcut to drag it onto): build/dist/3DWorldRecomp-<v>-macOS.dmg
+# macOS release disk image (the .app + an Applications shortcut to drag it onto): build/dist/3DNewWorld-<v>-macOS.dmg
 dmg: app
 	tools/make_dmg.sh
 
-# Windows: build/dist/3DWorldRecomp-<version>-windows.zip, top folder "3DWorldRecomp/": the exe, what the start screen
+# Windows: build/dist/3DNewWorld-<version>-windows.zip, top folder "3DWorldRecomp/" (DIST_BRIDGE: see below): the exe, what the start screen
 # builds the game code with on the player's machine (make gen-helper,
 # tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the exe's import library)
 # and the DLLs they load (runs without MSYS2). No game code. The exe is a release build in $(WIN_B):
 # linked against the LGPL FFmpeg from `make deps-windows` (MSYS2's is a GPLv3 build) and without a console window
-# (RELEASE=1: the log goes to 3dworldrecomp.log next to the exe, fatal errors show a message box). Its DLLs are looked up
+# (RELEASE=1: the log goes to 3dnewworld.log next to the exe, fatal errors show a message box). Its DLLs are looked up
 # with build/deps-win/bin first (the FFmpeg DLL names are the same as MSYS2's GPL ones). vulkan-1.dll is left
 # out: every Vulkan driver installs the loader in System32. Saves and game files go next to the exe at run time.
 # The zip's exe is stripped (strip -s: no DWARF or COFF symbol table - 12 MB down to 3 MB, and no data appended after
 # its sections, which virus scanners' heuristics flag as an "overlay"); code, data, exports and relocations stay
 # byte for byte, so the game code's import library and a crash log's 3dworldrecomp+<offset> still match. The unstripped
-# exe is kept as build/symbols/3dworldrecomp-<version>-windows.exe to read those offsets with:
-# addr2line -fpe build/symbols/3dworldrecomp-<version>-windows.exe 0x<0x140000000 + offset>
+# exe is kept as build/symbols/3dnewworld-<version>-windows.exe to read those offsets with:
+# addr2line -fpe build/symbols/3dnewworld-<version>-windows.exe 0x<0x140000000 + offset>
 # Needs: Windows 10+ x64, a Vulkan 1.3 driver, an SSE4.2 CPU (checked at startup; GENARCH x86-64-v3, built as
 # x86-64-v2 on the player's PC without AVX2: runtime/gamebuild.c gamebuild_x86_level).
-DIST     := build/dist/3DWorldRecomp
+# The rename's bridge (3DWorldRecomp became 3DNewWorld in v1.3.1): every updater before v1.3.1 looks for
+# 3DWorldRecomp/3dworldrecomp.exe in the zip (runtime/update.c), so while DIST_BRIDGE is set the zip keeps that folder
+# and carries the program as 3dworldrecomp.exe too - players who skip releases still update in place, and their
+# shortcuts to 3dworldrecomp.exe keep working. Without it: 3DNewWorld/3dnewworld.exe only (an install that has
+# 3dworldrecomp.exe gets it replaced by the new program all the same: update.c legacy_exe).
+DIST_BRIDGE ?= 1
+DIST     := build/dist/$(if $(DIST_BRIDGE),3DWorldRecomp,3DNewWorld)
 WIN_B    := build/win-release
 deps-windows:
 	tools/build_deps_windows.sh
@@ -351,8 +357,9 @@ dist:
 	$(MAKE) B=$(WIN_B) DEPS=$(CURDIR)/build/deps-win RELEASE=1 $(WIN_B)/3dworldrecomp.exe
 	! nm $(WIN_B)/3dworldrecomp.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
-	strip -s -o "$(DIST)/3dworldrecomp.exe" $(WIN_B)/3dworldrecomp.exe  # (no debug info or symbols: see above)
-	mkdir -p build/symbols && cp $(WIN_B)/3dworldrecomp.exe build/symbols/3dworldrecomp-$(VERSION)-windows.exe
+	strip -s -o "$(DIST)/3dnewworld.exe" $(WIN_B)/3dworldrecomp.exe  # (no debug info or symbols: see above)
+	$(if $(DIST_BRIDGE),cp "$(DIST)/3dnewworld.exe" "$(DIST)/3dworldrecomp.exe")
+	mkdir -p build/symbols && cp $(WIN_B)/3dworldrecomp.exe build/symbols/3dnewworld-$(VERSION)-windows.exe
 	cp $(WIN_B)/3dworldrecomp.dll.a "$(DIST)/"
 	tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
 	cp -R build/helper/3dwgen "$(DIST)/"
@@ -368,9 +375,10 @@ dist:
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/3dworldrecomp.exe | awk '(/ucrt64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
-	cd build/dist && if command -v zip >/dev/null; then zip -qr "3DWorldRecomp-$(VERSION)-windows.zip" "3DWorldRecomp"; \
-	    else /c/Windows/System32/tar.exe -a -cf "3DWorldRecomp-$(VERSION)-windows.zip" "3DWorldRecomp"; fi
-	@echo "build/dist/3DWorldRecomp-$(VERSION)-windows.zip"
+	cd build/dist && rm -f "3DNewWorld-$(VERSION)-windows.zip" && if command -v zip >/dev/null; then \
+	    zip -qr "3DNewWorld-$(VERSION)-windows.zip" "$(notdir $(DIST))"; \
+	    else /c/Windows/System32/tar.exe -a -cf "3DNewWorld-$(VERSION)-windows.zip" "$(notdir $(DIST))"; fi
+	@echo "build/dist/3DNewWorld-$(VERSION)-windows.zip"
 
 # The generator's helper is frozen by PyInstaller in its own venv (build/gen-venv). PyInstaller only builds for the
 # OS it runs on. Windows: a python.org CPython 3.12, e.g. make gen-helper GEN_PY="py -3.12".
@@ -396,7 +404,7 @@ build/gen-venv/.ok:
 	$(GEN_VPY) -m pip install -q capstone==5.0.9 unicorn==2.1.4 lz4==4.4.5 pyinstaller==6.22.3
 	touch $@
 
-# Linux: build/dist/3DWorldRecomp-<version>-linux-<arch>.AppImage, built in Ubuntu 22.04 containers (podman) with SDL3, LGPL
+# Linux: build/dist/3DNewWorld-<version>-linux-<arch>.AppImage, built in Ubuntu 22.04 containers (podman) with SDL3, LGPL
 # FFmpeg, shaderc and the game code generator helper inside; the Vulkan loader and GPU drivers are the system's.
 # `make appimage` (ARCH: this machine's, or aarch64 cross-compiled), `make appimages` both. See docs/linux.md.
 appimage:

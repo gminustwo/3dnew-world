@@ -21,10 +21,10 @@
 #include "posix.h"
 
 // ---- log
-// Started without a terminal (Finder, a desktop, Steam) stdout / stderr go to 3dworldrecomp.log in the data folder. The
+// Started without a terminal (Finder, a desktop, Steam) stdout / stderr go to 3dnewworld.log in the data folder. The
 // folder is chosen as runtime/paths.c does (rt_paths_init runs later): LARECOMP_DATA_ROOT, the starting folder in dev
 // mode (it has extracted/: stderr stays where it goes), else data_dir. The run before stays readable as
-// 3dworldrecomp.previous.log; processes started by this one (the start screen re-executing itself) append to the same log.
+// 3dnewworld.previous.log; processes started by this one (the start screen re-executing itself) append to the same log.
 static char g_log_path[1024];
 const char *plat_log_path(void) { return g_log_path; }
 
@@ -40,12 +40,19 @@ void posix_log_to_file(const char *data_dir) {
     for (char *c = dir + 1; *c; c++)
         if (*c == '/') { *c = 0; mkdir(dir, 0755); *c = '/'; }
     mkdir(dir, 0755);
-    snprintf(g_log_path, sizeof g_log_path, "%s/3dworldrecomp.log", dir);
+    snprintf(g_log_path, sizeof g_log_path, "%s/3dnewworld.log", dir);
     bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
     if (!append) {
-        char prev[1024];
-        snprintf(prev, sizeof prev, "%s/3dworldrecomp.previous.log", dir);
+        char prev[1024], old[1024];
+        snprintf(prev, sizeof prev, "%s/3dnewworld.previous.log", dir);
         rename(g_log_path, prev);
+        // (3dworldrecomp.log until v1.3.1, when 3DWorldRecomp became 3DNewWorld: the last one of those becomes the
+        // previous log once)
+        snprintf(old, sizeof old, "%s/3dworldrecomp.log", dir);
+        if (rename(old, prev) == 0) {
+            snprintf(old, sizeof old, "%s/3dworldrecomp.previous.log", dir);
+            remove(old);
+        }
     }
     if (!freopen(g_log_path, append ? "a" : "w", stderr)) { g_log_path[0] = 0; return; }
     dup2(STDERR_FILENO, STDOUT_FILENO);
@@ -57,7 +64,7 @@ void posix_log_to_file(const char *data_dir) {
 void plat_fatal_notice(void) {
     if (!g_log_path[0]) return;  // (a terminal shows it)
     fflush(stderr);
-    char text[1200] = "3DWorldRecomp stopped because of an error.";
+    char text[1200] = "3DNewWorld stopped because of an error.";
     FILE *f = fopen(g_log_path, "rb");
     if (f) {
         static char tail[16384];
@@ -75,11 +82,11 @@ void plat_fatal_notice(void) {
             if (end) *end = 0;
             char *shown = !strncmp(line, "FATAL: ", 7) ? line + 7 : line;  // (the message itself, as a sentence)
             if (*shown >= 'a' && *shown <= 'z') *shown -= 'a' - 'A';
-            snprintf(text, sizeof text, "3DWorldRecomp stopped because of an error:\n\n%.600s", shown);
+            snprintf(text, sizeof text, "3DNewWorld stopped because of an error:\n\n%.600s", shown);
 #ifdef __linux__
             if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {
                 size_t l = strlen(text);
-                snprintf(text + l, sizeof text - l, "\n\n3DWorldRecomp needs a graphics driver with Vulkan 1.3 (Mesa "
+                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3 (Mesa "
                          "RADV / ANV, or NVIDIA's): update your distribution's graphics drivers.");
             }
 #endif
@@ -87,7 +94,7 @@ void plat_fatal_notice(void) {
     }
     size_t l = strlen(text);
     snprintf(text + l, sizeof text - l, "\n\nDetails: %s", g_log_path);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DWorldRecomp", text, NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DNewWorld", text, NULL);
 }
 
 // ---- process

@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/linux/package.sh <x86_64|aarch64> (inside the amd64 build container, tools/linux/appimage.sh): the game built
 # against build/linux/<arch>/deps and the game code generator helper (tools/linux/gen_helper.sh) put together
-# as an AppDir and packed by appimagetool: build/dist/3DWorldRecomp-<version>-linux-<arch>.AppImage
+# as an AppDir and packed by appimagetool: build/dist/3DNewWorld-<version>-linux-<arch>.AppImage
 # (named like the macOS / Windows releases).
 # Shipped next to the executable (usr/bin, where runtime/paths.c rt_resource looks): what the start screen
 # builds the game code with on the player's machine (runtime/gamebuild.c: 3dwgen/, zig/ from tools/fetch_zig.sh,
@@ -15,7 +15,7 @@ P=$L/deps
 B=$L/game
 APPDIR=$L/AppDir
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
-OUT="build/dist/3DWorldRecomp-$VERSION-linux-$ARCH.AppImage"
+OUT="build/dist/3DNewWorld-$VERSION-linux-$ARCH.AppImage"
 JOBS=${JOBS:-$(nproc)}  # (JOBS=<n>: fewer - a desktop that crashes under a full all-core load)
 
 tools/linux/build_deps.sh "$ARCH"
@@ -36,8 +36,8 @@ ZIG_TARGET=$ARCH-linux tools/fetch_zig.sh
 
 # ---- AppDir
 rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib"
-cp "$B/3dworldrecomp" "$APPDIR/usr/bin/"
-llvm-strip --strip-debug "$APPDIR/usr/bin/3dworldrecomp"  # (symbols stay: crash backtraces name functions)
+cp "$B/3dworldrecomp" "$APPDIR/usr/bin/3dnewworld"  # (the dev build keeps its old name)
+llvm-strip --strip-debug "$APPDIR/usr/bin/3dnewworld"  # (symbols stay: crash backtraces name functions)
 cp docs/icon/icon_1024.png "$APPDIR/usr/bin/icon.png"
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$APPDIR/usr/bin/"  # (start screen font, OFL)
 cp third_party/fonts/Baloo2/OFL.txt "$APPDIR/usr/bin/Baloo2-OFL.txt"
@@ -50,13 +50,13 @@ cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gameli
    "$APPDIR/usr/bin/gamelib-src/"
 cp tools/linux/AppRun "$APPDIR/" && chmod +x "$APPDIR/AppRun"
 if [ -f recomplauncher.json ]; then cp recomplauncher.json "$APPDIR/recomplauncher.json"; fi  # (the launcher reads it from the image)
-cp tools/linux/3dworldrecomp.desktop "$APPDIR/"
-cp docs/icon/icon_1024.png "$APPDIR/3dworldrecomp.png" && ln -sf 3dworldrecomp.png "$APPDIR/.DirIcon"
+cp tools/linux/3dnewworld.desktop "$APPDIR/"
+cp docs/icon/icon_1024.png "$APPDIR/3dnewworld.png" && ln -sf 3dnewworld.png "$APPDIR/.DirIcon"
 
-# libraries: what 3dworldrecomp needs (DT_NEEDED, recursively) that deps/ provides; anything else must be a system one
+# libraries: what 3dnewworld needs (DT_NEEDED, recursively) that deps/ provides; anything else must be a system one
 needed() { readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
 SYSTEM_LIBS='^(libc|libm|libdl|libpthread|librt|libresolv|libstdc\+\+|libgcc_s|libvulkan)\.so|^ld-linux'
-todo=("$APPDIR/usr/bin/3dworldrecomp")
+todo=("$APPDIR/usr/bin/3dnewworld")
 while [ ${#todo[@]} -gt 0 ]; do
     f=${todo[0]}; todo=("${todo[@]:1}")
     for n in $(needed "$f"); do
@@ -70,7 +70,7 @@ while [ ${#todo[@]} -gt 0 ]; do
         fi
     done
 done
-patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/3dworldrecomp"
+patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/3dnewworld"
 if ls "$APPDIR/usr/lib" | grep -iE 'x264|x265|xvid|postproc|vulkan'; then  # (no GPL codecs, no Vulkan loader)
     echo "package: library that must not ship"; exit 1
 fi

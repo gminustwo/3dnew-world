@@ -11,7 +11,8 @@
 // Everything goes through the system's curl (Windows 10+, macOS and Linux have it; the FFmpeg here has no network) and,
 // on Windows, its tar (bsdtar: zip files). Nothing is sent but the requests themselves.
 // Tests: LARECOMP_UPDATE_FROM=<version>: as if this were that version (also with a source checkout, which doesn't
-// check otherwise); LARECOMP_UPDATE_AUTO=1: install what's found at once and exit (no restart).
+// check otherwise); LARECOMP_UPDATE_AUTO=1: install what's found at once and exit (no restart);
+// LARECOMP_UPDATE_LIST=<url>: the release list from there (file:// works: a local zip installed end to end).
 #include "update.h"
 
 #include <dirent.h>
@@ -215,8 +216,9 @@ static void *check_thread(void *arg) {
     snprintf(dir, sizeof dir, "%s/cache", rt_data_root());
     mkdir(dir, 0755);
     remove(out);
+    const char *list = getenv("LARECOMP_UPDATE_LIST");  // (test: another release list, e.g. a file:// one)
     const char *argv[] = {curl, "-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json",
-                          "-A", "3DWorldRecomp-updater", "-o", out, LATEST, NULL};
+                          "-A", "3DNewWorld-updater", "-o", out, list && *list ? list : LATEST, NULL};
     PlatProc p = plat_spawn(argv, log, false);
     int r = p ? plat_proc_wait(p, true) : -1;
     size_t len = 0;
@@ -294,7 +296,7 @@ static bool download(const char *url, const char *path, uint64_t size, char *why
     if (!find_curl(curl, sizeof curl)) { snprintf(why, n, "no curl on this system"); return false; }
     snprintf(log, sizeof log, "%s/cache/update.log", rt_data_root());
     remove(path);
-    const char *argv[] = {curl, "-fsSL", "--retry", "2", "-A", "3DWorldRecomp-updater", "-o", path, url, NULL};
+    const char *argv[] = {curl, "-fsSL", "--retry", "2", "-A", "3DNewWorld-updater", "-o", path, url, NULL};
     PlatProc p = plat_spawn(argv, log, false);
     if (!p) { snprintf(why, n, "curl didn't start"); return false; }
     int r;
@@ -358,6 +360,26 @@ static bool swap_in(const char *dir, const char *fresh, char *why, size_t n) {
 }
 #endif
 
+// An install from before v1.3.1 has 3dworldrecomp.exe, which players' Steam, Playnite and desktop shortcuts start: a
+// release without it (after the rename's bridge) puts the new 3dnewworld.exe in its place too, so they keep working.
+static bool legacy_exe(const char *dir, const char *fresh, char *why, size_t n) {
+#ifdef _WIN32
+    char have[1300], ship[1400], now[1300], old[1400];
+    snprintf(have, sizeof have, "%s/3dworldrecomp.exe", dir);
+    snprintf(ship, sizeof ship, "%s/3dworldrecomp.exe", fresh);
+    snprintf(now, sizeof now, "%s/3dnewworld.exe", dir);
+    if (!exists(have) || exists(ship) || !exists(now)) return true;  // (none, or the release has it: swapped in)
+    snprintf(old, sizeof old, "%s.old-update", have);  // (it may be the one running: renamed, not overwritten)
+    if (!MoveFileExA(have, old, MOVEFILE_REPLACE_EXISTING) || !CopyFileA(now, have, FALSE)) {
+        snprintf(why, n, "3dworldrecomp.exe couldn't be updated (error %lu)", GetLastError());
+        return false;
+    }
+#else
+    (void)dir, (void)fresh, (void)why, (void)n;
+#endif
+    return true;
+}
+
 static void *install_thread(void *arg) {
     (void)arg;
     UpdateInfo u;
@@ -369,7 +391,7 @@ static void *install_thread(void *arg) {
     if (exe_dir(dir, sizeof dir)) {
         snprintf(upd, sizeof upd, "%s/update", dir);
         mkdir(upd, 0755);
-        snprintf(zip, sizeof zip, "%s/3DWorldRecomp-%s%s", upd, u.tag, ASSET_END);
+        snprintf(zip, sizeof zip, "%s/3DNewWorld-%s%s", upd, u.tag, ASSET_END);
         snprintf(staging, sizeof staging, "%s/staging", upd);
         set_state(UPD_DOWNLOADING, "");
         if (download(u.asset, zip, u.size, why, sizeof why)) {
@@ -383,16 +405,25 @@ static void *install_thread(void *arg) {
             snprintf(log, sizeof log, "%s/cache/update.log", rt_data_root());
             PlatProc p = exists(tar) ? plat_spawn(argv, log, true) : 0;
             int r = p ? plat_proc_wait(p, true) : -1;
-            snprintf(fresh, sizeof fresh, "%s/3DWorldRecomp", staging);
+            // the zip's folder and program: 3DWorldRecomp/ with 3dworldrecomp.exe, the names every updater before
+            // v1.3.1 looks for, and 3dnewworld.exe beside it while the rename's bridge lasts (Makefile DIST_BRIDGE);
+            // 3DNewWorld/ with 3dnewworld.exe after it
+            static const char *const tops[] = {"3DNewWorld", "3DWorldRecomp"}, *const exes[] = {"3dnewworld.exe", "3dworldrecomp.exe"};
             char exe[1500];
-            snprintf(exe, sizeof exe, "%s/3dworldrecomp.exe", fresh);
-            if (r != 0 || !exists(exe)) snprintf(why, sizeof why, "the download couldn't be unpacked (tar %d)", r);
-            else ok = swap_in(dir, fresh, why, sizeof why);
+            bool found = false;
+            for (int t = 0; t < 2 && !found; t++)
+                for (int e = 0; e < 2 && !found; e++) {
+                    snprintf(fresh, sizeof fresh, "%s/%s", staging, tops[t]);
+                    snprintf(exe, sizeof exe, "%s/%s", fresh, exes[e]);
+                    found = exists(exe);
+                }
+            if (r != 0 || !found) snprintf(why, sizeof why, "the download couldn't be unpacked (tar %d)", r);
+            else ok = swap_in(dir, fresh, why, sizeof why) && legacy_exe(dir, fresh, why, sizeof why);
             plat_remove_tree(staging);
         }
         remove(zip);
         rmdir(upd);
-    } else snprintf(why, sizeof why, "where 3DWorldRecomp is isn't known");
+    } else snprintf(why, sizeof why, "where 3DNewWorld is isn't known");
 #elif !defined(__APPLE__) && !defined(__ANDROID__)
     const char *ai = getenv("APPIMAGE");
     char tmp[1200];

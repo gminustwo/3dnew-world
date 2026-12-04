@@ -1,4 +1,4 @@
-# 3DWorldRecomp on Android (experimental)
+# 3DNewWorld on Android (experimental)
 
 **Status:** the Android build (arm64-v8a; Vulkan 1.3, so Android 13+ in practice) is built and packaged, and the game
 code a computer builds for it links against it, but it hasn't run on a phone yet (the runtime it comes from,
@@ -12,21 +12,21 @@ keyboard).
 
 ## Setting it up
 
-You need 3DWorldRecomp on a computer (Windows, macOS or Linux) with your game set up, the APK from the **same
+You need 3DNewWorld on a computer (Windows, macOS or Linux) with your game set up, the APK from the **same
 release**, and a USB cable. No developer tools.
 
-1. On the computer, open 3DWorldRecomp and choose **Settings > Prelaunch > Build for Android**. It builds the game code
+1. On the computer, open 3DNewWorld and choose **Settings > Prelaunch > Build for Android**. It builds the game code
    for the phone from your game files (about as long as the setup took) and puts it with the game files in a folder
-   named `extracted`, in `for-android` in 3DWorldRecomp's data folder: next to `3dworldrecomp.exe` on Windows,
-   `~/.local/share/3dworldrecomp` on Linux, `~/Library/Application Support/io.github.sm3dwrecomp` on macOS. **Show in
+   named `extracted`, in `for-android` in 3DNewWorld's data folder: next to `3dnewworld.exe` on Windows,
+   `~/.local/share/3dnewworld` on Linux, `~/Library/Application Support/io.github.sm3dwrecomp` on macOS. **Show in
    Explorer** (Finder, Open folder) opens it. The game files are links to the ones already set up, so this takes no
    extra disk space where the file system allows it.
-2. Install `3DWorldRecomp-<version>-android.apk` on the phone and open it once. It says the game isn't on the phone yet:
+2. Install `3DNewWorld-<version>-android.apk` on the phone and open it once. It says the game isn't on the phone yet:
    opening it made its folder.
 3. Connect the phone with the USB cable and choose **File transfer** on it. On the computer, copy the `extracted`
    folder into `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB). The phone's own file manager
    hides `Android/data` on Android 11 and newer; a computer sees it.
-4. Open 3DWorldRecomp on the phone.
+4. Open 3DNewWorld on the phone.
 
 After updating to a new version, the app says when the game code on the phone is from another version: build for
 Android again with the new version and copy `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files
@@ -45,7 +45,7 @@ NDK (Side by side) 30. The scripts use its SDK, NDK and JDK (`tools/android/env.
 pick others):
 
     tools/android/build_deps.sh          # SDL3, shaderc, FFmpeg for arm64-v8a  (build/android/deps)
-    tools/android/apk.sh                 # -> build/android/3DWorldRecomp-<version>-android.apk  (no game code)
+    tools/android/apk.sh                 # -> build/android/3DNewWorld-<version>-android.apk  (no game code)
 
 `apk.sh` builds the runtime (`libmain.so`), stages it with the libraries and assets in `build/android`, and runs
 Gradle (`android/gradlew`). After it has run once, `android/` also opens as a project in Android Studio: Build >
@@ -76,7 +76,7 @@ On a device with USB debugging on, or in the emulator:
 
 installs the APK, copies the game code library and the game files (`exefs`, `romfs`: about 7 GB the first time) into
 the app's folder on the shared storage (`/sdcard/Android/data/io.github.sm3dwrecomp/files`, the data root: saves,
-settings and `3dworldrecomp.log` live there too), starts the game, and after a minute saves `3dworldrecomp.log` and
+settings and `3dnewworld.log` live there too), starts the game, and after a minute saves `3dnewworld.log` and
 `logcat.txt` next to the script. The game folder defaults to this checkout's `private/game`, else the macOS / Linux
 version's own `extracted/`.
 

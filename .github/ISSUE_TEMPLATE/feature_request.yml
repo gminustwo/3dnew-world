@@ -1,11 +1,11 @@
 name: Feature request
-description: An idea for 3DWorldRecomp, such as an option, a control, a graphics or sound setting, or support for something.
+description: An idea for 3DNewWorld, such as an option, a control, a graphics or sound setting, or support for something.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the idea! 3DWorldRecomp runs the game's own code, so requests about the PC side (settings, controls, displays, mods) are the easiest to add; changes to the game itself are case by case.
+        Thanks for the idea! 3DNewWorld runs the game's own code, so requests about the PC side (settings, controls, displays, mods) are the easiest to add; changes to the game itself are case by case.
 
   - type: textarea
     id: idea
@@ -24,6 +24,6 @@ body:
   - type: input
     id: version
     attributes:
-      label: 3DWorldRecomp version
+      label: 3DNewWorld version
       description: In the lower right corner of the start screen, e.g. "Version 1.0.0".
       placeholder: "1.0.0"

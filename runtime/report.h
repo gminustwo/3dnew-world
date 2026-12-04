@@ -1,4 +1,4 @@
-// Bug reports sent from 3DWorldRecomp to its GitHub Issues, with the log (runtime/report.c; the Report a bug tab,
+// Bug reports sent from 3DNewWorld to its GitHub Issues, with the log (runtime/report.c; the Report a bug tab,
 // runtime/ui/menu.mm).
 #pragma once
 #include <stdbool.h>
@@ -30,11 +30,11 @@ typedef struct {
     char error[400];         // the last failure, "" if none (stays until the next attempt)
 } ReportState;
 
-// The logs that can be sent: this run's (3dworldrecomp.log, while 3DWorldRecomp writes it) and the run before's
-// (3dworldrecomp.previous.log), those of them that are there
+// The logs that can be sent: this run's (3dnewworld.log, while 3DNewWorld writes it) and the run before's
+// (3dnewworld.previous.log), those of them that are there
 typedef struct {
     char path[1024];
-    char name[64];           // "3dworldrecomp.log"
+    char name[64];           // "3dnewworld.log"
     bool this_run;           // the log this run writes
     int64_t size;            // bytes
     int64_t modified;        // time(NULL) seconds: when it was last written (the run before's: about when it ended)
@@ -61,7 +61,7 @@ bool report_send(const ReportForm *f);
 void report_sent_done(void);         // REP_SENT: back to REP_SIGNED_IN, for another report
 const char *report_repo(void);       // "gminustwo/3dnew-world"
 const char *report_platform(void);   // the Bug report form's Platform answer for this copy
-// What 3DWorldRecomp knows of the setup, for the form's Your setup (the controller, Steam, the display, the frame rate,
+// What 3DNewWorld knows of the setup, for the form's Your setup (the controller, Steam, the display, the frame rate,
 // HDR, the upscaler, mods, the GPU)
 void report_setup_text(char *buf, size_t n);
 // The Bug report form on GitHub with the fields filled in as far as a link can (not the log: it's dragged in there)

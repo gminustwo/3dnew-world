@@ -1,14 +1,14 @@
-// Where 3DWorldRecomp keeps its files (runtime/paths.c).
+// Where 3DNewWorld keeps its files (runtime/paths.c).
 //
 // Data root: everything the app writes or the user brings - extracted/ (game files), save/,
-// cache/ (shaders / pipelines), fonts/ (imported), 3dworldrecomp.ini. rt_paths_init() picks it and makes it the
+// cache/ (shaders / pipelines), fonts/ (imported), 3dnewworld.ini. rt_paths_init() picks it and makes it the
 // working directory, so the rest of the runtime opens those by their relative names. In order:
 //   1. LARECOMP_DATA_ROOT (tests, scratch installs)
 //   2. dev / portable mode: the starting directory already has extracted/ (a source checkout: `./build/3dworldrecomp
 //      extracted`, the test scripts) - used as is
 //   3. macOS: ~/Library/Application Support/<RT_BUNDLE_ID> (the .app bundle itself is never written to)
 //      Windows: the folder of the .exe (portable, no installer); refuses to start, with a message, if not writable
-//      Linux: $XDG_DATA_HOME/3dworldrecomp (~/.local/share/3dworldrecomp)
+//      Linux: $XDG_DATA_HOME/3dnewworld (~/.local/share/3dnewworld)
 //
 // Resources: files that ship with the app (helper programs, the window icon) - next to the executable (the
 // Windows folder, the .app's Contents/MacOS), in the .app's Contents/Resources, or in the source tree.
@@ -54,7 +54,7 @@ unsigned long long rt_game_files_size(const char *game_dir);
 void rt_note_copy(void);  // this copy's game files are set up: noted first
 // The other copies' data roots, latest first (at most max). 0 elsewhere, or when this copy doesn't take part.
 int rt_earlier_copies(char (*out)[1100], int max);
-// The saves (save/) and, with settings, 3dworldrecomp.ini and the shader caches (cache/: the shader record, SPIR-V,
+// The saves (save/) and, with settings, 3dnewworld.ini and the shader caches (cache/: the shader record, SPIR-V,
 // pipeline cache - before the window opens and reads them) of the data root `from`, copied into this one where it has
 // none of its own. Real copies, not links: the game writes them in place.
 void rt_copy_saves(const char *from, bool settings);

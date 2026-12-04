@@ -1,4 +1,4 @@
-// User settings (3dworldrecomp.ini in the data folder; larecomp.ini before 2026-10-25), edited from the in-game menu.
+// User settings (3dnewworld.ini in the data folder; larecomp.ini before 2026-10-25), edited from the in-game menu.
 #pragma once
 #include <stdbool.h>
 
@@ -51,7 +51,7 @@ enum { HDR_HUD_MIN = 10, HDR_HUD_MAX = 200 };  // (percent of paper white: Video
 // colors, from a palette
 enum { SUIT_ORIGINAL = 0, SUIT_CUSTOM = 1, SUIT_STYLES };
 enum { N_SUIT_COLORS = 20 };
-extern const char *const g_suit_style_names[SUIT_STYLES];   // "original", "custom" (3dworldrecomp.ini; "patriot" and
+extern const char *const g_suit_style_names[SUIT_STYLES];   // "original", "custom" (3dnewworld.ini; "patriot" and
                                                              // "american", from branch suit-patriot-image: custom)
 extern const char *const g_suit_color_names[N_SUIT_COLORS];  // "Red", "Crimson", ... (the menu; lower case in the ini)
 extern const float g_suit_colors[N_SUIT_COLORS][3];       // sRGB, 0..1

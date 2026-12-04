@@ -52,7 +52,7 @@ bool load() {
               sym(B.device_ext, "dlss_device_extensions") && sym(B.init, "dlss_init") && sym(B.shutdown, "dlss_shutdown") &&
               sym(B.set_log, "dlss_set_log") && sym(B.jitter, "dlss_jitter") && sym(B.evaluate, "dlss_evaluate");
     if (!ok) {
-        rt_log("[dlss] 3dworldrecomp_ngx.dll isn't from this version of 3DWorldRecomp\n");
+        rt_log("[dlss] 3dworldrecomp_ngx.dll isn't from this version of 3DNewWorld\n");
         FreeLibrary(B.mod);
         B.mod = NULL;
         return false;
@@ -65,7 +65,7 @@ bool load() {
 
 bool dlss_compiled(void) { return load(); }
 bool dlss_available(void) { return B.mod && B.available(); }
-const char *dlss_status(void) { return B.mod ? B.status() : "3dworldrecomp_ngx.dll not found next to 3dworldrecomp.exe"; }
+const char *dlss_status(void) { return B.mod ? B.status() : "3dworldrecomp_ngx.dll not found next to 3dnewworld.exe"; }
 uint32_t dlss_instance_extensions(const char **names, uint32_t cap) { return load() ? B.instance_ext(names, cap) : 0; }
 uint32_t dlss_device_extensions(void *i, void *p, const char **names, uint32_t cap) { return B.mod ? B.device_ext(i, p, names, cap) : 0; }
 void dlss_init(void *i, void *p, void *d, void *gi, void *gd) { if (B.mod) B.init(i, p, d, gi, gd); }

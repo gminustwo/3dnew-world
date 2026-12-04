@@ -363,7 +363,7 @@ static bool ensure_game_token(void) {
 static void html_reply(lsock c, bool ok, const char *why) {
     char page[1400], resp[1700];
     snprintf(page, sizeof page,
-             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>3DWorldRecomp</title><style>body{font-family:"
+             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>3DNewWorld</title><style>body{font-family:"
              "system-ui,sans-serif;background:#d60000;color:#fff;display:flex;align-items:center;justify-content:center;"
              "height:100vh;margin:0}div{background:#fff;color:#333;border-radius:18px;padding:32px 40px;max-width:480px;"
              "text-align:center}h1{color:#d60000;font-size:1.4em}</style></head><body><div><h1>%s</h1><p>%s</p></div>"

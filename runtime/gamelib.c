@@ -126,10 +126,10 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
         tried = true;
 #ifdef __ANDROID__  // (no setup on a phone: the computer version's Build for Android makes it, docs/android.md)
         // (one line: the error box shows the log's last FATAL line - runtime/platform/posix.c plat_fatal_notice)
-        snprintf(g_error, sizeof g_error, "the game isn't on this phone yet. On a computer, open 3DWorldRecomp (the "
+        snprintf(g_error, sizeof g_error, "the game isn't on this phone yet. On a computer, open 3DNewWorld (the "
                  "same version as this app) with your game set up, and choose Settings > Prelaunch > Build for Android. "
                  "Then copy the \"extracted\" folder it makes into Android/data/io.github.sm3dwrecomp/files on this "
-                 "phone, and open 3DWorldRecomp again.");
+                 "phone, and open 3DNewWorld again.");
 #else
         snprintf(g_error, sizeof g_error, "the game code hasn't been built: set up the game files on the start screen");
 #endif

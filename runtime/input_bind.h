@@ -1,5 +1,5 @@
 // Control remapping (runtime/hle/bindings.c): which controller button / key drives each Switch input. Edited from
-// the in-game menu's Controls tab and the start screen (runtime/ui/controls_ui.mm), saved in 3dworldrecomp.ini.
+// the in-game menu's Controls tab and the start screen (runtime/ui/controls_ui.mm), saved in 3dnewworld.ini.
 // Menus (the overlay, the start screen; the game's own while it isn't in play, with Face buttons: Labels) never use
 // the face buttons' bindings: those go by bind_face_label there (by default the controller's own labels: A confirms, B
 // goes back, on any controller), so no binding can lock the player out.
@@ -51,7 +51,7 @@ extern int16_t g_bind_key_mod[BIND_KEY_COUNT][BIND_MODS];
 const char *bind_input_name(int slot);         // "A", "D-pad Up", "Left stick Up"
 const char *bind_input_action(int slot);       // what Metroid Prime does with it on foot ("Shoot beam"), or ""
 const char *bind_pad_label(int host, int fam); // controller button in the pad family's own words (fam: input_pad_family)
-const char *bind_key_label(int host);          // key or mouse button name, as 3dworldrecomp.ini stores it
+const char *bind_key_label(int host);          // key or mouse button name, as 3dnewworld.ini stores it
 // a keyboard binding's keys as the UI shows them, "E + 1" (n: buf's size); buf
 const char *bind_key_combo_name(int slot, char *buf, size_t n);
 // its keys (the held ones first, the key that completes it last): how many (0: none)
@@ -80,13 +80,13 @@ bool bind_capture_event(const SDL_Event *e);
 // Last change for the UI: 0 none, 1 set, 2 swapped (with *other), 3 cancelled, 4 timed out, 5 reset; *serial bumps
 int bind_last_result(int *dev, int *slot, int *other, int *serial);
 
-// 3dworldrecomp.ini: bind_pad_<input> / bind_key_<input>, a combo's other keys bind_keymod1_<input> / bind_keymod2_<input>
+// 3dnewworld.ini: bind_pad_<input> / bind_key_<input>, a combo's other keys bind_keymod1_<input> / bind_keymod2_<input>
 // (only the ones that differ from the defaults are written)
 bool bind_settings_load(const char *key, const char *val);
 // (put: settings.c's writer - the file, or the log's copy of the settings)
 void bind_settings_save(void (*put)(void *ctx, const char *fmt, ...), void *ctx);
 
-// bind_* names (3dworldrecomp.ini): Switch input "a", "zl", "ls_up"... -> slot; controller button "south"... -> PADB value
+// bind_* names (3dnewworld.ini): Switch input "a", "zl", "ls_up"... -> slot; controller button "south"... -> PADB value
 int bind_slot_from_name(const char *name);
 int bind_pad_from_name(const char *name);
 
@@ -103,20 +103,20 @@ int bind_pad_from_name(const char *name);
 int bind_face_label(uint32_t which, int host);
 // The face button labelled as Switch input `slot` (BIND_A .. BIND_Y) on the game's controller
 int bind_label_host(int slot);
-extern const char *const g_face_names[];  // 3dworldrecomp.ini's face_buttons: "labels", "nintendo", "xbox"
+extern const char *const g_face_names[];  // 3dnewworld.ini's face_buttons: "labels", "nintendo", "xbox"
 // set swaps the face buttons in the current bindings (and the defaults they're compared with) going to or from Xbox;
-// load (3dworldrecomp.ini, before the bind_pad_* lines) sets the setting's defaults
+// load (3dnewworld.ini, before the bind_pad_* lines) sets the setting's defaults
 void bind_set_face_buttons(int mode);
 void bind_load_face_buttons(int mode);
 
 // GameCube layout (g_settings.gamecube): the controller's bindings are the GameCube layout's table while it's on
-// (runtime/hle/input.c turns it on and off as the controller and the setting have it); 3dworldrecomp.ini bind_gc_<input>
+// (runtime/hle/input.c turns it on and off as the controller and the setting have it); 3dnewworld.ini bind_gc_<input>
 bool bind_gamecube_active(void);
 void bind_gamecube_set(bool on);
 
 // Keyboard only (g_settings.keyboard_only, Controls tab): the keyboard's bindings are a second table, the keyboard-only
 // layout's - the mouse's jobs on keys (lock on: Left Shift, shoot: Right Ctrl, Right Option on a Mac) - while it's
-// on; the keyboard and mouse table waits meanwhile. 3dworldrecomp.ini bind_kbo_<input> / bind_kbomod1_<input> ...
+// on; the keyboard and mouse table waits meanwhile. 3dnewworld.ini bind_kbo_<input> / bind_kbomod1_<input> ...
 bool bind_keyboard_only_active(void);
 void bind_keyboard_only_set(bool on);
 
