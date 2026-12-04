@@ -153,8 +153,10 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
 4. Open 3DWorldRecomp on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
 
-It hasn't been tried on a real phone yet: if it doesn't start, please report it on the
-[Issues page](https://github.com/gminustwo/3dnew-world/issues) with `3dworldrecomp.log`. It is in the same folder as
+It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
+first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
+something looks wrong, please report it on the [Issues page](https://github.com/gminustwo/3dnew-world/issues) with
+`3dworldrecomp.log`. It is in the same folder as
 `extracted`, `Android/data/io.github.sm3dwrecomp/files`, which the phone's own file manager usually hides: connect
 the phone to the computer with USB (File transfer) as in step 3 and copy it from there (or `adb pull
 /sdcard/Android/data/io.github.sm3dwrecomp/files/3dworldrecomp.log`). The next start renames it to
