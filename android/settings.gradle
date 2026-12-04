@@ -1,4 +1,4 @@
-// 3DWorldRecomp for Android (arm64-v8a): the APK around the runtime (libmain.so) - tools/android/apk.sh builds it
+// 3DNewWorld for Android (arm64-v8a): the APK around the runtime (libmain.so) - tools/android/apk.sh builds it
 pluginManagement {
     repositories { google(); mavenCentral(); gradlePluginPortal() }
 }

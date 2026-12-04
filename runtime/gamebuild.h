@@ -18,7 +18,7 @@ typedef struct {
 // Builds it (a few minutes). false: why says what went wrong (details in the log).
 bool gamebuild_run(const char *game_dir, const GameBuildOpts *opts, char *why, size_t why_size);
 
-// The game code for 3DWorldRecomp's Android app, built here for the phone (Settings > Prelaunch > Build for Android;
+// The game code for 3DNewWorld's Android app, built here for the phone (Settings > Prelaunch > Build for Android;
 // docs/android.md): from <game_dir>/exefs into <out_dir>/3dwgame.so (+ .id), generated for Android's guest window
 // (rt.h GUEST_WINDOW) and compiled for arm64 by the bundled zig - the library `make PLATFORM=android` builds, with
 // its id (the Makefile's GAMELIB_ID_ANDROID). Not on Android itself.

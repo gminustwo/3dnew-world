@@ -345,7 +345,7 @@ static int add_mapping(int port, const char *proto, int lease, int *err) {
     snprintf(args, sizeof args,
              "<NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>%s</NewProtocol>"
              "<NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
-             "<NewPortMappingDescription>3DWorldRecomp online co-op</NewPortMappingDescription>"
+             "<NewPortMappingDescription>3DNewWorld online co-op</NewPortMappingDescription>"
              "<NewLeaseDuration>%d</NewLeaseDuration>", port, proto, port, U.local_ip, lease);
     int st = soap("AddPortMapping", args, out, sizeof out, err);
     if (st != 200 && *err == 725 && lease)  // (OnlyPermanentLeasesSupported: no lifetime, then)

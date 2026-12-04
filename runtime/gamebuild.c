@@ -398,11 +398,11 @@ static bool build(const char *game_dir, const char *out_dir, const Target *tg, c
     if (!registered) registered = true, atexit(end_all);
     Tools t;
     if (!find_tools(&t)) {
-        snprintf(why, why_size, "the game code builder is missing from this copy of 3DWorldRecomp");
+        snprintf(why, why_size, "the game code builder is missing from this copy of 3DNewWorld");
         return false;
     }
     if (tg->android && !t.zig) {  // (its linker and its musl headers: LARECOMP_CC's compiler has neither)
-        snprintf(why, why_size, "building for Android needs 3DWorldRecomp's own compiler (zig)");
+        snprintf(why, why_size, "building for Android needs 3DNewWorld's own compiler (zig)");
         return false;
     }
     char work[1100], lib[1100], tmp[1100], idname[64];

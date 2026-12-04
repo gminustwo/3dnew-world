@@ -1,5 +1,5 @@
 #!/bin/bash
-# tools/android/apk.sh: build/android/3DWorldRecomp-<version>-android.apk - the runtime (make PLATFORM=android) with its
+# tools/android/apk.sh: build/android/3DNewWorld-<version>-android.apk - the runtime (make PLATFORM=android) with its
 # libraries (tools/android/build_deps.sh) and SDL's Java activity, packaged by Gradle (android/, which Android Studio
 # opens too). No game code inside: like the PC builds, the game code library is built from the player's own game files
 # - on a computer, by its start screen's Build for Android (runtime/gamebuild.c gamebuild_run_android) or by
@@ -38,5 +38,5 @@ W() { cygpath -m "$1" 2>/dev/null || echo "$1"; }
 echo "sdk.dir=$(W "$SDK")" > android/local.properties
 GRADLE=./gradlew; [ $HOST = windows-x86_64 ] && GRADLE=./gradlew.bat
 (cd android && "$GRADLE" --no-daemon -q assembleRelease)
-cp android/app/build/outputs/apk/release/app-release.apk "$A/3DWorldRecomp-$VERSION-android.apk"
-echo "built $A/3DWorldRecomp-$VERSION-android.apk ($(du -h "$A/3DWorldRecomp-$VERSION-android.apk" | cut -f1))"
+cp android/app/build/outputs/apk/release/app-release.apk "$A/3DNewWorld-$VERSION-android.apk"
+echo "built $A/3DNewWorld-$VERSION-android.apk ($(du -h "$A/3DNewWorld-$VERSION-android.apk" | cut -f1))"

@@ -11,10 +11,10 @@
 
 #define SETTINGS_FILE settings_file()
 
-// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's 3dworldrecomp.ini)
+// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's 3dnewworld.ini)
 static const char *settings_file(void) {
     const char *e = getenv("LARECOMP_SETTINGS");
-    return e && *e ? e : "3dworldrecomp.ini";
+    return e && *e ? e : "3dnewworld.ini";
 }
 
 Settings g_settings = {
@@ -203,10 +203,14 @@ void settings_load(void) {
     if (loaded) return;
     loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
-    // larecomp.ini until 2026-10-25: renamed, then saved again below (without Link's Awakening's keys)
-    bool migrated = !f && !getenv("LARECOMP_SETTINGS") && rename("larecomp.ini", SETTINGS_FILE) == 0;
-    if (migrated) {
-        LOG("[settings] larecomp.ini renamed to %s\n", SETTINGS_FILE);
+    // 3dworldrecomp.ini until v1.3.1 (3DWorldRecomp was renamed 3DNewWorld), larecomp.ini until 2026-10-25: renamed,
+    // then saved again below (without Link's Awakening's keys)
+    static const char *const earlier[] = {"3dworldrecomp.ini", "larecomp.ini"};
+    bool migrated = false;
+    for (int i = 0; i < 2 && !f && !migrated && !getenv("LARECOMP_SETTINGS"); i++) {
+        if (rename(earlier[i], SETTINGS_FILE) != 0) continue;
+        migrated = true;
+        LOG("[settings] %s renamed to %s\n", earlier[i], SETTINGS_FILE);
         f = fopen(SETTINGS_FILE, "r");
     }
     if (!f) {  // (a first start: on a Steam Deck its steady 30 fps preset)
@@ -417,7 +421,7 @@ void settings_load(void) {
     if (migrated) settings_save();
 }
 
-// The settings as 3dworldrecomp.ini has them, written through put: to the file, or to a buffer (Out.s) for the log
+// The settings as 3dnewworld.ini has them, written through put: to the file, or to a buffer (Out.s) for the log
 typedef struct { FILE *f; char *s; size_t n, cap; } Out;
 static void put(void *ctx, const char *fmt, ...) {
     Out *o = ctx;
@@ -432,7 +436,7 @@ static void put(void *ctx, const char *fmt, ...) {
 }
 
 static void write_settings(void *o) {
-    put(o, "# 3DWorldRecomp settings (edited from the in-game menu: F1, or L3+R3 on a controller)\n");
+    put(o, "# 3DNewWorld settings (edited from the in-game menu: F1, or L3+R3 on a controller)\n");
     put(o, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     put(o, "hud = %s\n", g_settings.hud == HUD_MIDDLE ? "middle" : g_settings.hud == HUD_21_9 ? "21:9" : "edges");
     put(o, "pause = %s\n", g_settings.pause == PAUSE_MIDDLE ? "middle" : "fill");

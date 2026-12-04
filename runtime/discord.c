@@ -38,7 +38,7 @@
 #include "rt.h"
 #include "settings.h"
 
-// 3DWorldRecomp's application on Discord (discord.com/developers/applications): its name is what the profile says is
+// 3DNewWorld's application on Discord (discord.com/developers/applications): its name is what the profile says is
 // being played, its Rich Presence art asset "icon" the picture. LARECOMP_DISCORD_APP_ID overrides it (tests).
 #define DISCORD_APP_ID ""  // (none yet: PrimeRecomp's would name the wrong game on profiles)
 
@@ -282,7 +282,7 @@ static bool send_status(const char *details, const char *state, long long start_
     snprintf(j, sizeof j,
              "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":%d,\"activity\":{\"details\":\"%s\",%s%s%s"
              "\"timestamps\":{\"start\":%lld},\"assets\":{\"large_image\":\"icon\",\"large_text\":\"Super Mario 3D World + "
-             "Bowser's Fury - 3DWorldRecomp %s\"}}},\"nonce\":\"%d\"}",
+             "Bowser's Fury - 3DNewWorld %s\"}}},\"nonce\":\"%d\"}",
              self_pid(), d, *s ? "\"state\":\"" : "", s, *s ? "\"," : "", start_ms, v, nonce);
     return send_frame(OP_FRAME, j);
 }
@@ -304,7 +304,7 @@ static void *discord_thread(void *arg) {
     bool sent_any = false, said_missing = false, said_refused = false;
     uint64_t next_try = 0, last_send = 0;
     int nonce = 0, errors = 0;
-    long long start_ms = (long long)time(NULL) * 1000;  // (the profile's "elapsed": since 3DWorldRecomp started)
+    long long start_ms = (long long)time(NULL) * 1000;  // (the profile's "elapsed": since 3DNewWorld started)
     for (;;) {
         uint64_t now = plat_now_ns();
         if (!*id || !g_settings.discord) {
@@ -409,7 +409,7 @@ const char *discord_status_text(void) {
     switch (g_state) {
     case ST_CONNECTED: return "Shown on your Discord profile now.";
     case ST_LOOKING: return "Discord isn't running on this computer: it's shown once Discord starts.";
-    case ST_REFUSED: return "The Discord app turned 3DWorldRecomp away (3dworldrecomp.log has its reason).";
+    case ST_REFUSED: return "The Discord app turned 3DNewWorld away (3dnewworld.log has its reason).";
     case ST_NO_APP_ID: return "Not available in this build.";
     case ST_TEST: return "Off in test runs.";
     default: return "Off.";

@@ -510,7 +510,7 @@ static void tab_display(void) {
     }
     opt_toggle("Show FPS", &g_settings.show_fps, false,
                "Shows the frame rate in the top right corner, and below it what each frame takes, in milliseconds: "
-               "RENDER the game's drawing and 3DWorldRecomp's translation of it (the CPU), GPU the graphics card's "
+               "RENDER the game's drawing and 3DNewWorld's translation of it (the CPU), GPU the graphics card's "
                "work. The larger is what holds the frame rate back - a frame at 60 fps has 16.7 ms.");
     {   // (runtime/hle/smooth.c: the game still steps 60 times a second, the frames between are placed)
         static const int rates[] = {60, 90, 120, 144};
@@ -731,7 +731,7 @@ static void tab_display(void) {
     opt_section("Advanced");
     // (runtime/nvn/vulkan/turbo.c. Eden's other advanced and extra graphics options - GPU accuracy, dynamic state,
     // descriptor indexing, unswizzling, buffer history, the rescale and bloom hacks, ASTC decoding, VRAM use, DRAM size,
-    // fast GPU time - tune how an emulator turns the Switch's GPU work into the PC's; 3DWorldRecomp renders the game's
+    // fast GPU time - tune how an emulator turns the Switch's GPU work into the PC's; 3DNewWorld renders the game's
     // work natively, so they have nothing to act on here)
     opt_toggle("Force maximum GPU clocks", &g_settings.gpu_max_clocks, false,
                "Keeps your graphics card at its top clocks by giving it a little work of its own all the time, as "
@@ -966,7 +966,7 @@ static void tab_mods(void) {
         "GameBanana and similar sites, and Atmosphere cheat files.\n\nTo add one, open the mods folder (below) and "
         "unpack the mod's archive into a folder of its own there. Its romfs or cheats folder can be right inside that "
         "folder, or where an archive for the Switch's SD card has it (atmosphere\\contents\\010028600EBDA000\\romfs); "
-        "3DWorldRecomp finds it either way. Mods made for your version of Super Mario 3D World + Bowser's Fury "
+        "3DNewWorld finds it either way. Mods made for your version of Super Mario 3D World + Bowser's Fury "
         "(1.0.0 or 1.2.2: a code mod is made for one).";
     int n = mods_count(), move_from = -1, move_to = -1;  // (a move: after the rows - the row keeps its id, and the cursor)
     if (!n) opt_action("No mods in the mods folder", "", how, false);
@@ -1011,14 +1011,14 @@ static void tab_mods(void) {
         }
     }
     if (move_from >= 0) { mods_move(move_from, move_to); settings_save(); }
-    if (opt_button("Open the mods folder", n ? how : "Opens the mods folder, in 3DWorldRecomp's folder: where mods go."))
+    if (opt_button("Open the mods folder", n ? how : "Opens the mods folder, in 3DNewWorld's folder: where mods go."))
         open_mods_folder();
     opt_section("Texture mods");
     {   // (runtime/nvn/vulkan/texmods.c)
         char d[1100];
         snprintf(d, sizeof d,
                  "Draws image files from the mods folder in place of the game's own textures: texture packs made for "
-                 "3DWorldRecomp. Each file is named after the texture it replaces, the way Dump textures names them "
+                 "3DNewWorld. Each file is named after the texture it replaces, the way Dump textures names them "
                  "(tex_<size>_<name>), in any folders under mods. PNG, or DDS (BC1 to BC7: smaller and faster for "
                  "big packs); bigger than the original is fine. Packs for the Wii U game (Cemu's) don't fit the "
                  "Switch version's textures.\n\nFrom the next start. Found: %d replacement texture%s.",
@@ -1159,12 +1159,12 @@ static void tab_audio(void) {
     }
     opt_toggle("Room reverb", &g_settings.reverb, true,
                "The game's echo in caves, ruins and big rooms.");
-    // (LAS Recomp's "Movie audio" isn't shown; 3dworldrecomp.ini movie_audio still mutes the game's movies)
+    // (LAS Recomp's "Movie audio" isn't shown; 3dnewworld.ini movie_audio still mutes the game's movies)
     // (Rumble: the Controls tab, where players look for it - issue #9)
     opt_end();
 }
 
-// Quit: back to the start screen (the game reboots to it - 3DWorldRecomp's own since 2026-10-23; e12a7f6 had a
+// Quit: back to the start screen (the game reboots to it - 3DNewWorld's own since 2026-10-23; e12a7f6 had a
 // "Restart Game" here while it was still LAS Recomp's) or out to the desktop. Each asks first (progress since the
 // last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
@@ -1174,8 +1174,8 @@ static void tab_quit(float scale, bool in_game) {
         ask = 0;
     const char *lost = in_game ? "\n\nProgress since your last save is lost." : "";
     char d1[200], d2[200];
-    snprintf(d1, sizeof d1, "Leaves the game for the 3DWorldRecomp start screen (PLAY starts it again).%s", lost);
-    snprintf(d2, sizeof d2, "Closes 3DWorldRecomp.%s", lost);
+    snprintf(d1, sizeof d1, "Leaves the game for the 3DNewWorld start screen (PLAY starts it again).%s", lost);
+    snprintf(d2, sizeof d2, "Closes 3DNewWorld.%s", lost);
     opt_begin("##quit", scale);
     opt_section("Quit");
     if (!ask) {
@@ -1250,7 +1250,7 @@ static void sticks_section(void) {
          "moves Mario or turns the camera. Past it the stick counts up from zero, so full tilt is still full. 5% to "
          "start with; raise it if the dot stays lit with the stick let go, lower it if small moves are lost.");
     // (PrimeRecomp's "Left stick straight ahead" isn't shown: it was for Metroid's Classic controls, where the stick
-    // turns Samus; 3dworldrecomp.ini left_stick_straight still sets it)
+    // turns Samus; 3dnewworld.ini left_stick_straight still sets it)
 }
 
 // Report a bug (runtime/report.c): the Bug report form's questions, the log to send with it, and sending it to the
@@ -1272,7 +1272,7 @@ static void open_file(const char *path) {  // (its own program: a text editor fo
 }
 
 static void tab_report(bool in_game) {
-    static ReportForm f;  // (kept while 3DWorldRecomp runs: closing the menu doesn't lose what was typed)
+    static ReportForm f;  // (kept while 3DNewWorld runs: closing the menu doesn't lose what was typed)
     static bool own_copy, log_ok, setup_filled, shot_test = getenv("LARECOMP_REPORT_TEST") != NULL;
     static int log_sel = -1, was_state = -1;
     if (!setup_filled) {
@@ -1311,7 +1311,7 @@ static void tab_report(bool in_game) {
     text_row("What happened", f.what, sizeof f.what, "What you saw or heard, and what you expected instead.");
     text_row("Where and how", f.where, sizeof f.where, "Where, and how to make it happen: the course (1-2, Lake Lapcat...) or the "
              "menu, cutscene or start screen, and the moment. Does it happen every time? The steps to get there help a lot.");
-    text_row("Your setup", f.setup, sizeof f.setup, "Filled in from what 3DWorldRecomp knows: your controller, whether you "
+    text_row("Your setup", f.setup, sizeof f.setup, "Filled in from what 3DNewWorld knows: your controller, whether you "
              "started it from Steam, your display, the frame rate, HDR, the upscaler, mods and your graphics card. Add your "
              "CPU, the aspect ratio you play at, or anything else that may matter.");
 
@@ -1327,16 +1327,16 @@ static void tab_report(bool in_game) {
         std::string which = logs[i].this_run ? "the log of the run you're in now"
                                              : "last written " + when_text(logs[i].modified);
         snprintf(desc, sizeof desc, "%s - %s. Send the log of the run where the problem happened: each start of "
-                 "3DWorldRecomp renames the last log to 3dworldrecomp.previous.log and begins a new one, so after a crash or "
+                 "3DNewWorld renames the last log to 3dnewworld.previous.log and begins a new one, so after a crash or "
                  "a freeze it's the run before's. It's sent along with the report, always, with your home folder written "
                  "as ~ in it.", logs[i].name, which.c_str());
         if (opt_radio(label, log_sel == i, desc)) log_sel = i;
     }
     if (!nlogs) {
         opt_disable_next();
-        opt_action("No log found", "", "3DWorldRecomp writes no log file in this run (it was started from a terminal, or "
+        opt_action("No log found", "", "3DNewWorld writes no log file in this run (it was started from a terminal, or "
                    "with what it prints sent elsewhere), and there's none from an earlier run. A report can't be sent "
-                   "without one: start 3DWorldRecomp the usual way, make the problem happen, then report it.");
+                   "without one: start 3DNewWorld the usual way, make the problem happen, then report it.");
     } else if (opt_action("Open the log", "", "Opens the chosen log, so you can see what's sent.")) {
         open_file(logs[log_sel].path);
     }
@@ -1346,7 +1346,7 @@ static void tab_report(bool in_game) {
                   "Bowser's Fury for Nintendo Switch, version 1.0.0 or 1.2.2."))
         own_copy = !own_copy;
     if (opt_check("The log is from the problem's run", log_ok, "", "The log chosen above is from the run where the "
-                  "problem happened, not from a later start of 3DWorldRecomp."))
+                  "problem happened, not from a later start of 3DNewWorld."))
         log_ok = !log_ok;
     if (opt_check("I looked at the open issues", f.checked_issues, "", "This problem isn't on the open issues yet "
                   "(See the open issues, below, opens them in your browser). If it is, add to that one on GitHub instead."))
@@ -1368,8 +1368,8 @@ static void tab_report(bool in_game) {
     if (!log_ok) missing += "\n- the log check";
     static const char *const sign_desc = "The report goes on the project's GitHub Issues under your own GitHub account, "
         "so GitHub tells you when someone replies, and you can add screenshots or a video to it. Signing in shows a code: "
-        "3DWorldRecomp opens github.com/login/device in your browser (or open it on your phone) - enter the code there and "
-        "authorize 3DWorldRecomp. No GitHub account? Making one is free. The sign-in is kept only until 3DWorldRecomp closes.";
+        "3DNewWorld opens github.com/login/device in your browser (or open it on your phone) - enter the code there and "
+        "authorize 3DNewWorld. No GitHub account? Making one is free. The sign-in is kept only until 3DNewWorld closes.";
     if (!report_available()) {
         opt_disable_next();
         opt_action("Sign in with GitHub", "", "Sending from here isn't set up in this build. Use the form on GitHub, "
@@ -1385,7 +1385,7 @@ static void tab_report(bool in_game) {
         char desc[700];
         long left = (long)(rs.code_expires - time(NULL));
         snprintf(desc, sizeof desc, "Go to %s (in your browser, or on your phone), enter this code and authorize "
-                 "3DWorldRecomp.%s It works for %ld more minutes. Select this to open the page again.", rs.verify_url,
+                 "3DNewWorld.%s It works for %ld more minutes. Select this to open the page again.", rs.verify_url,
                  clipped ? " The code is on the clipboard too." : "", left > 0 ? (left + 59) / 60 : 0);
         if (opt_action("Enter this code on GitHub", rs.user_code, desc)) SDL_OpenURL(rs.verify_url);
         if (opt_action("Cancel sign-in", "", "Stops signing in.")) report_sign_in_cancel();
@@ -1400,7 +1400,7 @@ static void tab_report(bool in_game) {
             report_send(&f);
         }
         if (opt_action("Sign out", rs.login[0] ? rs.login : "", "Forgets the GitHub sign-in now (it's forgotten anyway "
-                       "when 3DWorldRecomp closes)."))
+                       "when 3DNewWorld closes)."))
             report_sign_out();
     } else if (rs.state == REP_SENDING) {
         opt_disable_next();

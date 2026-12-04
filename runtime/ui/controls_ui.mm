@@ -46,7 +46,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     } else
         snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
                                                bind_key_combo_name(slot, keys, sizeof keys), dev, slot);
-    // changed from the default: navy text; the same button / keys on two inputs (a hand-edited 3dworldrecomp.ini): red
+    // changed from the default: navy text; the same button / keys on two inputs (a hand-edited 3dnewworld.ini): red
     // (the keyboard's menu keys are a set of their own: Space jumping in play and accepting in menus is no clash)
     bool menu_slot = dev == BIND_DEV_KEY && slot >= BIND_PLAY_KEY_COUNT;
     int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : menu_slot ? BIND_KEY_COUNT : BIND_PLAY_KEY_COUNT;
@@ -159,7 +159,7 @@ extern "C" void controls_bindings_draw(float scale) {
 
     int cd, cs, ms;
     bind_capture_active(&cd, &cs, &ms);
-    // a finished capture: say what happened, keep 3dworldrecomp.ini current
+    // a finished capture: say what happened, keep 3dnewworld.ini current
     static int seen_serial = -1;
     static char msg[400];
     int rdev, rslot, rother, serial;

@@ -1,4 +1,4 @@
-# Building 3DWorldRecomp on Windows (x86-64)
+# Building 3DNewWorld on Windows (x86-64)
 
 Status: part of main. Builds and runs the game on Vulkan (with your own game files); `make dist` packages the
 release zip.
@@ -28,10 +28,11 @@ Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, 
 ## Package
     make gen-helper     # the game code generator without Python (build/helper/3dwgen)
     tools/fetch_zig.sh  # the compiler the start screen builds the game code with (build/zig)
-    make dist           # -> build/dist/3DWorldRecomp-<version>-windows.zip (no game code inside)
+    make dist           # -> build/dist/3DNewWorld-<version>-windows.zip (no game code inside)
 
-The zip's `3DWorldRecomp/` folder holds `3dworldrecomp.exe` (icon from `docs/icon/icon.ico`, via windres),
-`3dwgen/`, `zig/` and the DLLs. No installer: game files, saves and settings are kept next to the exe, so
+The zip's folder holds `3dnewworld.exe` (icon from `docs/icon/icon.ico`, via windres), `3dwgen/`, `zig/` and the
+DLLs. While the Makefile's `DIST_BRIDGE` is set, the folder keeps its name from before v1.3.1, `3DWorldRecomp/`, and
+holds the same program as `3dworldrecomp.exe` too: older versions' updaters look for both. No installer: game files, saves and settings are kept next to the exe, so
 the folder must be writable (the app says so and quits if it isn't, e.g. under Program Files). A source checkout
 with `extracted/` in the starting folder keeps using that folder instead.
 

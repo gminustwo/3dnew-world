@@ -7,8 +7,8 @@
 
 **3DNewWorld** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
 (Apple Silicon) and Linux, including the Steam Deck, with an experimental Android version. The game's code is
-statically recompiled; its graphics run on Vulkan. The program itself, its downloads and its files are named
-**3DWorldRecomp**.
+statically recompiled; its graphics run on Vulkan. It was called **3DWorldRecomp** until v1.3.1: a copy set up before
+then keeps its files, settings and shortcuts and updates in place.
 
 Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
 
@@ -22,8 +22,8 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 > **Bug reports:**
 >
 > Use the **Bug report** form on [Issues](https://github.com/gminustwo/3dnew-world/issues/new/choose) and attach the
-> log of the run where the problem happened: `3dworldrecomp.log`, or `3dworldrecomp.previous.log` if you've started
-> 3DWorldRecomp again since. [Reporting a problem](#reporting-a-problem) says where it is on each platform.
+> log of the run where the problem happened: `3dnewworld.log`, or `3dnewworld.previous.log` if you've started
+> 3DNewWorld again since (`3dworldrecomp.log` / `3dworldrecomp.previous.log` in v1.3.0 and earlier). [Reporting a problem](#reporting-a-problem) says where it is on each platform.
 
 ## Features
 
@@ -66,7 +66,7 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
   start builds the whole game's (about 1,800 shader programs, read from your own game files): a few seconds on a fast
   PC, longer on a Steam Deck or a phone (up to a few minutes, once); later starts are quicker
 - The start screen shows the game's own title pictures (from your files) and checks for updates
-- Report a bug from inside 3DWorldRecomp (F1 menu: Report a bug): your answers and the log go to
+- Report a bug from inside 3DNewWorld (F1 menu: Report a bug): your answers and the log go to
   [Issues](https://github.com/gminustwo/3dnew-world/issues) under your own GitHub account
 
 ## Requirements
@@ -82,36 +82,36 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Your own Super Mario 3D World + Bowser's Fury game files, version 1.0.0 or 1.2.2, **extracted**: a folder holding
   `exefs` and `romfs` (extract both from your own dump with your usual Switch tools; for 1.2.2, with the update
   applied), or a [`.nup`](https://github.com/a55uka/nup) file of your dump (the base game and its updates in one
-  file: 3DWorldRecomp unpacks the newest version in it that it runs). 3DWorldRecomp never asks for keys.
+  file: 3DNewWorld unpacks the newest version in it that it runs). 3DNewWorld never asks for keys.
 
 ## Getting started
 
 ### Windows
 
-1. Download `3DWorldRecomp-v1.0.0-windows.zip` from [Releases](https://github.com/gminustwo/3dnew-world/releases)
+1. Download `3DNewWorld-<version>-windows.zip` from [Releases](https://github.com/gminustwo/3dnew-world/releases)
    and extract it somewhere you can write to (e.g. Documents or a games folder - not Program Files).
-2. Run `3dworldrecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
+2. Run `3dnewworld.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
    `romfs` (or your `.nup` file: **Game file (.nup)**), then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
    a few minutes.
 3. Press **Play**.
 
-Everything 3DWorldRecomp writes - game files, saves, settings (`3dworldrecomp.ini`), logs - stays in its own folder,
+Everything 3DNewWorld writes - game files, saves, settings (`3dnewworld.ini`), logs - stays in its own folder,
 apart from a short note of where that folder is (`%LOCALAPPDATA%\3DWorldRecomp\copies.txt`) so that newer versions
 find it.
 
 ### macOS (Apple Silicon)
 
-1. Download `3DWorldRecomp-v1.0.0-macOS.dmg` from [Releases](https://github.com/gminustwo/3dnew-world/releases),
-   open it and drag **3DWorldRecomp** onto **Applications**.
-2. 3DWorldRecomp isn't notarized by Apple, so macOS won't open it as downloaded. Open Terminal once and run:
+1. Download `3DNewWorld-v1.0.0-macOS.dmg` from [Releases](https://github.com/gminustwo/3dnew-world/releases),
+   open it and drag **3DNewWorld** onto **Applications**.
+2. 3DNewWorld isn't notarized by Apple, so macOS won't open it as downloaded. Open Terminal once and run:
 
    ```
-   xattr -dr com.apple.quarantine /Applications/3DWorldRecomp.app
+   xattr -dr com.apple.quarantine /Applications/3DNewWorld.app
    ```
 
    This clears the "downloaded from the internet" mark from the app and from the tools inside it that recompile
    the game: without this, macOS stops them. Do it again after each update.
-3. Open 3DWorldRecomp. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`,
+3. Open 3DNewWorld. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`,
    **Set up**, then **Play**.
 
 Everything it writes goes to `~/Library/Application Support/io.github.sm3dwrecomp`. The first time each effect
@@ -120,18 +120,18 @@ appears, MoltenVK compiles its shader for Metal, which can show as a brief hitch
 
 ### Linux
 
-1. Download `3DWorldRecomp-v1.0.0-linux-x86_64.AppImage` from
+1. Download `3DNewWorld-v1.0.0-linux-x86_64.AppImage` from
    [Releases](https://github.com/gminustwo/3dnew-world/releases) and make it executable (`chmod +x`, or in your file
    manager: Properties -> Permissions -> executable).
 2. Run it. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`, **Set up**, then
    **Play**.
 
-Everything it writes goes to `~/.local/share/3dworldrecomp`. If the AppImage won't start with a FUSE error, install
+Everything it writes goes to `~/.local/share/3dnewworld`. If the AppImage won't start with a FUSE error, install
 your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 
 ### Steam Deck
 
-1. In Desktop Mode, put the AppImage in your home folder (e.g. `~/Games/3DWorldRecomp/`), right-click it ->
+1. In Desktop Mode, put the AppImage in your home folder (e.g. `~/Games/3DNewWorld/`), right-click it ->
    Properties -> Permissions -> "Is executable", and copy your game files (the folder with `exefs` and `romfs`) onto
    the Deck or its SD card.
 2. Run the AppImage, choose the game folder and **Set up** (once; it takes a while on the Deck). Do this in Desktop
@@ -141,44 +141,44 @@ your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 
 ### Android (experimental)
 
-The Android app can't set the game up on the phone: 3DWorldRecomp on your computer builds it for the phone. The whole
+The Android app can't set the game up on the phone: 3DNewWorld on your computer builds it for the phone. The whole
 setup in 90 seconds:
 
 https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 
 1. On your computer, with the game set up: **Settings > Prelaunch > Build for Android** (it takes about as long as
    the setup did).
-2. Install `3DWorldRecomp-<version>-android.apk` from the same release on the phone, and open it once.
+2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DWorldRecomp on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
+4. Open 3DNewWorld on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
 
 It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
 first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
 something looks wrong, please report it on the [Issues page](https://github.com/gminustwo/3dnew-world/issues) with
-`3dworldrecomp.log`. It is in the same folder as
+`3dnewworld.log`. It is in the same folder as
 `extracted`, `Android/data/io.github.sm3dwrecomp/files`, which the phone's own file manager usually hides: connect
 the phone to the computer with USB (File transfer) as in step 3 and copy it from there (or `adb pull
-/sdcard/Android/data/io.github.sm3dwrecomp/files/3dworldrecomp.log`). The next start renames it to
-`3dworldrecomp.previous.log` and the one after that loses it, so copy it before opening the app again. More in
+/sdcard/Android/data/io.github.sm3dwrecomp/files/3dnewworld.log`). The next start renames it to
+`3dnewworld.previous.log` and the one after that loses it, so copy it before opening the app again. More in
 [docs/android.md](docs/android.md).
 
 ### Updating
 
 The start screen checks for a new version and offers it: **UPDATE TO ...** under PLAY. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
-keep working - and 3DWorldRecomp restarts by itself; on macOS it opens the download page. Your game files, saves and settings stay; if the new version
+keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on macOS it opens the download page. Your game files, saves and settings stay; if the new version
 needs the game code built again, the start screen does that from the game files already there. The check only asks
 GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates).
 
 ### Starting from a launcher (Playnite, Steam, ...)
 
-Two arguments start 3DWorldRecomp without its start screen, for a game launcher's shortcut (Playnite: the game's
+Two arguments start 3DNewWorld without its start screen, for a game launcher's shortcut (Playnite: the game's
 Actions; Steam: Properties -> Launch Options; the AppImage takes them too): `--play` builds the shaders and goes
 straight into the game; `--preload-shaders` does the same. Until the game files are set up, both open the start
 screen as usual.
 
-**3DWorldRecomp's own menu** (graphics, controls, audio, cheats, quitting): **F1**, or on a controller both sticks
+**3DNewWorld's own menu** (graphics, controls, audio, cheats, quitting): **F1**, or on a controller both sticks
 pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
 
 ## Online co-op
@@ -240,7 +240,7 @@ community-run service that stands in for Nintendo's retired servers. Nintendo's 
    and allow the port. Your password goes only to Nextendo.
 3. In the game: Local/Online > Online Play.
 
-The sign-in stays on this computer in `nextendo_account.json`, next to your settings (`3dworldrecomp.ini`): don't
+The sign-in stays on this computer in `nextendo_account.json`, next to your settings (`3dnewworld.ini`): don't
 share that file. **Sign out** deletes it; turning **Online Play** off keeps you signed in but gives the game no
 internet. The friends you play with are your Nextendo friends (add them at nextendo.network).
 
@@ -253,7 +253,7 @@ TLS checked against Nextendo's server key. Local Wireless Play (above) is separa
 
 ## Reporting a problem
 
-The quickest way is from 3DWorldRecomp itself: **Report a bug** in the F1 menu (or in Settings on the start screen)
+The quickest way is from 3DNewWorld itself: **Report a bug** in the F1 menu (or in Settings on the start screen)
 asks the form's questions, fills in your setup, and sends the report to
 [Issues](https://github.com/gminustwo/3dnew-world/issues) with the log of the run you pick - this run's, or the run
 before's after a crash. You sign in with your GitHub account (a code to enter at github.com/login/device), so the
@@ -268,29 +268,32 @@ report one problem per issue. What to have at hand:
   or 1.2.2, under the start screen's status). A newer version may already fix it: the start screen offers it.
 - **What happened and where**: the world and course (or the menu, map, cutscene or start screen), the moment, whether
   it happens every time, and how to get there.
-- **The log (required)**: a bug report needs the log of the run where the problem happened. 3DWorldRecomp writes it to
-  `3dworldrecomp.log`, and each start renames the last one to `3dworldrecomp.previous.log` and begins a new one. So if
-  you started 3DWorldRecomp again after the problem, attach `3dworldrecomp.previous.log`; after a second start the log
+- **The log (required)**: a bug report needs the log of the run where the problem happened. 3DNewWorld writes it to
+  `3dnewworld.log`, and each start renames the last one to `3dnewworld.previous.log` and begins a new one. So if
+  you started 3DNewWorld again after the problem, attach `3dnewworld.previous.log`; after a second start the log
   of the problem is gone, so copy it somewhere before you play again. Drag it into the issue. Both are in
-  3DWorldRecomp's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder /
+  3DNewWorld's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder /
   Show in Finder):
-  - Windows: next to `3dworldrecomp.exe`
-  - Linux and Steam Deck: `~/.local/share/3dworldrecomp`
+  - Windows: next to `3dnewworld.exe`
+  - Linux and Steam Deck: `~/.local/share/3dnewworld`
+
+  (Before v1.3.1, when it was called 3DWorldRecomp: `3dworldrecomp.log` and `3dworldrecomp.previous.log`, next to
+  `3dworldrecomp.exe`, and `~/.local/share/3dworldrecomp` on Linux.)
   - macOS: `~/Library/Application Support/io.github.sm3dwrecomp`
   - Android: `Android/data/io.github.sm3dwrecomp/files`
 
   It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame
-  rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DWorldRecomp uses,
+  rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DNewWorld uses,
   which can include your user name.
-- **Your setup**: the controller (and whether you start 3DWorldRecomp through Steam or another launcher), your display,
+- **Your setup**: the controller (and whether you start 3DNewWorld through Steam or another launcher), your display,
   aspect ratio and frame rate, mods or a texture pack, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it
-  saves a capture of that frame in `build/f9_<frame>/` in 3DWorldRecomp's folder (zip it up).
+  saves a capture of that frame in `build/f9_<frame>/` in 3DNewWorld's folder (zip it up).
 - **Your save** can help too: zip up the `save` folder, in the same folder.
 
 ## Credits
 
-- 3DWorldRecomp is built on [PrimeRecomp](https://github.com/gminustwo/primerecomp) (MIT), itself a fork of
+- 3DNewWorld is built on [PrimeRecomp](https://github.com/gminustwo/primerecomp) (MIT), itself a fork of
   [LAS Recomp](https://github.com/peiikai/LASRecomp) (MIT).
 - The high frame rates and the Wii U movement and 360-degree movement options follow
   [Super3D](https://github.com/vfjoo888/Super3D) (MIT, copyright vfjoo888: `third_party/super3d/LICENSE`), whose hooks
@@ -299,13 +302,13 @@ report one problem per issue. What to have at hand:
 
 ## Legal
 
-3DWorldRecomp is a fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. *Super Mario 3D World*,
+3DNewWorld is a fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. *Super Mario 3D World*,
 *Bowser's Fury* and *Mario* are trademarks of Nintendo. No game files, game code, assets or fonts are included - not
 in this repository and not in release builds. You must provide your own legally obtained copy of the game.
 
 ## License
 
-3DWorldRecomp's code - LAS Recomp's, PrimeRecomp's and the changes made for Super Mario 3D World + Bowser's Fury - is
+3DNewWorld's code - LAS Recomp's, PrimeRecomp's and the changes made for Super Mario 3D World + Bowser's Fury - is
 open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT), Vulkan
 Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
 Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
@@ -314,7 +317,7 @@ Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to t
 usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
 LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
 listed below (Unicorn is under the GPL: the helper is a separate program the setup runs, and its sources are this
-repository plus Unicorn's published sources). The license covers 3DWorldRecomp's code only - it grants nothing for
+repository plus Unicorn's published sources). The license covers 3DNewWorld's code only - it grants nothing for
 Nintendo's game, which you must supply yourself.
 
 ### Source code of bundled third-party components

@@ -204,7 +204,7 @@ void plat_thread_background(void) { setpriority(PRIO_PROCESS, (id_t)gettid(), 10
 static void require_cpu(void) {
     __builtin_cpu_init();
     if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("ssse3")) return;
-    fprintf(stderr, "FATAL: 3DWorldRecomp needs a CPU with SSE4.2 (Intel Nehalem / 2008 or newer, AMD Bulldozer / 2011 "
+    fprintf(stderr, "FATAL: 3DNewWorld needs a CPU with SSE4.2 (Intel Nehalem / 2008 or newer, AMD Bulldozer / 2011 "
                     "or newer).\n");
     exit(1);
 }
@@ -240,13 +240,26 @@ void plat_init(void) {
             setenv("LARECOMP_DATA_ROOT", beside, 1);
         }
     }
-    // (else, the AppImage being read-only: $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default -
-    // runtime/paths.c)
+    // (else, the AppImage being read-only: $XDG_DATA_HOME/3dnewworld, ~/.local/share/3dnewworld by default -
+    // runtime/paths.c. Until v1.3.1, when 3DWorldRecomp became 3DNewWorld, it was .../3dworldrecomp: moved to the new
+    // name once, with a link left at the old one, so an earlier version started again still finds it.)
     const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    char dir[900];
-    if (xdg && *xdg == '/') snprintf(dir, sizeof dir, "%s/3dworldrecomp", xdg);
-    else snprintf(dir, sizeof dir, "%s/.local/share/3dworldrecomp", home && *home ? home : "/tmp");
+    char dir[900], old[900];
+    const char *base = xdg && *xdg == '/' ? xdg : NULL;
+    if (base) snprintf(dir, sizeof dir, "%s/3dnewworld", base), snprintf(old, sizeof old, "%s/3dworldrecomp", base);
+    else {
+        snprintf(dir, sizeof dir, "%s/.local/share/3dnewworld", home && *home ? home : "/tmp");
+        snprintf(old, sizeof old, "%s/.local/share/3dworldrecomp", home && *home ? home : "/tmp");
+    }
+    // (old may itself be a link - docs/linux.md: the data on the SD card -: then it's that link that moves, still
+    // pointing where it did, also while it leads nowhere - the card not in at this start: a new, empty folder here
+    // would have left the data on the card behind for good)
+    struct stat ns, os;
+    bool moved = !getenv("LARECOMP_DATA_ROOT") && lstat(dir, &ns) != 0 && lstat(old, &os) == 0 &&
+                 (S_ISDIR(os.st_mode) || S_ISLNK(os.st_mode)) && rename(old, dir) == 0;
+    if (moved && symlink("3dnewworld", old) != 0) {}  // (the link: relative, in the same folder)
     posix_log_to_file(dir);
+    if (moved) fprintf(stderr, "[paths] the data folder %s is now %s (3DWorldRecomp became 3DNewWorld)\n", old, dir);
     require_cpu();
 }
 

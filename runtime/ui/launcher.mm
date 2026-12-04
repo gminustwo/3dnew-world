@@ -1,6 +1,6 @@
 // Start screen, shown before the game boots (from PrimeRecomp's; 3D World's look since 2026-11-28): Play, Settings,
 // Quit on a card like the game's own pause menu, game-files status under them. Nothing of the game ships with
-// 3DWorldRecomp: on first launch the user picks the folder with their own game files (v1.0.0 or v1.2.2), we check
+// 3DNewWorld: on first launch the user picks the folder with their own game files (v1.0.0 or v1.2.2), we check
 // the main module's build id, copy the files and build the game's data image; Play stays disabled until that worked. The
 // background is the game's own title pictures (from the user's files): 3D World's and Bowser's Fury's, in turn.
 //
@@ -57,7 +57,7 @@ void vk_preload_seed_progress(int *done, int *total);  // (its first step: the s
 
 // (the game versions it runs: runtime/gamever.c, by main's build id)
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
-// it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; 3DWorldRecomp has none yet,
+// it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; 3DNewWorld has none yet,
 // so nothing is asked.)
 #define LARECOMP_VERSION "v1.3.0"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the log's first line: runtime/main.c)
@@ -202,7 +202,7 @@ static void set_failure(int k, const std::string &detail = "") {
         "Game packages (NSP, XCI) can't be used: choose the folder that holds the game's extracted exefs and romfs "
         "folders, or a .nup file.",
         "Make sure there's about 16 GB free and try again.",
-        "3DWorldRecomp needs version 1.0.0 (the cartridge's) or 1.2.2 (updated) of the game.",
+        "3DNewWorld needs version 1.0.0 (the cartridge's) or 1.2.2 (updated) of the game.",
         "Some of the game's files are missing. Extract the game's romfs again (in Ryujinx: right-click the game, "
         "Extract Data -> RomFS) and choose that folder.",
         "Make sure there's about 2 GB free and try again. If it keeps happening, report it on GitHub.",
@@ -224,7 +224,7 @@ static bool is_dir(const std::string &p) {
 
 // exefs: the folder with main and main.npdm; romfs: the folder with Worlds (the game's data root). Found
 // in the picked folder or a few levels below it (some folder layouts nest them). unusable: game packages there (NSP,
-// XCI, NSZ, XCZ, NCA), which 3DWorldRecomp doesn't read.
+// XCI, NSZ, XCZ, NCA), which 3DNewWorld doesn't read.
 // (a .nup game file - runtime/nup.h - in the folders it looks through: the first, in *nup)
 static bool is_nup(const std::string &path) {
     std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
@@ -497,7 +497,7 @@ static void prepare_game(void) {
         if (!m.empty()) { set_failure(FAIL_MISSING, m); goto done; }
     }
     {
-        // (the picked folder can't be 3DWorldRecomp's own copy: setting up again deletes that first)
+        // (the picked folder can't be 3DNewWorld's own copy: setting up again deletes that first)
         char a[4096], b[4096];
         mkdir(g_root.c_str(), 0755);
         if (realpath(exefs.c_str(), a) && realpath(g_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
@@ -505,7 +505,7 @@ static void prepare_game(void) {
             set_failure(FAIL_NOT_FOUND);
             goto done;
         }
-        // another 3DWorldRecomp's folder picked (an earlier version unpacked elsewhere): its files as set up there, and its
+        // another 3DNewWorld's folder picked (an earlier version unpacked elsewhere): its files as set up there, and its
         // saves where this copy has none (its settings were read already: the window's)
         std::string dir = parent_dir(exefs);
         if (parent_dir(romfs) == dir && check_copied_files(dir).empty()) {
@@ -581,7 +581,7 @@ extern "C" int app_prepare(const char *source) {
         (!is_dir(g_root + "/romfs") || missing_game_data(g_root + "/romfs").empty())) {
         if (app_game_ready(g_root.c_str())) {
             const char *ini = getenv("LARECOMP_SETTINGS");
-            if (!ini || !*ini) ini = "3dworldrecomp.ini";
+            if (!ini || !*ini) ini = "3dnewworld.ini";
             if (!file_exists(ini)) { settings_load(); settings_save(); }
             if (!file_exists(ini)) return 1;
             return printf("progress 1.0000 Game files ready.\n") < 0 || fflush(stdout) ? 1 : 0;
@@ -614,7 +614,7 @@ extern "C" int app_prepare(const char *source) {
             if (failed) fprintf(stderr, "[setup] %s: %s\n", job.c_str(), hint.c_str());
             if (failed || !app_game_ready(g_root.c_str()) || !note_setup_source()) return 1;
             const char *ini = getenv("LARECOMP_SETTINGS");
-            if (!ini || !*ini) ini = "3dworldrecomp.ini";
+            if (!ini || !*ini) ini = "3dnewworld.ini";
             if (!file_exists(ini)) { settings_load(); settings_save(); }
             if (!file_exists(ini)) return 1;
             return printf("progress 1.0000 Game files ready.\n") < 0 || fflush(stdout) ? 1 : 0;
@@ -943,7 +943,7 @@ static void popup_buttons_at(int n, float w) {
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
 }
 
-// The first Play ever (settings.menu_tip_seen): a note on opening the 3DWorldRecomp menu in game (it isn't obvious),
+// The first Play ever (settings.menu_tip_seen): a note on opening the 3DNewWorld menu in game (it isn't obvious),
 // OK starts the game. Returns true once OK is pressed. (LAS Recomp asked "authentic 16:9 or unlocked?" first; the
 // Aspect ratio setting only matters on windows wider than 16:9, so that isn't asked.)
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
@@ -956,7 +956,7 @@ static bool menu_tip(float) {
     static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
     static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
     ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted("3DWorldRecomp has its own menu: field of view, gyro aiming, resolution, controls and more.");
+    ImGui::TextUnformatted("3DNewWorld has its own menu: field of view, gyro aiming, resolution, controls and more.");
     ImGui::Spacing();
     int fam = bind_label_family() % 3;
     ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
@@ -981,7 +981,7 @@ static void update_popup(float) {
     UpdateInfo u;
     char msg[300], title[80];
     int st = update_state(&u, NULL, msg, sizeof msg);
-    snprintf(title, sizeof title, "3DWorldRecomp %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
+    snprintf(title, sizeof title, "3DNewWorld %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
     if (!popup_begin("##update", title, 980)) return;
     float k = ui_k();
     ImGui::PushTextWrapPos(0);
@@ -989,11 +989,11 @@ static void update_popup(float) {
     ImGui::Spacing();
     if (st == UPD_FAILED) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(w3d::warn), "%s", msg);
-        ImGui::TextDisabled("3DWorldRecomp is as it was. The release page has the download.");
+        ImGui::TextDisabled("3DNewWorld is as it was. The release page has the download.");
     } else {
         for (int i = 0; i < u.nnews; i++) ImGui::BulletText("%s", u.news[i]);
         ImGui::Spacing();
-        ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. 3DWorldRecomp restarts by itself."
+        ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. 3DNewWorld restarts by itself."
                                        : "Download it from the release page (this copy can't update itself).");
     }
     ImGui::PopTextWrapPos();
@@ -1169,7 +1169,7 @@ static void android_section(float sc) {
     }
     bool files = file_exists(g_root + "/exefs/main") && file_exists(g_root + "/romfs");
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("3DWorldRecomp's Android app (experimental) can't build the game code on a phone. Build it here, "
+    ImGui::TextDisabled("3DNewWorld's Android app (experimental) can't build the game code on a phone. Build it here, "
                         "from the game files set up on this computer, then copy one folder to the phone.");
     ImGui::BeginDisabled(!files || st == ANDROID_BUILDING);
     if (w3d::button(ready ? "Build for Android again" : "Build for Android")) android_build_start();
@@ -1197,19 +1197,19 @@ static void android_section(float sc) {
         ImGui::TextColored(theme::warn, "Couldn't build for Android: %s. The log has the details.", why.c_str());
     } else if (ready) {
         ImGui::TextColored(theme::good, "Ready to copy: the \"extracted\" folder in %s", dir.c_str());
-        ImGui::Text("1. Install 3DWorldRecomp-%s-android.apk (from the same release as this 3DWorldRecomp) on the phone, "
+        ImGui::Text("1. Install 3DNewWorld-%s-android.apk (from the same release as this 3DNewWorld) on the phone, "
                     "and open it once.", LARECOMP_VERSION);
         ImGui::Text("2. Connect the phone to this computer with a USB cable, and choose File transfer on the phone.");
         ImGui::Text("3. Copy the \"extracted\" folder into Android > data > io.github.sm3dwrecomp > files on the phone "
                     "(%.1f GB).", gb);
-        ImGui::Text("4. Open 3DWorldRecomp on the phone.");
+        ImGui::Text("4. Open 3DNewWorld on the phone.");
     }
     ImGui::PopTextWrapPos();
 }
 
 static SDL_Window *g_launcher_win;
 static bool g_files_deleted;  // set here: the start screen goes back to setting the game files up
-// Prelaunch, "Saves": where 3DWorldRecomp's save is, and a save imported from a Switch emulator or a folder
+// Prelaunch, "Saves": where 3DNewWorld's save is, and a save imported from a Switch emulator or a folder
 // (runtime/saveimport.c) - the current one moved aside as a backup, listed with the others to go back to.
 // LARECOMP_LAUNCHER_SHOT=<frame>:askimport (test): the list; :askimport<n> the question for its n-th; :import<n> that
 // one imported, as if Import was chosen.
@@ -1238,7 +1238,7 @@ static std::string save_label(const FoundSave &s) {  // "Eden (joe) - Feb 6, 202
     return l + " - " + when(s.mtime) + " - " + sz;
 }
 
-static bool own_save(void) {  // (3DWorldRecomp has a save: what an import moves aside)
+static bool own_save(void) {  // (3DNewWorld has a save: what an import moves aside)
     std::string d = std::string(saves_dir()) + "/save_0";
     DIR *dir = opendir(d.c_str());
     bool any = false;
@@ -1268,7 +1268,7 @@ static void saves_section(float sc) {
         }
     };
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("3DWorldRecomp's save is in %s", saves_dir());
+    ImGui::TextDisabled("3DNewWorld's save is in %s", saves_dir());
     ImGui::PopTextWrapPos();
     if (w3d::button("Show save folder")) {
         mkdir(saves_dir(), 0755);
@@ -1347,10 +1347,10 @@ static void saves_section(float sc) {
         ImGui::TextDisabled("%s", chosen.dir);
         ImGui::Spacing();
         if (has_own) {
-            ImGui::Text("It replaces 3DWorldRecomp's save - every slot in it.");
+            ImGui::Text("It replaces 3DNewWorld's save - every slot in it.");
             ImGui::TextDisabled("Yours is kept: moved aside, and listed under Import a save to go back to.");
         } else {
-            ImGui::Text("3DWorldRecomp has no save yet: this becomes it.");
+            ImGui::Text("3DNewWorld has no save yet: this becomes it.");
         }
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 20 * sc));
@@ -1389,7 +1389,7 @@ static void prelaunch_tab(float sc) {
     if (popup_begin("##delfiles", "Delete the game files?", 980)) {
         float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
         ImGui::PushTextWrapPos(0);
-        ImGui::Text("This deletes 3DWorldRecomp's copy of the game files (%.1f GB).", gb);
+        ImGui::Text("This deletes 3DNewWorld's copy of the game files (%.1f GB).", gb);
         ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
@@ -1405,7 +1405,7 @@ static void prelaunch_tab(float sc) {
                 rt_remove_game_files(g_android_dir.c_str());
                 rmdir(RT_ANDROID_COPY);  // (only if empty)
             }
-            set_job(ok ? "Game files deleted." : "Could not delete the game files (not in 3DWorldRecomp's data folder?).", !ok);
+            set_job(ok ? "Game files deleted." : "Could not delete the game files (not in 3DNewWorld's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
         }
@@ -1434,7 +1434,7 @@ static void prelaunch_tab(float sc) {
         char msg[300];
         int st = update_state(&u, NULL, msg, sizeof msg);
         bool on = g_settings.check_updates;
-        if (w3d::checkbox("Check for updates when 3DWorldRecomp starts", &on)) {
+        if (w3d::checkbox("Check for updates when 3DNewWorld starts", &on)) {
             g_settings.check_updates = on;
             settings_save();
             if (on) update_check_start(false);
@@ -1443,7 +1443,7 @@ static void prelaunch_tab(float sc) {
         ImGui::PushTextWrapPos(0);
         if (st == UPD_CHECKING) ImGui::Text("Checking...");
         else if (st == UPD_AVAILABLE) ImGui::TextColored(theme::accent, "%s is out: %s", tag_label(u.tag).c_str(), u.name);
-        else if (st == UPD_NONE && u.tag[0]) ImGui::Text("3DWorldRecomp is up to date (the latest is %s).", tag_label(u.tag).c_str());
+        else if (st == UPD_NONE && u.tag[0]) ImGui::Text("3DNewWorld is up to date (the latest is %s).", tag_label(u.tag).c_str());
         else if (st == UPD_FAILED) ImGui::TextColored(theme::warn, "%s", msg);
         ImGui::PopTextWrapPos();
         if (st != UPD_CHECKING && st != UPD_DOWNLOADING && st != UPD_INSTALLING) {
@@ -1461,7 +1461,7 @@ static void prelaunch_tab(float sc) {
     ImGui::Spacing();
     heading("About");
     ImGui::PushTextWrapPos(0);
-    ImGui::Text("3DWorldRecomp %s - Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.",
+    ImGui::Text("3DNewWorld %s - Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.",
                 tag_label(LARECOMP_VERSION).c_str());
     ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.0.0 or v1.2.2); nothing of the game is "
                         "included.");
@@ -1562,7 +1562,7 @@ extern "C" void launcher_run(const char *root) {
     }
     Page page = status.empty() ? MAIN : SETUP;
     if (was_package && !status.empty())
-        set_job("Game packages can't be used anymore", true, "3DWorldRecomp takes the game's extracted exefs and romfs "
+        set_job("Game packages can't be used anymore", true, "3DNewWorld takes the game's extracted exefs and romfs "
                 "folders now: choose the folder that holds them, then Set up. Your saves and settings stay.");
     if (status == FILES_INCOMPLETE) set_failure(FAIL_MISSING, incomplete);  // (not set up by itself: it'd fail the same)
     bool play = false;
@@ -1736,7 +1736,7 @@ extern "C" void launcher_run(const char *root) {
             int upd_s = update_state(&upd, &upd_f, NULL, 0);
             bool updating = upd_s == UPD_DOWNLOADING || upd_s == UPD_INSTALLING || upd_s == UPD_DONE;
             if (page == MAIN) {
-                // the menu on a card like the game's pause menu (theme.h w3d): 3DWorldRecomp in its navy header, a
+                // the menu on a card like the game's pause menu (theme.h w3d): 3DNewWorld in its navy header, a
                 // pill per item (Play first; Set Up Game Files and Update when there's reason), the game files' state
                 // under them; along the bottom, the game's controls bar: the version, and how to choose
                 float k = ds.y / 1080.0f, fs = 41 * k, sfs = 30 * k;
@@ -1759,7 +1759,7 @@ extern "C" void launcher_run(const char *root) {
                 ImVec2 ca(wp.x + cx, wp.y + cy), cb(ca.x + cw, ca.y + ch);
                 w3d::card(dl, ca, cb, hh, k);
                 {
-                    const char *t = "3DWorldRecomp";
+                    const char *t = "3DNewWorld";
                     float tfs = 64 * k;
                     ImFont *tf = font_at(tfs);
                     ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, t);
@@ -1823,11 +1823,11 @@ extern "C" void launcher_run(const char *root) {
                 dl->AddText(sf, sfs, ImVec2(sx + tick, sy), status.empty() ? w3d::green : w3d::warn, st1.c_str(), NULL, pw - tick);
                 dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k), w3d::gray, st2, NULL, pw);
 
-                // the controls bar: 3DWorldRecomp and its version at the left, the confirm button at the right
+                // the controls bar: 3DNewWorld and its version at the left, the confirm button at the right
                 float by = wp.y + ds.y - bar_h, bmid = by + bar_h * 0.5f;
                 dl->AddRectFilled(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, wp.y + ds.y), IM_COL32(8, 30, 58, 178));
                 dl->AddLine(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, by), IM_COL32(255, 255, 255, 40), 1.5f * k);
-                const char *name = "3DWorldRecomp";
+                const char *name = "3DNewWorld";
                 std::string ver = tag_label(LARECOMP_VERSION);
                 ImVec2 ns = sf->CalcTextSizeA(sfs, FLT_MAX, 0, name);
                 dl->AddText(sf, sfs, ImVec2(wp.x + 44 * k, bmid - ns.y * 0.5f), w3d::white, name);
@@ -1876,7 +1876,7 @@ extern "C" void launcher_run(const char *root) {
                     pthread_mutex_unlock(&g_lock);
                     char line[200];
                     snprintf(line, sizeof line, "%s   %d%%", step.c_str(), (int)(f * 100));
-                    const char *notes[] = {"The game code for 3DWorldRecomp's Android app, from your game files here. "
+                    const char *notes[] = {"The game code for 3DNewWorld's Android app, from your game files here. "
                                            "It takes about as long as the setup did."};
                     progress_panel(ds, sc, "Building for Android", line, notes, 1, f);
                 }
@@ -1923,20 +1923,20 @@ extern "C" void launcher_run(const char *root) {
                 };
                 std::string src_d = "The folder with your own game folders (exefs/romfs) of Super Mario 3D World + Bowser's "
                                     "Fury for Nintendo Switch: version 1.0.0 (the cartridge's) or 1.2.2 (updated). The game isn't "
-                                    "included with 3DWorldRecomp.";
+                                    "included with 3DNewWorld.";
                 if (!src.empty()) src_d += "\n\nChosen: " + src;
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;
-                std::string ex_d = "Copies the game files 3DWorldRecomp needs and recompiles the game from them. This only "
+                std::string ex_d = "Copies the game files 3DNewWorld needs and recompiles the game from them. This only "
                                    "needs to be done once and may take a while. Your own files aren't changed.";
                 if (src.empty() && !g_earlier.empty())
-                    ex_d = "Uses the game files of your earlier copy of 3DWorldRecomp, in " + g_earlier + " (that copy stays "
+                    ex_d = "Uses the game files of your earlier copy of 3DNewWorld, in " + g_earlier + " (that copy stays "
                            "as it is), and brings over its saves and settings.";
                 else if (src.empty() && status == FILES_INCOMPLETE)
                     ex_d = "Choose your game files folder above first: some of the game's files are missing from "
-                           "3DWorldRecomp's copy.";
+                           "3DNewWorld's copy.";
                 else if (src.empty() && check_copied_files(g_root).empty())
-                    ex_d = "Recompiles the game for this version of 3DWorldRecomp. Your game files and saves stay as they are.";
+                    ex_d = "Recompiles the game for this version of 3DNewWorld. Your game files and saves stay as they are.";
                 if (!job.empty()) ex_d += "\n\n" + job + (job_hint.empty() ? "" : ".\n" + job_hint);
 
                 // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
@@ -1958,7 +1958,7 @@ extern "C" void launcher_run(const char *root) {
                         static const SDL_DialogFileFilter nup_filter[] = {{".nup game file", "nup"}};
                         if (busy) opt_disable_next();
                         if (opt_action("Game file (.nup)", "", "Or a .nup file of the game: one file holding a dump "
-                                       "of it with its updates. 3DWorldRecomp unpacks the newest version in it that "
+                                       "of it with its updates. 3DNewWorld unpacks the newest version in it that "
                                        "it runs (1.2.2, else 1.0.0).", true))
                             SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
                     }
@@ -1976,14 +1976,14 @@ extern "C" void launcher_run(const char *root) {
                     }
                     files_gb = -1;  // (re-measured after a setup)
                 } else {
-                    // DELETE: frees 3DWorldRecomp's copy (runtime/paths.c removes only what the setup made, only inside
+                    // DELETE: frees 3DNewWorld's copy (runtime/paths.c removes only what the setup made, only inside
                     // the data root). Saves, settings and the user's own files stay.
                     if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
                     char gb[32];
                     snprintf(gb, sizeof gb, "%.1f GB", files_gb);
                     opt_section("Game files");
                     if (!g_confirm_delete) {
-                        if (opt_action("Delete game files", gb, "Frees the space 3DWorldRecomp's copy of the game files takes. "
+                        if (opt_action("Delete game files", gb, "Frees the space 3DNewWorld's copy of the game files takes. "
                                        "Saves and settings are kept, and your own game files aren't touched: you can "
                                        "set the game files up again from them.", true))
                             g_confirm_delete = true;
@@ -1993,7 +1993,7 @@ extern "C" void launcher_run(const char *root) {
                             bool ok = rt_remove_game_files(g_root.c_str());
                             status = check_game_files(g_root);
                             if (ok) set_job("Game files deleted.");
-                            else set_job("Couldn't delete the game files", true, "They aren't in 3DWorldRecomp's data folder, "
+                            else set_job("Couldn't delete the game files", true, "They aren't in 3DNewWorld's data folder, "
                                          "so they were left alone.");
                             if (!status.empty()) bg_close();
                             g_confirm_delete = false, files_gb = -1;
@@ -2032,7 +2032,7 @@ extern "C" void launcher_run(const char *root) {
                     const char *title = recompiling ? (kind == SETUP_NEW ? "Recompiling the game" : "Updating the game")
                                         : kind == SETUP_EARLIER ? "Bringing over your game files" : "Setting up the game files";
                     const char *notes[] = {
-                        !recompiling ? "From your earlier copy of 3DWorldRecomp, which stays as it is."
+                        !recompiling ? "From your earlier copy of 3DNewWorld, which stays as it is."
                         : kind == SETUP_NEW ? "This only needs to be done once and may take a while."
                                             : "Once for this version; it may take a while. Your game files and saves stay."};
                     char line[200];

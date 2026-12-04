@@ -237,7 +237,7 @@ int main(int argc, char **argv) {
 #else
     const char *arch = "x86-64";
 #endif
-    LOG("[version] 3DWorldRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
+    LOG("[version] 3DNewWorld %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
     sysinfo_log();
 #ifdef __ANDROID__
     if (!g_guest_reserved) {  // (no re-exec here: what took the range, then out)
@@ -259,7 +259,7 @@ int main(int argc, char **argv) {
         nextendo_boot();
     }
     if (options.prepare) {
-        if (!freopen("3dworldrecomp-setup.log", "w", stderr)) return 1;
+        if (!freopen("3dnewworld-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);
         return app_prepare(options.game);
     }

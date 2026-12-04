@@ -188,7 +188,7 @@ static void hint_frame(uint64_t gs) {
     // L3: the next hint due shown now (at 0 a counting one shows - the game's own step -; one waiting to come back
     // shows while its time is under its text's). One just shown (its time run out, the game not yet back to its wait
     // before showing it again - about 20 s) is shown again. On letting go, and only if R3 wasn't pressed meanwhile:
-    // both sticks pressed in open 3DWorldRecomp's menu.
+    // both sticks pressed in open 3DNewWorld's menu.
     extern _Atomic uint64_t g_input_buttons;  // (runtime/hle/input.c: bit 4 the left stick pressed, bit 5 the right)
     static bool l3_was, l3_armed;
     uint64_t btn = g_input_buttons;

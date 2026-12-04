@@ -1,6 +1,6 @@
-# 3DWorldRecomp on macOS (Apple Silicon)
+# 3DNewWorld on macOS (Apple Silicon)
 
-Status: **builds and runs** (2026-10-25, M3 Max, macOS 27). `make app` makes `build/3DWorldRecomp.app`; started from
+Status: **builds and runs** (2026-10-25, M3 Max, macOS 27). `make app` makes `build/3DNewWorld.app`; started from
 Finder its start screen set up the game files from a folder with `exefs` and `romfs` (copied, data image, game code
 generated and compiled: 89 s) and Play boots the game: intro, title, the Frigate Orpheon's landing deck, HUD, pause
 menu and map, at 60 fps with the Retina display's full resolution; the frigate played by hand (about 17 minutes).
@@ -21,13 +21,13 @@ Known: the first time a new shader is drawn MoltenVK compiles it for Metal, whic
 momentarily black object; later runs use the caches (`cache/` in the data folder, saved when the app quits).
 
 ## Running the app
-1. Open the release's `3DWorldRecomp-<version>-macOS.dmg` and drag `3DWorldRecomp.app` onto Applications (or anywhere).
+1. Open the release's `3DNewWorld-<version>-macOS.dmg` and drag `3DNewWorld.app` onto Applications (or anywhere).
    A build you made yourself opens directly. A downloaded one is ad-hoc signed, not notarized, and macOS marks it
    and every file in it as downloaded: it refuses the app, and kills the generator and zig inside it when the start
    screen runs them (checked 2026-10-26 on macOS 27 with a quarantined copy of the v0.0.3 dmg: both exit 137). Clear
    the mark once in Terminal (again after each update):
 
-       xattr -dr com.apple.quarantine /Applications/3DWorldRecomp.app
+       xattr -dr com.apple.quarantine /Applications/3DNewWorld.app
 
    Then open it. (Whether System Settings -> Privacy & Security -> Open Anyway alone also lets the app run its
    tools is untested.)
@@ -38,8 +38,8 @@ momentarily black object; later runs use the caches (`cache/` in the data folder
 Needs: a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer, and about 8 GB of free disk space.
 
 Everything the app writes lives in `~/Library/Application Support/io.github.sm3dwrecomp`: game files (`extracted/`),
-the game code library, saves, settings (`3dworldrecomp.ini`), shader caches. Started from Finder the log is
-`3dworldrecomp.log` there (the run before is `3dworldrecomp.previous.log`): attach it to bug reports. "Delete game files"
+the game code library, saves, settings (`3dnewworld.ini`), shader caches. Started from Finder the log is
+`3dnewworld.log` there (the run before is `3dnewworld.previous.log`): attach it to bug reports. "Delete game files"
 on the start screen removes the copied game files again. `LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 The renderer is the same Vulkan renderer as on Windows and Linux, on MoltenVK (Vulkan on Metal, bundled), so the
@@ -66,8 +66,8 @@ everything (dev mode) instead of `~/Library/Application Support/io.github.sm3dwr
 ## The app
     make gen-helper     # the game code generator without Python (build/helper/3dwgen)
     tools/fetch_zig.sh  # the compiler the start screen builds the game code with (build/zig)
-    make app            # -> build/3DWorldRecomp.app (runs on macOS 15+; no game code or game files inside)
-    make dmg            # -> build/dist/3DWorldRecomp-<version>-macOS.dmg (the app next to an Applications shortcut)
+    make app            # -> build/3DNewWorld.app (runs on macOS 15+; no game code or game files inside)
+    make dmg            # -> build/dist/3DNewWorld-<version>-macOS.dmg (the app next to an Applications shortcut)
 
 `make app` builds the runtime again in `build/mac15` against `build/deps` and packages it with
 `tools/bundle_macos.sh`: the executable in `Contents/MacOS`, its libraries and MoltenVK in `Contents/Frameworks`,

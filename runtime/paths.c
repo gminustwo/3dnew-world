@@ -72,7 +72,7 @@ static bool writable(const char *dir) {
 
 static void fail(const char *msg) {
     fprintf(stderr, "%s\n", msg);
-    if (!app_headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DWorldRecomp", msg, NULL);
+    if (!app_headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DNewWorld", msg, NULL);
     exit(1);
 }
 
@@ -94,11 +94,12 @@ void rt_paths_init(void) {
 #ifdef _WIN32
         snprintf(root, sizeof root, "%s", g_exe_dir);
 #elif defined(__linux__)
-        // (the AppImage is read-only): $XDG_DATA_HOME/3dworldrecomp, ~/.local/share/3dworldrecomp by default. (A
-        // folder set up beside the AppImage came as LARECOMP_DATA_ROOT: runtime/platform/linux.c plat_init.)
+        // (the AppImage is read-only): $XDG_DATA_HOME/3dnewworld, ~/.local/share/3dnewworld by default - moved over
+        // from 3dworldrecomp, its name before v1.3.1, by runtime/platform/linux.c plat_init. (A folder set up beside
+        // the AppImage came as LARECOMP_DATA_ROOT: linux.c plat_init too.)
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-        if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/3dworldrecomp", xdg);
-        else snprintf(root, sizeof root, "%s/.local/share/3dworldrecomp", home && *home ? home : "/tmp");
+        if (xdg && *xdg == '/') snprintf(root, sizeof root, "%s/3dnewworld", xdg);
+        else snprintf(root, sizeof root, "%s/.local/share/3dnewworld", home && *home ? home : "/tmp");
 #else
         const char *home = getenv("HOME");
         snprintf(root, sizeof root, "%s/Library/Application Support/" RT_BUNDLE_ID, home && *home ? home : "/tmp");
@@ -108,11 +109,11 @@ void rt_paths_init(void) {
     char msg[1400];
     if (!is_dir(root) || !writable(root) || chdir(root) != 0) {
 #ifdef _WIN32
-        snprintf(msg, sizeof msg, "3DWorldRecomp can't write to its folder:\n%s\n\nIt keeps game files, and saves "
-                 "next to the program. Move the \"3DWorldRecomp\" folder somewhere you can write to (e.g. Documents or "
+        snprintf(msg, sizeof msg, "3DNewWorld can't write to its folder:\n%s\n\nIt keeps game files, and saves "
+                 "next to the program. Move its folder somewhere you can write to (e.g. Documents or "
                  "Desktop, not Program Files) and start it again.", root);
 #else
-        snprintf(msg, sizeof msg, "3DWorldRecomp can't write to its data folder:\n%s", root);
+        snprintf(msg, sizeof msg, "3DNewWorld can't write to its data folder:\n%s", root);
 #endif
         fail(msg);
     }
@@ -370,10 +371,10 @@ void rt_copy_saves(const char *from, bool settings) {
         mkdir("cache", 0755);
         fprintf(stderr, "[paths] %s from %s: %s\n", caches[i], from, copy_plain(p, caches[i]) ? "copied" : "not all copied");
     }
-    // (larecomp.ini: a copy from before 2026-10-25, renamed by settings_load)
-    const char *ini[] = {"3dworldrecomp.ini", "larecomp.ini"};
-    if (!settings || getenv("LARECOMP_SETTINGS") || exists(ini[0]) || exists(ini[1])) return;
-    for (int i = 0; i < 2; i++) {
+    // (3dworldrecomp.ini: a copy from before v1.3.1, larecomp.ini: from before 2026-10-25 - renamed by settings_load)
+    const char *ini[] = {"3dnewworld.ini", "3dworldrecomp.ini", "larecomp.ini"};
+    if (!settings || getenv("LARECOMP_SETTINGS") || exists(ini[0]) || exists(ini[1]) || exists(ini[2])) return;
+    for (int i = 0; i < 3; i++) {
         snprintf(p, sizeof p, "%s" SEP "%s", from, ini[i]);
         if (!exists(p)) continue;
         fprintf(stderr, "[paths] settings from %s: %s\n", p, copy_plain(p, ini[i]) ? "copied" : "not copied");
