@@ -62,7 +62,9 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
   Atmosphere cheat files; texture mods (PNG or DDS) and a texture dump to make them from
 - Save import: the start screen lists the saves Ryujinx, yuzu, suyu, Sudachi, Citron, Eden and torzu keep on this
   computer
-- Shaders built on the start screen before the game starts, so nothing hitches the first time it's drawn
+- Shaders built on the start screen before the game starts, so nothing hitches the first time it's drawn: the first
+  start builds the whole game's (about 1,800 shader programs, read from your own game files): a few seconds on a fast
+  PC, longer on a Steam Deck or a phone (up to a few minutes, once); later starts are quicker
 - The start screen shows the game's own title pictures (from your files) and checks for updates
 - Report a bug from inside 3DWorldRecomp (F1 menu: Report a bug): your answers and the log go to
   [Issues](https://github.com/gminustwo/3dnew-world/issues) under your own GitHub account

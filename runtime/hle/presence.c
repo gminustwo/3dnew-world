@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../nvn/inflate.h"
 #include "../rt.h"
 #include "../settings.h"
 
@@ -49,40 +50,6 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 1
 static uint32_t rd32(const uint8_t *p, bool le) { return le ? (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0] : be32(p); }
 static uint32_t rd16(const uint8_t *p, bool le) { return le ? (uint32_t)(p[1] << 8 | p[0]) : (uint32_t)(p[0] << 8 | p[1]); }
 
-// Yaz0 (Nintendo's LZ77)
-static uint8_t *yaz0(const uint8_t *in, size_t n, size_t *out_n) {
-    if (n < 16 || memcmp(in, "Yaz0", 4)) return NULL;
-    size_t size = be32(in + 4), s = 16, o = 0;
-    if (size > (64u << 20)) return NULL;
-    uint8_t *out = malloc(size ? size : 1);
-    if (!out) return NULL;
-    while (o < size) {
-        if (s >= n) goto bad;
-        uint8_t code = in[s++];
-        for (int b = 0; b < 8 && o < size; b++, code <<= 1) {
-            if (code & 0x80) {
-                if (s >= n) goto bad;
-                out[o++] = in[s++];
-                continue;
-            }
-            if (s + 1 >= n) goto bad;
-            uint32_t b1 = in[s], b2 = in[s + 1];
-            s += 2;
-            size_t dist = ((b1 & 0xF) << 8 | b2) + 1, len = b1 >> 4;
-            if (!len) {
-                if (s >= n) goto bad;
-                len = in[s++] + 0x12u;
-            } else len += 2;
-            if (dist > o || len > size - o) goto bad;
-            for (size_t i = 0; i < len; i++, o++) out[o] = out[o - dist];
-        }
-    }
-    *out_n = size;
-    return out;
-bad:
-    free(out);
-    return NULL;
-}
 
 // A SARC archive's file by name: its offset and size
 static bool sarc_find(const uint8_t *d, size_t n, const char *want, size_t *at, size_t *len) {
@@ -235,7 +202,7 @@ static uint8_t *romfs_member(const char *archive, const char *member, size_t *at
     snprintf(path, sizeof path, "%s/%s", g_romfs_dir ? g_romfs_dir : "extracted/romfs", archive);
     size_t n = 0, dn = 0;
     uint8_t *raw = read_all(path, &n);
-    uint8_t *d = raw ? yaz0(raw, n, &dn) : NULL;
+    uint8_t *d = raw ? rt_yaz0(raw, n, &dn) : NULL;
     free(raw);
     if (d && sarc_find(d, dn, member, at, len)) return d;
     free(d);
