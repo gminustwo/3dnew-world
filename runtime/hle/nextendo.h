@@ -35,6 +35,9 @@ bool nextendo_redirect(const char *name, uint32_t *ip);
 bool nextendo_is_server(uint32_t ip);      // one of Nextendo's addresses (host order), while online
 void nextendo_activity(void);              // the game used an internet socket: presence is kept while it does
 bool nextendo_notice(char *out, size_t n); // an error the game just showed (its code and what it means), for a while
+// The game asked for the internet (Online Play) and isn't online: why, and where to sign in, over the game for a while
+// (a Switch would show its own connection screen; without one the game just went back to its menu)
+void nextendo_offline_notice(void);
 
 // ---------------------------------------------------------------- hostnet.c: the game's internet sockets
 // Descriptors after runtime/hle/netplay.c's virtual ones (Local Wireless Play's, 3..66). Each call returns a value

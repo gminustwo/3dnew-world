@@ -1890,7 +1890,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool kbd = g_kbd.load() == 1;
     bool popup = achievements_popup_active(!open && !kbd);  // (one just earned: over the game, not over the menu)
     bool players = netplay_overlay_on();
-    char notice[200];
+    char notice[320];
     bool note = nextendo_notice(notice, sizeof notice);  // (an error the game showed: runtime/hle/nextendo.c)
     if (!open && !kbd && !g_settings.show_fps && !popup && !players && !note) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }

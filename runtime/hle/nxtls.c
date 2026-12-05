@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 #include "../hle.h"
 #include "../kernel.h"
@@ -165,6 +166,22 @@ static char *http_body(char *resp, size_t len, int *status, size_t *body_len) {
     return body;
 }
 
+// Why a request got no answer, in the log (the step and Mbed TLS's code; at most 30 lines a run: presence retries
+// every minute while the network is down). path: up to its '?' (no query in the log).
+static int64_t ms_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void https_fail(const char *host, const char *path, const char *step, int code) {
+    static int nlog;
+    if (nlog++ >= 30) return;
+    char why[32] = "";
+    if (code) snprintf(why, sizeof why, " (Mbed TLS -%#x)", -code);
+    LOG("[nextendo] %s%.*s: %s%s%s\n", host, (int)strcspn(path, "?"), path, step, why,
+        nlog == 30 ? " - no more of these lines this run" : "");
+}
+
 int nx_https(const char *method, const char *url, const char *headers, const char *body, size_t body_len, char **out,
              size_t *out_len) {
     if (out) *out = NULL;
@@ -185,16 +202,24 @@ int nx_https(const char *method, const char *url, const char *headers, const cha
     mbedtls_ssl_context ssl;
     mbedtls_ssl_config conf;
     mbedtls_net_init(&net), mbedtls_ssl_init(&ssl), mbedtls_ssl_config_init(&conf);
-    int status = -1;
+    int status = -1, r0;
     char *resp = NULL;
     size_t rlen = 0, rcap = 0;
-    if (mbedtls_net_connect(&net, host, port, MBEDTLS_NET_PROTO_TCP)) goto done;
+    int64_t t0 = ms_now();
+    if ((r0 = mbedtls_net_connect(&net, host, port, MBEDTLS_NET_PROTO_TCP))) {
+        char what[80];
+        snprintf(what, sizeof what, "couldn't connect (after %.1f s)", (ms_now() - t0) / 1000.0);
+        https_fail(host, path, what, r0);
+        goto done;
+    }
     if (mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) goto done;
     mbedtls_ssl_conf_max_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);  // (no TLS 1.3 session tickets to handle)
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_ca_chain(&conf, ca, NULL);
     mbedtls_ssl_conf_rng(&conf, rng, NULL);
-    mbedtls_ssl_conf_read_timeout(&conf, 20000);
+    // (45 s: Nextendo's server sometimes takes long to answer - a sign-in on 2026-12-05 gave up after 20 s - and
+    // Cloudflare in front of it waits up to 100 s; these requests run on their own threads: nothing freezes)
+    mbedtls_ssl_conf_read_timeout(&conf, 45000);
     if (mbedtls_ssl_setup(&ssl, &conf) || mbedtls_ssl_set_hostname(&ssl, host)) goto done;
     mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, NULL, mbedtls_net_recv_timeout);
     for (int r; (r = mbedtls_ssl_handshake(&ssl));) {
@@ -217,11 +242,13 @@ int nx_https(const char *method, const char *url, const char *headers, const cha
         for (int off = 0; off < n;) {
             int w = mbedtls_ssl_write(&ssl, (const unsigned char *)req + off, (size_t)(n - off));
             if (w == MBEDTLS_ERR_SSL_WANT_READ || w == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-            if (w <= 0) { free(req); goto done; }
+            if (w <= 0) { free(req); https_fail(host, path, "couldn't send the request", w); goto done; }
             off += w;
         }
         free(req);
     }
+    int64_t t_sent = ms_now();
+    int last = 0;
     for (;;) {
         if (rcap - rlen < 4096) {
             size_t nc = rcap ? rcap * 2 : 16384;
@@ -232,13 +259,20 @@ int nx_https(const char *method, const char *url, const char *headers, const cha
         }
         int r = mbedtls_ssl_read(&ssl, (unsigned char *)resp + rlen, rcap - rlen);
         if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-        if (r <= 0) break;  // (the end: close_notify, EOF or an error)
+        if (r <= 0) { last = r; break; }  // (the end: close_notify, EOF or an error)
         rlen += (size_t)r;
+    }
+    if (!rlen) {
+        char what[80];
+        if (last == MBEDTLS_ERR_SSL_TIMEOUT) snprintf(what, sizeof what, "no answer within %.0f s", (ms_now() - t_sent) / 1000.0);
+        else snprintf(what, sizeof what, "the server closed the connection without an answer");
+        https_fail(host, path, what, last);
     }
     if (resp) {
         resp[rlen] = 0;
         size_t blen = 0;
         char *b = http_body(resp, rlen, &status, &blen);
+        if (rlen && status < 0) https_fail(host, path, "an answer that isn't HTTP", last);
         if (b && out) {
             *out = malloc(blen + 1);
             if (*out) memcpy(*out, b, blen + 1);
