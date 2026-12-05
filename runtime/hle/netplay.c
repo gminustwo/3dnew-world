@@ -2256,10 +2256,13 @@ HLE_FUNC("_ZN2nn4nifm20SubmitNetworkRequestEv", nifm_submit) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm20CancelNetworkRequestEv", nifm_cancel) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", nifm_on_hold) { c->x[0] = 0; }
 HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { c->x[0] = g_local_mode || nextendo_online(); }
+// (On a Switch this shows the system's connection screen; here a note over the game says why and where to sign in -
+// without it the game went straight back to its menu and players didn't know why.)
 HLE_FUNC("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_handle_error) {
     if (nextendo_online()) { c->x[0] = 0; return; }
     LOG("[net] the game asked to connect to the internet: only through Nextendo Network here (Settings > Online: sign "
         "in), never Nintendo's servers\n");
+    nextendo_offline_notice();
     c->x[0] = 110u | (2000u << 9);
 }
 HLE_FUNC("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_primary_ip) {

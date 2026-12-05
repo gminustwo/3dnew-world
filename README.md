@@ -238,7 +238,8 @@ community-run service that stands in for Nintendo's retired servers. Nintendo's 
    login otherwise).
 2. F1 menu, Online tab: **Nextendo Network > Account: Sign in**. Nextendo's page opens in your browser: sign in there
    and allow the port. Your password goes only to Nextendo.
-3. In the game: Local/Online > Online Play.
+3. In the game: Local/Online > Online Play. Without a sign-in the game goes back to its menu, and a note over the game
+   says where to sign in.
 
 The sign-in stays on this computer in `nextendo_account.json`, next to your settings (`3dnewworld.ini`): don't
 share that file. **Sign out** deletes it; turning **Online Play** off keeps you signed in but gives the game no

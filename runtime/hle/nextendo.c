@@ -481,11 +481,22 @@ static void *sign_in_thread(void *arg) {
              e_code, e_redirect, e_ver);
     int st;
     char *js = token_call(form, &st);
+    if (st < 0 && !atomic_load(&g_cancel)) {  // (no answer at all - nxtls.c logged why: once more, the code still good)
+        free(js);
+        LOG("[nextendo] sign-in: no answer from Nextendo's server, trying once more\n");
+        SDL_Delay(1000);
+        js = token_call(form, &st);
+    }
     if (st != 200 || !js || (!strstr(js, "access_token") && !strstr(js, "nex_token"))) {
         char why[120] = "";
         json_get(js, "error", why, sizeof why);
-        LOG("[nextendo] sign-in refused by the server (HTTP %d%s%s)\n", st, why[0] ? ": " : "", why);
-        set_status("Sign-in failed (HTTP %d%s%s)", st, why[0] ? ": " : "", why);
+        if (st < 0) {
+            LOG("[nextendo] sign-in failed: no answer from Nextendo's server (nextendo.network)\n");
+            set_status("Sign-in failed: no answer from Nextendo's server - check the connection and try again");
+        } else {
+            LOG("[nextendo] sign-in refused by the server (HTTP %d%s%s)\n", st, why[0] ? ": " : "", why);
+            set_status("Sign-in failed: Nextendo answered HTTP %d%s%s - try again", st, why[0] ? ", " : "", why);
+        }
         free(js);
         goto out;
     }
@@ -846,7 +857,7 @@ static void presence_start(void) {
 // nn::err::ShowError: on a Switch the system's error screen, with its code ("2306-0802"); not here (no such applet:
 // the game waited for it forever) - the code goes in the log and over the game for a few seconds, with what it means
 // for the Nextendo codes players meet, and the game goes on as when the player closes that screen.
-static char g_notice[200];
+static char g_notice[320];
 static int64_t g_notice_until;
 bool nextendo_notice(char *out, size_t n) {
     pthread_mutex_lock(&g_al);
@@ -868,6 +879,29 @@ static void show_error(const char *code) {
     snprintf(g_notice, sizeof g_notice, "Error %s%s%s", code, why[0] ? "\n" : "", why);
     g_notice_until = mono_ms() + 10000;
     pthread_mutex_unlock(&g_al);
+}
+void nextendo_offline_notice(void) {
+    char head[120], body[240];
+    bool signed_in = nextendo_signed_in();  // (before g_al: it takes the lock)
+    pthread_mutex_lock(&g_al);
+    if (!nextendo_built())
+        snprintf(head, sizeof head, "Online Play isn't in this build"),
+            snprintf(body, sizeof body, "Local Wireless Play works over the internet: menu (F1 or Back + Start) > Online");
+    else if (atomic_load(&g_busy))
+        snprintf(head, sizeof head, "Signing in to Nextendo Network"),
+            snprintf(body, sizeof body, "Finish in your browser, then choose Online Play again");
+    else if (!signed_in) {
+        bool failed = !strncmp(g_status, "Sign-in failed: ", 16);  // (the last try's reason, if it failed)
+        snprintf(head, sizeof head, "Online Play needs a Nextendo Network sign-in");
+        snprintf(body, sizeof body, "Menu (F1 or Back + Start) > Online > Account: Sign in%s%s", failed ? ". Last try: " : "",
+                 failed ? g_status + 16 : "");
+    } else  // (signed in, Online Play off)
+        snprintf(head, sizeof head, "Online Play is off"),
+            snprintf(body, sizeof body, "Menu (F1 or Back + Start) > Online > Online Play");
+    snprintf(g_notice, sizeof g_notice, "%s\n%s", head, body);
+    g_notice_until = mono_ms() + 10000;
+    pthread_mutex_unlock(&g_al);
+    LOG("[nextendo] shown over the game: %s (%s)\n", head, body);
 }
 static void result_code(uint32_t r, char *out, size_t n) {
     snprintf(out, n, "%04u-%04u", 2000 + (r & 0x1FF), (r >> 9) & 0x1FFF);
