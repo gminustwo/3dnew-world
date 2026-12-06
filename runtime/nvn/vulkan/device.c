@@ -296,10 +296,20 @@ static void create_device(void) {
     if (portability) port.pNext = have12.pNext, have12.pNext = &port;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
-    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c)
+    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c).
+    // Not on Intel's GPUs while the host-pointer import is there: issue #22 (Meteor Lake, i915) drew the game's text
+    // garbled and its particles as huge haze, as if draws read vertex data from before the CPU's writes reached memory -
+    // most likely i915 mapping an imported dma-buf without snooping the CPU's caches (a GPU that shares no last-level
+    // cache with the CPU), where its host-pointer imports (userptr) are snooped. LARECOMP_VK_DMABUF=1 uses dma-bufs anyway.
+    static int dmabuf_force = -1;
+    if (dmabuf_force < 0) dmabuf_force = getenv("LARECOMP_VK_DMABUF") != NULL;
     g_vk.dmabuf_import = have.features.sparseBinding && g_vk.qsparse &&
                          has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                          has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    if (g_vk.dmabuf_import && g_vk.props.vendorID == 0x8086 && g_vk.host_import && !dmabuf_force) {
+        g_vk.dmabuf_import = false;
+        LOG("[vk] guest heap as dma-bufs: not on an Intel GPU (not kept coherent with the CPU there): host-pointer import\n");
+    }
     if (g_vk.dmabuf_import) {
         ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
