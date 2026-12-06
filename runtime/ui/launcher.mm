@@ -1498,6 +1498,113 @@ static void progress_panel(ImVec2 ds, float sc, const char *title, const char *l
     }
 }
 
+// The start screen's fonts, in the current ImGui context. Fonts belong to a context: back on the start screen via "Quit
+// to Start Screen" (in-place reboot) the previous run's are gone with its context, so they're loaded again (a stale
+// pointer here aborted in PushFont - user, 0.1 RC)
+static void start_screen_fonts(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    g_font_small = g_font_menu = g_font_title = NULL;
+    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
+    char baloo[1024];
+    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
+    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
+                           own.c_str(), "/System/Library/Fonts/Avenir Next.ttc",
+                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
+    static const ImWchar ranges[] = {0x20, 0xFF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + ‹ › → ✓ ▸
+    for (const char *p : fonts) {
+        if (g_font_menu || !*p || !file_exists(p)) continue;
+        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
+        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
+        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
+        g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, ranges);
+    }
+    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+}
+
+// "Loading shaders": the shader pre-load's progress (runtime/nvn/vulkan/exec.c vk_preload_start), done of total
+static void shaders_panel(ImVec2 ds, int done, int total) {
+    char line[160];
+    int sdone, stotal;
+    vk_preload_seed_progress(&sdone, &stotal);
+    if (total) snprintf(line, sizeof line, "%d of %d   %d%%", done, total, (int)(100.0 * done / total));
+    else if (stotal) snprintf(line, sizeof line, "Finding the game's shaders: %d of %d", sdone, stotal);
+    else snprintf(line, sizeof line, "Reading the shader record...");
+    const char *notes[] = {"Every shader you've seen before, so nothing pops in or hitches in the game.",
+                           "The game starts when they're done."};
+    progress_panel(ds, ds.y / 1080.0f, "Loading shaders", line, notes, 2, total ? (float)done / total : 0);
+}
+
+// The window's frame pace on the start screen: one frame per refresh of its display (the swapchain presents without
+// waiting - mailbox, for the game's own pacing: device.c -, so the start screen alone would draw as fast as the GPU
+// goes)
+static void start_screen_pace(SDL_Window *win) {
+    static uint64_t next_frame;
+    const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+    uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
+    bool on_time = next_frame > now && next_frame - now <= period;  // (else late, or the rate changed: start over)
+    if (on_time) plat_sleep_until_ns(next_frame);
+    next_frame = (on_time ? next_frame : now) + period;
+}
+
+// Without the start screen (Android, for now: runtime/main.c) the game waits for the shader pre-load all the same: the
+// start screen's "Loading shaders" panel alone, over the title pictures, until it's done; then the window is the
+// game's. Before it, the game started beside the pre-load and drew nothing whose shaders weren't built yet - on a
+// phone for minutes: a black world, silhouettes (GitHub issue #12). Returns at once when there is nothing to wait for.
+// LARECOMP_SHADER_WAIT=1 makes other platforms' test runs that boot straight in (LARECOMP_NO_LAUNCHER) take it too;
+// LARECOMP_SHADER_WAIT_SHOT=<png> saves a frame (once the pictures are up) and goes on; LARECOMP_SHADER_WAIT_HOLD=<s>
+// keeps the screen up at least that long.
+extern "C" void launcher_wait_shaders(const char *root) {
+    g_root = root;
+    ui_window_init();  // (the window and the device: the pre-load starts with them)
+    int done = 0, total = 0;
+    if (!vk_preload_progress(&done, &total)) return;
+    SDL_Window *win = ui_window();
+    uint64_t t0 = plat_now_ns();
+    fprintf(stderr, "[launcher] waiting for the shader pre-load before the game starts\n");
+    IMGUI_CHECKVERSION();
+    ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
+    ImGuiContext *ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    start_screen_fonts();
+    theme::apply(ImGui::GetStyle());
+    ImGui_ImplSDL3_InitForVulkan(win);
+    vk_imgui_backend_init();
+    load_background();
+    const char *shot = getenv("LARECOMP_SHADER_WAIT_SHOT");
+    uint64_t hold = getenv("LARECOMP_SHADER_WAIT_HOLD") ? (uint64_t)(atof(getenv("LARECOMP_SHADER_WAIT_HOLD")) * 1e9) : 0;
+    while (vk_preload_progress(&done, &total) || plat_now_ns() - t0 < hold) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_QUIT) exit(0);
+        }
+        start_screen_pace(win);
+        static const float clear_col[4] = {0.0f, 0.02f, 0.04f, 1};
+        if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }  // (the app in the background: no surface)
+        ImGui_ImplVulkan_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        ImVec2 ds = io.DisplaySize;
+        io.FontGlobalScale = ds.y / 720.0f * 0.5f;
+        bg_update();
+        backdrop_draw(ImGui::GetBackgroundDrawList(), ImVec2(0, 0), ds);  // (the title pictures, or the backdrop)
+        shaders_panel(ds, done, total);
+        ImGui::Render();
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
+        bool save = shot && g_art.t0 && SDL_GetTicksNS() / 1e9 - g_art.t0 > 1.5;  // (the pictures faded in)
+        vk_frame_end(save ? shot : NULL);
+        if (save) shot = NULL;
+    }
+    fprintf(stderr, "[launcher] shader pre-load done after %.1f s: the game starts\n", (plat_now_ns() - t0) / 1e9);
+    vk_imgui_backend_shutdown();
+    bg_release();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev_ctx);
+}
+
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -1520,24 +1627,7 @@ extern "C" void launcher_run(const char *root) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = NULL;
-    // fonts belong to this context: back here via "Quit to Start Screen" (in-place reboot) the previous run's are gone with
-    // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
-    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
-    char baloo[1024];
-    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
-    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
-                           own.c_str(), "/System/Library/Fonts/Avenir Next.ttc",
-                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2039, 0x203A, 0x2192, 0x2192, 0x2713, 0x2713, 0x25B8, 0x25B8, 0};  // + ‹ › → ✓ ▸
-    for (const char *p : fonts) {
-        if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, ranges);
-    }
-    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+    start_screen_fonts();
     ImGuiStyle &st = ImGui::GetStyle();
     theme::apply(st);  // (theme.h: 3D World's look - popups, their dimming, the widgets in them)
     st.WindowRounding = 30;
@@ -1648,14 +1738,7 @@ extern "C" void launcher_run(const char *root) {
         was_busy = busy;
 
         {
-            // one frame per refresh of the window's display: the swapchain presents without waiting (mailbox, for the
-            // game's own pacing: device.c), so the start screen alone would draw as fast as the GPU goes
-            static uint64_t next_frame;
-            const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
-            uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
-            bool on_time = next_frame > now && next_frame - now <= period;  // (else late, or the rate changed: start over)
-            if (on_time) plat_sleep_until_ns(next_frame);
-            next_frame = (on_time ? next_frame : now) + period;
+            start_screen_pace(win);
             static const float clear_col[4] = {0.0f, 0.02f, 0.04f, 1};
             if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
             ImGui_ImplVulkan_NewFrame();
@@ -2055,15 +2138,7 @@ extern "C" void launcher_run(const char *root) {
                 if (wait_shaders && !loading) play = true, wait_shaders = false;
                 if (wait_shaders || wait_test) {
                     if (wait_test) done = 1234, total = 2900;
-                    char line[160];
-                    int sdone, stotal;
-                    vk_preload_seed_progress(&sdone, &stotal);
-                    if (total) snprintf(line, sizeof line, "%d of %d   %d%%", done, total, (int)(100.0 * done / total));
-                    else if (stotal) snprintf(line, sizeof line, "Finding the game's shaders: %d of %d", sdone, stotal);
-                    else snprintf(line, sizeof line, "Reading the shader record...");
-                    const char *notes[] = {"Every shader you've seen before, so nothing pops in or hitches in the game.",
-                                           "The game starts when they're done."};
-                    progress_panel(ds, ds.y / 1080.0f, "Loading shaders", line, notes, 2, total ? (float)done / total : 0);
+                    shaders_panel(ds, done, total);
                 }
             }
 

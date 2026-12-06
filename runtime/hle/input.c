@@ -747,6 +747,17 @@ int input_pad_family(void) {
     return env >= 0 ? env : pad_family;
 }
 
+// A screenshot of the next frame (runtime/nvn/vulkan/device.c: screenshots/ in the data folder): F12, or a
+// controller's Capture / Share button (SDL's misc1) while no Switch button is bound to it
+static void screenshot_request(void) {
+    extern _Atomic int g_screenshot_request;
+    g_screenshot_request = 1;
+}
+static bool misc1_bound(void) {
+    for (int i = 0; i < BIND_PAD_COUNT; i++) if (g_bind_pad[i] == SDL_GAMEPAD_BUTTON_MISC1) return true;
+    return false;
+}
+
 void input_handle_event(const SDL_Event *e) {
     static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
     if (!scanned) {
@@ -762,6 +773,7 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F8 && !e->key.repeat) g_pos_save_request = 1;
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) screenshot_request();
         if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && !(e->key.scancode >= SDL_SCANCODE_F1 && e->key.scancode <= SDL_SCANCODE_F12))
             glyphs_note_device(GLYPH_DEV_KEYS);  // (the button icons, on Auto: the runtime's own F keys don't count)
         if (e->key.scancode < SDL_SCANCODE_COUNT) {
@@ -829,6 +841,8 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_MISC1 && !misc1_bound())
+            screenshot_request();  // (Capture / Share: a screenshot, unless the Controls tab gave it to a button)
         if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 20000)) {
             glyphs_note_device(GLYPH_DEV_PAD);
             p1_follow(e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? e->gaxis.which : e->gbutton.which);
@@ -1274,15 +1288,31 @@ static void fill_state(Cpu *c) {
     int32_t rx = clamp_axis((menu ? 0 : krx + prx + mouse_rx + wm_rx) + script_rx);
     int32_t ry = clamp_axis((menu ? 0 : kry + pry + mouse_ry + wm_ry) + script_ry);
     // Stick pointer: R held, the left stick turns the controller - the game's touch cursor follows (runtime/hle/
-    // motion.c) - and the player stands still
+    // motion.c) - and the player stands still. R is the game's touch too: while the stick moves the cursor, R is held
+    // back from the game, so what the cursor passes over isn't touched (GitHub issue #19: World 2-2's rolling hills
+    // stopped as it went by); it touches where the cursor comes to rest, for as long as R stays held.
+    // The game shows its cursor - in the middle - only once R is pressed, and hides it again a while after: R pressed
+    // with the cursor hidden goes through for the first reads, to show it (as on the Switch, that touches there).
     bool pointer = !menu && g_settings.gyro && g_settings.stick_pointer && (b & 1ull << BTN_R);
-    motion_stick(pointer ? lx / 32767.0f : 0, pointer ? ly / 32767.0f : 0);
-    static bool pointer_was;
-    if (pointer != pointer_was) {
-        static int nlog;
-        if (nlog++ < 6) LOG("[input] stick pointer %s\n", pointer ? "on (R held)" : "off");
-        pointer_was = pointer;
+    static bool pointer_held;
+    static int wake;  // (reads left that R goes through)
+    if (pointer && !pointer_held) {
+        extern bool layout_touch_cursor(float *x, float *y);  // runtime/hle/layout.c
+        float cx, cy;
+        wake = layout_touch_cursor(&cx, &cy) ? 0 : 3;
     }
+    pointer_held = pointer;
+    bool waking = pointer && wake > 0 && wake--;
+    motion_stick(pointer && !waking ? lx / 32767.0f : 0, pointer && !waking ? ly / 32767.0f : 0);
+    bool aiming = pointer && !waking && (lx || ly);
+    static bool pointer_was, aiming_was;
+    if (pointer != pointer_was || aiming != aiming_was) {
+        static int nlog;
+        if (nlog++ < 12)
+            LOG("[input] stick pointer %s\n", aiming ? "moving the cursor (R held back)" : pointer ? "on (R held: touching)" : "off");
+        pointer_was = pointer, aiming_was = aiming;
+    }
+    if (aiming) b &= ~(1ull << BTN_R);
     if (pointer) lx = ly = 0;
     static long stick_log = -2;  // (debug) LARECOMP_LOG_STICKS=<n>: the sticks the game gets, every n-th read
     if (stick_log == -2) stick_log = getenv("LARECOMP_LOG_STICKS") ? atol(getenv("LARECOMP_LOG_STICKS")) : 0;

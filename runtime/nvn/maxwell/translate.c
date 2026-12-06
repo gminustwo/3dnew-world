@@ -30,6 +30,16 @@ uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
 const uint8_t *maxwell_dbg_vs;
 
+// KIL as GLSL's demote (GL_EXT_demote_to_helper_invocation, core in Vulkan 1.3, which the renderer requires): the
+// pixel's writes are dropped but it goes on as a helper, so its neighbors' derivatives - texture levels - stay right,
+// as on the Switch's GPU. A plain discard ends it: AMD's driver for the RX 570 drew noise over the models then
+// (GitHub issue #7, where LARECOMP_NO_DISCARD - no discards at all - cleared it). LARECOMP_VK_DEMOTE=0: discard.
+static bool glsl_demote(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_DEMOTE"); on = !e || atoi(e) != 0; }
+    return on;
+}
+
 #define RZ 255
 #define LMEM_WORDS 256  // local memory per invocation (1 KB)
 #define PT 7
@@ -1219,7 +1229,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         c->info->uses_discard = true;
         if (getenv("LARECOMP_NO_DISCARD")) {
         } else if (!c->glsl) sp(&c->body, "    discard_fragment();\n");
-        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, "    discard;\n");
+        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, glsl_demote() ? "    demote;\n" : "    discard;\n");
         else sp(&c->body, "    /* kil */\n");  // GLSL has discard in fragment shaders only
     } else if (OPM(0xe240000000000000ull, 0xfff0000000000020ull)) {  // BRA
         uint32_t target = norm_target((int64_t)pc + 8 + sbits(w, 20, 24));
@@ -1383,6 +1393,43 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             sp(&c->body, "    }\n");
         } else {
             fail(c, "txq type %d", qt);
+        }
+    } else if (OPM(0xdf58000000000000ull, 0xfff8000000000000ull)) {  // TMML
+        // the level of detail a sample at these coordinates would use (GLSL's textureQueryLod; fragment shaders): the
+        // components in the other order from GLSL's - x the level relative to the base, y the level that would be
+        // read - in 8.8 fixed point, z and w 0 (as Ryujinx reads it). Registers as TEX: coordinates at gpr8, the layer
+        // first for arrays. Bowser's Fury's water and island shaders use it (GitHub issue #20: before it, theirs failed
+        // to translate and those draws were skipped). TMML.B (bindless, 0xdf60) isn't seen.
+        uint32_t index = (uint32_t)bits(w, 36, 13), mask = (uint32_t)bits(w, 31, 4);
+        int target = (int)bits(w, 29, 2);
+        bool array = bits(w, 28, 1);
+        int type = target == 0 ? (array ? TEXTYPE_1D_ARRAY : TEXTYPE_1D)
+                 : target == 1 ? (array ? TEXTYPE_2D_ARRAY : TEXTYPE_2D)
+                 : target == 2 ? TEXTYPE_3D
+                               : (array ? TEXTYPE_CUBE_ARRAY : TEXTYPE_CUBE);
+        int ncoord = target == 0 ? 1 : target == 1 ? 2 : 3;
+        if (!c->glsl || c->stage != STAGE_FRAGMENT) {
+            fail(c, "tmml outside a fragment shader");
+        } else {
+            int slot = tex_slot(c, index, type, false, array), ar = array ? a + 1 : a;
+            if (array) c->reg_used[a] = 1;
+            char P[200];
+            int l = ncoord == 1 ? 0 : snprintf(P, sizeof P, "vec%d(", ncoord);
+            for (int i = 0; i < ncoord; i++) {
+                c->reg_used[ar + i] = 1;
+                l += snprintf(P + l, sizeof P - l, "%sas_type<float>(r%d)", i ? ", " : "", ar + i);
+            }
+            if (ncoord > 1) snprintf(P + l, sizeof P - l, ")");
+            sp(&c->body, "    { vec2 q = textureQueryLod(t%d, %s);\n", slot, P);
+            int n = 0;
+            for (int i = 0; i < 4; i++) {
+                if (!(mask & (1u << i))) continue;
+                c->reg_used[d + n] = 1;
+                if (i < 2) sp(&c->body, "      r%d = uint(int(q[%d] * 256.0f));\n", d + n, i ^ 1);
+                else sp(&c->body, "      r%d = 0u;\n", d + n);
+                n++;
+            }
+            sp(&c->body, "    }\n");
         }
     } else if (OPM(0x5080000000000000ull, 0xfff8000000000000ull)) {  // MUFU
         int fn = (int)bits(w, 20, 4);
@@ -2336,9 +2383,11 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         layer_out = key->layer_attr - 0x80;
     bool tex_arrays = false;  // (bindless texture arrays, indexed per pixel)
     for (int i = 0; i < info->ntex; i++) tex_arrays |= info->tex[i].count > 1;
-    if (layer_out >= 0 || tex_arrays)  // (#extension before the prelude's functions)
-        sp(&s, "#version 460\n%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
-           tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "", glsl_prelude + strlen("#version 460\n"));
+    bool demote = stage == STAGE_FRAGMENT && info->uses_discard && glsl_demote() && !getenv("LARECOMP_NO_DISCARD");
+    if (layer_out >= 0 || tex_arrays || demote)  // (#extension before the prelude's functions)
+        sp(&s, "#version 460\n%s%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
+           tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "",
+           demote ? "#extension GL_EXT_demote_to_helper_invocation : require\n" : "", glsl_prelude + strlen("#version 460\n"));
     else if (!(lib && stage == STAGE_GEOMETRY))  // (gs_lib: inside the host's source, after its prelude)
         sp(&s, "%s", glsl_prelude);
     for (int i = 0; i < 18; i++) {

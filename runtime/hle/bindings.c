@@ -496,11 +496,11 @@ bool bind_capture_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN:
         if (e->key.repeat) return true;
         if (e->key.scancode == SDL_SCANCODE_ESCAPE) { bind_capture_cancel(); return true; }
-        // F1 (menu), F8 (position note), F9 (frame dump), F11 (fullscreen) stay the overlay's; a controller capture
-        // ignores keys
+        // F1 (menu), F8 (position note), F9 (frame dump), F11 (fullscreen), F12 (screenshot) stay the overlay's; a
+        // controller capture ignores keys
         if (dev != BIND_DEV_KEY || e->key.scancode == SDL_SCANCODE_F1 || e->key.scancode == SDL_SCANCODE_F8 ||
-            e->key.scancode == SDL_SCANCODE_F9 ||
-            e->key.scancode == SDL_SCANCODE_F11 || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
+            e->key.scancode == SDL_SCANCODE_F9 || e->key.scancode == SDL_SCANCODE_F11 ||
+            e->key.scancode == SDL_SCANCODE_F12 || e->key.scancode >= SDL_SCANCODE_COUNT) return true;
         SDL_LockSpinlock(&cap_lock);
         cap_press(e->key.scancode);  // (the countdown's end takes them: bind_capture_active)
         SDL_UnlockSpinlock(&cap_lock);
