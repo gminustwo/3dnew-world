@@ -30,6 +30,16 @@ uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
 const uint8_t *maxwell_dbg_vs;
 
+// KIL as GLSL's demote (GL_EXT_demote_to_helper_invocation, core in Vulkan 1.3, which the renderer requires): the
+// pixel's writes are dropped but it goes on as a helper, so its neighbors' derivatives - texture levels - stay right,
+// as on the Switch's GPU. A plain discard ends it: AMD's driver for the RX 570 drew noise over the models then
+// (GitHub issue #7, where LARECOMP_NO_DISCARD - no discards at all - cleared it). LARECOMP_VK_DEMOTE=0: discard.
+static bool glsl_demote(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_DEMOTE"); on = !e || atoi(e) != 0; }
+    return on;
+}
+
 #define RZ 255
 #define LMEM_WORDS 256  // local memory per invocation (1 KB)
 #define PT 7
@@ -1219,7 +1229,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         c->info->uses_discard = true;
         if (getenv("LARECOMP_NO_DISCARD")) {
         } else if (!c->glsl) sp(&c->body, "    discard_fragment();\n");
-        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, "    discard;\n");
+        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, glsl_demote() ? "    demote;\n" : "    discard;\n");
         else sp(&c->body, "    /* kil */\n");  // GLSL has discard in fragment shaders only
     } else if (OPM(0xe240000000000000ull, 0xfff0000000000020ull)) {  // BRA
         uint32_t target = norm_target((int64_t)pc + 8 + sbits(w, 20, 24));
@@ -2336,9 +2346,11 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         layer_out = key->layer_attr - 0x80;
     bool tex_arrays = false;  // (bindless texture arrays, indexed per pixel)
     for (int i = 0; i < info->ntex; i++) tex_arrays |= info->tex[i].count > 1;
-    if (layer_out >= 0 || tex_arrays)  // (#extension before the prelude's functions)
-        sp(&s, "#version 460\n%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
-           tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "", glsl_prelude + strlen("#version 460\n"));
+    bool demote = stage == STAGE_FRAGMENT && info->uses_discard && glsl_demote() && !getenv("LARECOMP_NO_DISCARD");
+    if (layer_out >= 0 || tex_arrays || demote)  // (#extension before the prelude's functions)
+        sp(&s, "#version 460\n%s%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
+           tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "",
+           demote ? "#extension GL_EXT_demote_to_helper_invocation : require\n" : "", glsl_prelude + strlen("#version 460\n"));
     else if (!(lib && stage == STAGE_GEOMETRY))  // (gs_lib: inside the host's source, after its prelude)
         sp(&s, "%s", glsl_prelude);
     for (int i = 0; i < 18; i++) {
