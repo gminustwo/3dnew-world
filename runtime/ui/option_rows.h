@@ -35,10 +35,13 @@ bool opt_check(const char *label, bool on, const char *value, const char *desc, 
 bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const char *desc);
 // that text row is being edited (its buffer is the user's: don't overwrite it)
 bool opt_text_editing(const char *label);
-// the next row is shown greyed out and can't be changed (e.g. not used with the current choice above)
+// the next row is shown grayed out and can't be changed (e.g. not used with the current choice above)
 void opt_disable_next(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
+// this frame the description panel shows what draw puts there (scale: the page's), not the rows' descriptions - e.g.
+// the Nextendo phone sign-in's QR code. Call before opt_end.
+void opt_desc_custom(void (*draw)(float scale));
 void opt_end(void);
 // the next page's first row takes the controller's cursor (Down on the tab bar: ImGui's own pick across the nested
 // panes was unreliable - some tabs went to a row further down, some nowhere). Cleared by the next opt_begin / call.

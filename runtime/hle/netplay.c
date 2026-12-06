@@ -210,9 +210,37 @@ static void signal_state(void) {
 // Online play locks the view to 16:9 (runtime/hle/game.c widescreen_allowed): the game runs what's near its camera's
 // view, so a copy with a wider view ran enemies and objects at its sides that a 16:9 one didn't, the games drifted
 // apart and the game's own check ended the session ~8 s into a course (an ultrawide PC with a 16:9 Mac, 2026-11-28).
-// From the room being created or joined until it ends: every player's game sees the same, as on Switches.
+// From the room being created or joined until it ends: every player's game sees the same, as on Switches. Online Play
+// through Nextendo too, while the game is connected to its game server (nextendo_in_play).
 static atomic_bool g_room_view;
-bool netplay_view_locked(void) { return atomic_load(&g_room_view); }
+bool netplay_view_locked(void) { return atomic_load(&g_room_view) || nextendo_in_play(); }
+// Which of the player's settings a room sets aside - only those set otherwise than the game's own - over the game for
+// a few seconds as it starts and as it ends (the menu shows them grayed out at the game's own meanwhile: menu.mm)
+void netplay_lock_note(bool on) {
+    extern double output_scale_shape(void);  // (the window's shape against 16:9: 1 at 16:9)
+    double shape = output_scale_shape();
+    char list[200] = "";
+    size_t k = 0;
+    const char *names[6];
+    int n = 0;
+    if (g_settings.aspect == ASPECT_UNLOCKED && (shape > 1.01 || shape < 0.99)) names[n++] = "aspect ratio";
+    if (g_settings.frame_rate > 60) names[n++] = "frame rate";
+    if (g_settings.fov_scale != 100) names[n++] = "field of view";
+    if (g_settings.analog_360) names[n++] = "360-degree movement";
+    if (g_settings.wiiu_physics) names[n++] = "Wii U movement";
+    if (g_settings.gpu_max_clocks) names[n++] = "maximum GPU clocks";
+    for (int i = 0; i < n && k < sizeof list; i++)
+        k += (size_t)snprintf(list + k, sizeof list - k, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
+    if (!n) return;
+    char head[260];
+    if (on) {
+        snprintf(head, sizeof head, "Online room: your %s %s the game's own until you leave", list, n > 1 ? "are" : "is");
+        nextendo_show_note(head, "Every player's game has to match, or the session ends", 8000);
+    } else {
+        snprintf(head, sizeof head, "You left the online room: your %s %s back", list, n > 1 ? "are" : "is");
+        nextendo_show_note(head, NULL, 5000);
+    }
+}
 static void room_view_update(int s) {
     bool in = s == ST_AP_CREATED || s == ST_STATION_CONNECTED;
     if (in == atomic_load(&g_room_view)) return;
@@ -221,6 +249,7 @@ static void room_view_update(int s) {
     if (widescreen_setting())
         LOG("[net] %s\n", in ? "in a room: the view is 16:9 until it ends (every player's game must see the same)"
                              : "the room ended: the view is as the Video tab has it again");
+    if (!nextendo_in_play()) netplay_lock_note(in);  // (in Online Play already: its note said it)
 }
 
 static void mesh_reset_all(void);

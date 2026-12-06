@@ -59,6 +59,9 @@ typedef int lsock;
 // id is meant to ship in the program). Scopes granted to it: identity, friends, presence, game.matchmaking.
 #define NEXTENDO_CLIENT_ID "nxc_n1nfAUt0-vPz"
 #endif
+// The phone sign-in's application ("3DNewWorld (phone sign-in)", public PKCE, same scopes): Nextendo won't let one
+// application have both 127.0.0.1 return addresses (the browser sign-in) and a web one (the phone sign-in's helper)
+#define NEXTENDO_PHONE_CLIENT_ID "nxc_Ar7bd7YXMbso"
 #define NX_SCOPES "identity friends presence game.matchmaking"
 #define NX_TITLE "010028600ebda000"
 
@@ -67,7 +70,7 @@ typedef int lsock;
 enum { ACC_NSA_UNAVAILABLE = 280, ACC_TOKEN_FAILED = 3000 };
 
 typedef struct {
-    char access[1024], refresh[512], nex[512], name[64];
+    char access[1024], refresh[512], nex[512], name[64], client[64];  // (client: the application the tokens are for)
     int64_t access_exp, nex_exp;
     uint64_t pid, nsa;
 } Acct;
@@ -97,6 +100,17 @@ static const char *client_id(void) {
     return e && *e ? e : NEXTENDO_CLIENT_ID;
 }
 bool nextendo_has_client_id(void) { return nextendo_built() && client_id()[0]; }
+static const char *phone_client_id(void) {
+    const char *e = getenv("LARECOMP_NX_PHONE_CLIENT_ID");
+    return e && *e ? e : NEXTENDO_PHONE_CLIENT_ID;
+}
+// The application the signed-in account's tokens are for (a sign-in from before 2026-12-05 has none saved: the
+// browser one's), into out
+static void acct_client(char *out, size_t n) {
+    pthread_mutex_lock(&g_al);
+    snprintf(out, n, "%s", g_acct.client[0] ? g_acct.client : client_id());
+    pthread_mutex_unlock(&g_al);
+}
 static bool fake(void) { return ENV("LARECOMP_NX_FAKE") != NULL; }
 static const char *api(void) {
     const char *e = getenv("LARECOMP_NX_API");
@@ -181,13 +195,13 @@ static void acct_save_locked(void) {
     if (!g_acct.nex[0] && !g_acct.refresh[0] && !g_acct.access[0]) { remove(path); return; }
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
-    char name[140];
-    json_esc(g_acct.name, name, sizeof name);
+    char name[140], client[140];
+    json_esc(g_acct.name, name, sizeof name), json_esc(g_acct.client, client, sizeof client);
     fprintf(f, "{\n  \"note\": \"Your Nextendo Network sign-in on this computer. Keep it private: don't share or upload it.\",\n"
                "  \"access_token\": \"%s\",\n  \"access_exp\": %lld,\n  \"refresh_token\": \"%s\",\n  \"nex_token\": \"%s\",\n"
-               "  \"nex_exp\": %lld,\n  \"pid\": %llu,\n  \"nsa\": %llu,\n  \"username\": \"%s\"\n}\n",
+               "  \"nex_exp\": %lld,\n  \"pid\": %llu,\n  \"nsa\": %llu,\n  \"username\": \"%s\",\n  \"client_id\": \"%s\"\n}\n",
             g_acct.access, (long long)g_acct.access_exp, g_acct.refresh, g_acct.nex, (long long)g_acct.nex_exp,
-            (unsigned long long)g_acct.pid, (unsigned long long)g_acct.nsa, name);
+            (unsigned long long)g_acct.pid, (unsigned long long)g_acct.nsa, name, client);
     fclose(f);
     remove(path);
     rename(tmp, path);
@@ -207,6 +221,7 @@ static void acct_load(void) {
                 if (json_get(js, "refresh_token", v, sizeof v)) snprintf(g_acct.refresh, sizeof g_acct.refresh, "%s", v);
                 if (json_get(js, "nex_token", v, sizeof v)) snprintf(g_acct.nex, sizeof g_acct.nex, "%s", v);
                 if (json_get(js, "username", v, sizeof v)) snprintf(g_acct.name, sizeof g_acct.name, "%s", v);
+                if (json_get(js, "client_id", v, sizeof v)) snprintf(g_acct.client, sizeof g_acct.client, "%s", v);
                 if (json_get(js, "access_exp", v, sizeof v)) g_acct.access_exp = atoll(v);
                 if (json_get(js, "nex_exp", v, sizeof v)) g_acct.nex_exp = atoll(v);
                 if (json_get(js, "pid", v, sizeof v)) g_acct.pid = strtoull(v, NULL, 10);
@@ -260,10 +275,12 @@ void nextendo_status(char *out, size_t n) {
 }
 
 // ---------------------------------------------------------------- the account API
-static char *api_call(const char *method, const char *path, const char *bearer, const char *form, int *status) {
-    char url[512], hdr[1700];
+// (cid: the application the call is for - the sign-in's, or the account's; NULL: the account's)
+static char *api_call(const char *cid, const char *method, const char *path, const char *bearer, const char *form, int *status) {
+    char url[512], hdr[1700], acid[64];
     snprintf(url, sizeof url, "%s%s", api(), path);
-    int k = snprintf(hdr, sizeof hdr, "X-Nextendo-Client-Id: %s\r\n", client_id());
+    if (!cid) acct_client(acid, sizeof acid), cid = acid;
+    int k = snprintf(hdr, sizeof hdr, "X-Nextendo-Client-Id: %s\r\n", cid);
     if (bearer && *bearer) k += snprintf(hdr + k, sizeof hdr - (size_t)k, "Authorization: Bearer %s\r\n", bearer);
     if (form) snprintf(hdr + k, sizeof hdr - (size_t)k, "Content-Type: %s\r\n",
                        form[0] == '{' ? "application/json" : "application/x-www-form-urlencoded");
@@ -272,9 +289,9 @@ static char *api_call(const char *method, const char *path, const char *bearer, 
     return body;
 }
 // The token endpoint: Nextendo's pages give /oauth/token, its server /api/oauth/token - the second if the first isn't there
-static char *token_call(const char *form, int *status) {
-    char *b = api_call("POST", "/oauth/token", NULL, form, status);
-    if (*status == 404 || *status == 405) { free(b); b = api_call("POST", "/api/oauth/token", NULL, form, status); }
+static char *token_call(const char *cid, const char *form, int *status) {
+    char *b = api_call(cid, "POST", "/oauth/token", NULL, form, status);
+    if (*status == 404 || *status == 405) { free(b); b = api_call(cid, "POST", "/api/oauth/token", NULL, form, status); }
     return b;
 }
 static void url_enc(const char *s, char *out, size_t n) {
@@ -305,7 +322,7 @@ static bool fetch_nex_token(void) {
     pthread_mutex_unlock(&g_al);
     if (!access[0]) return false;
     int st;
-    char *js = api_call("GET", "/api/nex-token", access, NULL, &st);
+    char *js = api_call(NULL, "GET", "/api/nex-token", access, NULL, &st);
     char v[600];
     bool ok = st == 200 && json_get(js, "nex_token", v, sizeof v);
     if (ok) {
@@ -326,11 +343,12 @@ static bool refresh_access(void) {
     snprintf(rt, sizeof rt, "%s", g_acct.refresh);
     pthread_mutex_unlock(&g_al);
     if (!rt[0]) return false;
-    char e_rt[1600], e_id[200], form[2000];
-    url_enc(rt, e_rt, sizeof e_rt), url_enc(client_id(), e_id, sizeof e_id);
+    char e_rt[1600], e_id[200], form[2000], cid[64];
+    acct_client(cid, sizeof cid);  // (a refresh token is good only with the application it was issued to)
+    url_enc(rt, e_rt, sizeof e_rt), url_enc(cid, e_id, sizeof e_id);
     snprintf(form, sizeof form, "grant_type=refresh_token&refresh_token=%s&client_id=%s", e_rt, e_id);
     int st;
-    char *js = token_call(form, &st);
+    char *js = token_call(cid, form, &st);
     bool ok = st == 200 && js && strstr(js, "access_token");
     if (ok) {
         pthread_mutex_lock(&g_al);
@@ -392,8 +410,48 @@ static bool query_param(const char *q, const char *name, char *out, size_t n) {
     }
     return false;
 }
+// The phone sign-in (a Steam Deck, where a browser is a bother): the menu shows a QR code of Nextendo's page (through
+// the helper's short link /go, which builds that page's link with the same client id and scopes as here) with the
+// port's sign-in helper (service/nxauth, a Cloudflare Worker) as the return address; the phone signs in there, the
+// helper keeps the one-time code under this sign-in's random state, and the game picks it up by polling. The code is
+// useless without the PKCE verifier, which stays here. LARECOMP_NX_PHONE=<https://...>: another helper (testing).
+static char g_phone_url[1200];  // (under g_al: the QR code's text while the phone sign-in waits, else empty)
+static const char *phone_service(void) {
+    const char *e = getenv("LARECOMP_NX_PHONE");
+    return e && !strncmp(e, "https://", 8) ? e : "https://nxauth.gminustwo.workers.dev";
+}
+static void set_phone_url(const char *u) {
+    pthread_mutex_lock(&g_al);
+    snprintf(g_phone_url, sizeof g_phone_url, "%s", u);
+    pthread_mutex_unlock(&g_al);
+}
+bool nextendo_phone_url(char *out, size_t n) {
+    pthread_mutex_lock(&g_al);
+    bool on = g_phone_url[0] != 0;
+    if (on) snprintf(out, n, "%s", g_phone_url);
+    pthread_mutex_unlock(&g_al);
+    return on;
+}
+// The phone's answer, polled every 1.5 s until end: the code, or "" (canceled, refused, timed out)
+static void phone_wait(const char *state, int64_t end, char *code, size_t n) {
+    char poll[256];
+    snprintf(poll, sizeof poll, "%s/poll?state=%s", phone_service(), state);
+    while (!code[0] && mono_ms() < end && !atomic_load(&g_cancel)) {
+        char *b = NULL, err[64] = "";
+        int st = nx_https("GET", poll, NULL, NULL, 0, &b, NULL);
+        if (st == 200 && b && !json_get(b, "code", code, n) && json_get(b, "error", err, sizeof err)) {
+            LOG("[nextendo] sign-in: refused on the phone (%s)\n", err);
+            set_status("Sign-in canceled on the phone");
+            free(b);
+            return;
+        }
+        free(b);
+        for (int i = 0; i < 15 && !code[0] && !atomic_load(&g_cancel); i++) SDL_Delay(100);
+    }
+}
+
 static void *sign_in_thread(void *arg) {
-    (void)arg;
+    bool phone = arg != NULL;
 #ifdef _WIN32
     WSADATA w;
     WSAStartup(MAKEWORD(2, 2), &w);
@@ -418,30 +476,46 @@ static void *sign_in_thread(void *arg) {
         }
         challenge[k] = 0;
     }
-    // the listener on 127.0.0.1, any free port
-    lsock l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(0x7F000001);
-    socklen_t al = sizeof a;
-    if (l == LBAD || bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 4) || getsockname(l, (struct sockaddr *)&a, &al)) {
-        if (l != LBAD) lclose(l);
-        set_status("Sign-in failed: couldn't listen for the browser's answer");
-        goto out;
+    // the return address: the phone helper's, or a listener on 127.0.0.1 (any free port) for this computer's browser
+    lsock l = LBAD;
+    char redirect[256], e_redirect[400], e_id[200], e_scope[200], url[1200];
+    if (phone) snprintf(redirect, sizeof redirect, "%s/cb", phone_service());
+    else {
+        l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET, a.sin_addr.s_addr = htonl(0x7F000001);
+        socklen_t al = sizeof a;
+        if (l == LBAD || bind(l, (struct sockaddr *)&a, sizeof a) || listen(l, 4) || getsockname(l, (struct sockaddr *)&a, &al)) {
+            if (l != LBAD) lclose(l);
+            set_status("Sign-in failed: couldn't listen for the browser's answer");
+            goto out;
+        }
+        snprintf(redirect, sizeof redirect, "http://127.0.0.1:%u/callback", ntohs(a.sin_port));
     }
-    char redirect[64], e_redirect[200], e_id[200], e_scope[200], url[1200];
-    snprintf(redirect, sizeof redirect, "http://127.0.0.1:%u/callback", ntohs(a.sin_port));
-    url_enc(redirect, e_redirect, sizeof e_redirect), url_enc(client_id(), e_id, sizeof e_id), url_enc(NX_SCOPES, e_scope, sizeof e_scope);
+    const char *cid = phone ? phone_client_id() : client_id();
+    url_enc(redirect, e_redirect, sizeof e_redirect), url_enc(cid, e_id, sizeof e_id), url_enc(NX_SCOPES, e_scope, sizeof e_scope);
     snprintf(url, sizeof url, "%s/oauth/authorize?response_type=code&client_id=%s&redirect_uri=%s&scope=%s&state=%s"
                               "&code_challenge=%s&code_challenge_method=S256",
              api(), e_id, e_redirect, e_scope, state, challenge);
-    set_status("Signing in: finish in the browser");
-    LOG("[nextendo] sign-in: the browser opens Nextendo's page\n");
-    if (!SDL_OpenURL(url)) LOG("[nextendo] the browser didn't open (%s)\n", SDL_GetError());
-    // the answer: GET /callback?code=...&state=... (5 minutes)
+    // the answer (5 minutes): the helper's, or GET /callback?code=...&state=... from the browser
     char code[512] = "";
     int64_t end = mono_ms() + 5 * 60 * 1000;
-    while (!code[0] && mono_ms() < end && !atomic_load(&g_cancel)) {
+    if (phone) {
+        set_status("Signing in: scan the code with your phone");
+        LOG("[nextendo] sign-in with a phone: the code is on screen\n");
+        // (the QR code carries the helper's short link, which goes on to the same page: a third as long, bigger modules)
+        char go[200];
+        snprintf(go, sizeof go, "%s/go?s=%s&c=%s", phone_service(), state, challenge);
+        set_phone_url(go);
+        phone_wait(state, end, code, sizeof code);
+        set_phone_url("");
+    } else {
+        set_status("Signing in: finish in the browser");
+        LOG("[nextendo] sign-in: the browser opens Nextendo's page\n");
+        if (!SDL_OpenURL(url)) LOG("[nextendo] the browser didn't open (%s)\n", SDL_GetError());
+    }
+    while (!phone && !code[0] && mono_ms() < end && !atomic_load(&g_cancel)) {
 #ifdef _WIN32
         WSAPOLLFD p = {l, POLLRDNORM, 0};
         if (WSAPoll(&p, 1, 200) <= 0) continue;
@@ -467,7 +541,7 @@ static void *sign_in_thread(void *arg) {
         lclose(c);
         if (err[0]) { set_status("Sign-in canceled in the browser"); break; }
     }
-    lclose(l);
+    if (l != LBAD) lclose(l);
     if (!code[0]) {
         if (atomic_load(&g_cancel)) set_status("Sign-in canceled");
         else if (mono_ms() >= end) set_status("Sign-in timed out: try again");
@@ -480,12 +554,12 @@ static void *sign_in_thread(void *arg) {
     snprintf(form, sizeof form, "grant_type=authorization_code&client_id=%s&code=%s&redirect_uri=%s&code_verifier=%s", e_id,
              e_code, e_redirect, e_ver);
     int st;
-    char *js = token_call(form, &st);
+    char *js = token_call(cid, form, &st);
     if (st < 0 && !atomic_load(&g_cancel)) {  // (no answer at all - nxtls.c logged why: once more, the code still good)
         free(js);
         LOG("[nextendo] sign-in: no answer from Nextendo's server, trying once more\n");
         SDL_Delay(1000);
-        js = token_call(form, &st);
+        js = token_call(cid, form, &st);
     }
     if (st != 200 || !js || (!strstr(js, "access_token") && !strstr(js, "nex_token"))) {
         char why[120] = "";
@@ -502,6 +576,7 @@ static void *sign_in_thread(void *arg) {
     }
     pthread_mutex_lock(&g_al);
     take_tokens_locked(js);
+    snprintf(g_acct.client, sizeof g_acct.client, "%s", cid);  // (its refreshes go to the same application)
     char v[100];
     if (json_get(js, "username", v, sizeof v)) snprintf(g_acct.name, sizeof g_acct.name, "%s", v);
     if (json_get(js, "pid", v, sizeof v)) g_acct.pid = strtoull(v, NULL, 10);
@@ -519,20 +594,23 @@ out:
     atomic_store(&g_busy, 0);
     return NULL;
 }
-void nextendo_sign_in(void) {
+static void sign_in_start(bool phone) {
     if (!nextendo_has_client_id() || atomic_exchange(&g_busy, 1)) return;
     atomic_store(&g_cancel, 0);
     acct_load();
     pthread_t t;
-    if (pthread_create(&t, NULL, sign_in_thread, NULL)) { atomic_store(&g_busy, 0); return; }
+    if (pthread_create(&t, NULL, sign_in_thread, phone ? (void *)1 : NULL)) { atomic_store(&g_busy, 0); return; }
     pthread_detach(t);
 }
+void nextendo_sign_in(void) { sign_in_start(false); }
+void nextendo_sign_in_phone(void) { sign_in_start(true); }
 void nextendo_cancel(void) { atomic_store(&g_cancel, 1); }
 // At the start (runtime/main.c, the data root known): LARECOMP_NX_SIGNIN=1 opens the sign-in page if no account is
-// signed in yet (as the Online tab's Sign in does)
+// signed in yet (as the Online tab's Sign in does); LARECOMP_NX_SIGNIN=phone starts the phone sign-in instead
 void nextendo_boot(void);
 void nextendo_boot(void) {
-    if (getenv("LARECOMP_NX_SIGNIN") && nextendo_has_client_id() && !nextendo_signed_in()) nextendo_sign_in();
+    const char *e = getenv("LARECOMP_NX_SIGNIN");
+    if (e && nextendo_has_client_id() && !nextendo_signed_in()) sign_in_start(!strcmp(e, "phone"));
 }
 void nextendo_sign_out(void) {
     acct_load();
@@ -582,10 +660,115 @@ static bool ends_with(const char *s, const char *suffix) {
     return a >= b && !strcasecmp(s + a - b, suffix);
 }
 bool nextendo_is_server(uint32_t ip) { return ip && nextendo_online() && (ip == server_ip(false) || ip == server_ip(true)); }
+
+// ---------------------------------------------------------------- the NAT check's ports
+// The game learns its NAT from UDP probes to the NAT-check server's port 10025 (16 bytes: four big-endian words, the
+// test - 101, 102, 103 - first): 101 and 103 are answered from the port they went to, 102 from the other one, 10125.
+// On 2026-12-05 Nextendo's main address stopped answering on 10025 while 10125 still did, and every player's Online
+// Play ended in 2618-0201. So when the game looks up the NAT check's name, one quick probe of both ports decides: if
+// 10025 is silent and 10125 answers, the game's datagrams to the main address swap the two ports and the answers'
+// ports are swapped back (runtime/hle/hostnet.c) - the game sees the server it expects. Checked again at each lookup
+// (at most once a minute), so it ends by itself once 10025 answers. LARECOMP_NX_NAT_SWAP=0 never, 1 always.
+static _Atomic int g_nat_swap;  // 0 off, 1 on
+static int64_t g_nat_checked;   // (mono_ms of the last check; under g_nat_lock)
+static pthread_mutex_t g_nat_lock = PTHREAD_MUTEX_INITIALIZER;
+// One probe (test 101) to each port of ip; *a / *b: answered from 10025 / 10125. false: no socket.
+static bool nat_probe(uint32_t ip, bool *a, bool *b) {
+    *a = *b = false;
+#ifdef _WIN32
+    WSADATA w;
+    WSAStartup(MAKEWORD(2, 2), &w);
+#endif
+    lsock s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == LBAD) return false;
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET, to.sin_addr.s_addr = htonl(ip);
+    uint8_t pk[16] = {0, 0, 0, 101};
+    for (int tries = 0; tries < 2 && !*a && !*b; tries++) {  // (again only if nothing came back: a lost datagram)
+        for (int k = 0; k < 2; k++) {
+            to.sin_port = htons(k ? 10125 : 10025);
+            sendto(s, (const char *)pk, sizeof pk, 0, (struct sockaddr *)&to, sizeof to);
+        }
+        int64_t end = mono_ms() + 600;
+        while (mono_ms() < end && !(*a && *b)) {
+#ifdef _WIN32
+            WSAPOLLFD p = {s, POLLRDNORM, 0};
+            if (WSAPoll(&p, 1, 50) <= 0) continue;
+#else
+            struct pollfd p = {s, POLLIN, 0};
+            if (poll(&p, 1, 50) <= 0) continue;
+#endif
+            uint8_t in[64];
+            struct sockaddr_in from;
+            socklen_t fl = sizeof from;
+            int n = (int)recvfrom(s, (char *)in, sizeof in, 0, (struct sockaddr *)&from, &fl);
+            if (n < 16 || ntohl(from.sin_addr.s_addr) != ip) continue;
+            if (ntohs(from.sin_port) == 10025) *a = true;
+            if (ntohs(from.sin_port) == 10125) *b = true;
+        }
+    }
+    lclose(s);
+    return true;
+}
+static void nat_check(void) {
+    const char *e = getenv("LARECOMP_NX_NAT_SWAP");
+    pthread_mutex_lock(&g_nat_lock);
+    if (e && (*e == '0' || *e == '1')) {
+        if (!g_nat_checked) LOG("[nextendo] NAT check ports %s (LARECOMP_NX_NAT_SWAP)\n", *e == '1' ? "swapped" : "as they are");
+        atomic_store(&g_nat_swap, *e == '1');
+        g_nat_checked = 1;
+        pthread_mutex_unlock(&g_nat_lock);
+        return;
+    }
+    if (g_nat_checked && mono_ms() - g_nat_checked < 60000) { pthread_mutex_unlock(&g_nat_lock); return; }
+    g_nat_checked = mono_ms();
+    uint32_t ip = server_ip(false);
+    bool a, b;
+    int64_t t0 = mono_ms();
+    if (nat_probe(ip, &a, &b)) {
+        int on = !a && b;
+        int was = atomic_exchange(&g_nat_swap, on);
+        LOG("[nextendo] Nextendo's NAT check answers on port 10025: %s, 10125: %s (%lld ms)%s\n", a ? "yes" : "no",
+            b ? "yes" : "no", (long long)(mono_ms() - t0),
+            on ? " - the game's NAT check goes to 10125, its answers shown as from the ports it expects"
+            : was ? " - back to the game's own ports" : !a && !b ? " - no answer at all: a firewall, VPN or Nextendo's server" : "");
+    }
+    pthread_mutex_unlock(&g_nat_lock);
+}
+// The NAT check's ports at an address that is neither of Nextendo's two (seen once: the game's probes when it joined
+// a room went to 10025 unswapped, and nothing answered): logged once an address, in full when it's in one of
+// Nextendo's networks (their servers' /16; a player's address stays half hidden)
+static void nat_other(uint32_t ip, uint16_t port) {
+    static uint32_t seen[8];
+    static int nseen;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // (not g_nat_lock: held through a check's probe)
+    if (ip == server_ip(true) || !ip) return;
+    pthread_mutex_lock(&lock);
+    bool fresh = nseen < 8;
+    for (int i = 0; i < nseen && fresh; i++) fresh = seen[i] != ip;
+    if (fresh) seen[nseen++] = ip;
+    pthread_mutex_unlock(&lock);
+    if (!fresh) return;
+    bool theirs = (ip >> 16) == (server_ip(false) >> 16) || (ip >> 16) == (server_ip(true) >> 16);
+    if (theirs)
+        LOG("[nextendo] the game's NAT-check datagrams also go to %u.%u.%u.%u:%u, not one of Nextendo's known addresses: "
+            "its ports aren't swapped\n", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, port);
+    else LOG("[nextendo] the game's datagrams to %u.%u.x.x:%u (a NAT-check port at another address): not swapped\n",
+             ip >> 24, (ip >> 16) & 255, port);
+}
+uint16_t nextendo_nat_port(uint32_t ip, uint16_t port) {
+    if (port != 10025 && port != 10125) return port;
+    if (ip != server_ip(false)) { nat_other(ip, port); return port; }
+    if (!atomic_load(&g_nat_swap)) return port;
+    return port == 10025 ? 10125 : 10025;
+}
+
 bool nextendo_redirect(const char *name, uint32_t *ip) {
     if (!name || !nextendo_online()) return false;
     if (!ends_with(name, ".nintendo.net") && !ends_with(name, ".nintendo.com") && !ends_with(name, ".nintendowifi.net"))
         return false;
+    if (!strncasecmp(name, "nncs1", 5)) nat_check();  // (the game's NAT check is next)
     // the NAT check's second name answers from the second address (it compares the two)
     bool second = !strncasecmp(name, "nncs2", 5);
     *ip = server_ip(second);
@@ -837,7 +1020,7 @@ static void *presence_thread(void *arg) {
         pthread_mutex_unlock(&g_al);
         if (!access[0]) continue;
         int st;
-        char *js = api_call("POST", "/api/presence", access,
+        char *js = api_call(NULL, "POST", "/api/presence", access,
                             "{\"status\":2,\"app_field\":\"\",\"app_id\":\"" NX_TITLE "\",\"app_detail\":\"\"}", &st);
         free(js);
         static int nlog, ok_logged;
@@ -871,6 +1054,8 @@ static void show_error(const char *code) {
                                                    "Discord linked? Or is the account online somewhere else?"
                     : !strcmp(code, "2306-0819") ? "Nextendo doesn't take this version of the game online"
                     : !strncmp(code, "2306-05", 7) ? "Nextendo's server couldn't be reached, or it closed the connection"
+                    : !strcmp(code, "2618-0201") ? "The game's NAT check failed: a VPN, a strict router or firewall, or "
+                                                   "Nextendo's NAT-check server"
                     : !strncmp(code, "2618-", 5) ? "No connection to the other player: either side's network or firewall"
                     : !strncmp(code, "2124-", 5) ? "Sign in to Nextendo Network: Settings > Online"
                                                  : "";
@@ -889,7 +1074,8 @@ void nextendo_offline_notice(void) {
             snprintf(body, sizeof body, "Local Wireless Play works over the internet: menu (F1 or Back + Start) > Online");
     else if (atomic_load(&g_busy))
         snprintf(head, sizeof head, "Signing in to Nextendo Network"),
-            snprintf(body, sizeof body, "Finish in your browser, then choose Online Play again");
+            snprintf(body, sizeof body, g_phone_url[0] ? "Scan the code in the menu (Online) with your phone, then choose Online Play again"
+                                                       : "Finish in your browser, then choose Online Play again");
     else if (!signed_in) {
         bool failed = !strncmp(g_status, "Sign-in failed: ", 16);  // (the last try's reason, if it failed)
         snprintf(head, sizeof head, "Online Play needs a Nextendo Network sign-in");
@@ -902,6 +1088,13 @@ void nextendo_offline_notice(void) {
     g_notice_until = mono_ms() + 10000;
     pthread_mutex_unlock(&g_al);
     LOG("[nextendo] shown over the game: %s (%s)\n", head, body);
+}
+void nextendo_show_note(const char *head, const char *body, int ms) {
+    pthread_mutex_lock(&g_al);
+    snprintf(g_notice, sizeof g_notice, "%s%s%s", head, body && body[0] ? "\n" : "", body ? body : "");
+    g_notice_until = mono_ms() + ms;
+    pthread_mutex_unlock(&g_al);
+    LOG("[net] shown over the game: %s%s%s\n", head, body && body[0] ? " - " : "", body ? body : "");
 }
 static void result_code(uint32_t r, char *out, size_t n) {
     snprintf(out, n, "%04u-%04u", 2000 + (r & 0x1FF), (r >> 9) & 0x1FFF);

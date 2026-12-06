@@ -59,8 +59,9 @@ typedef struct {
     int64_t rcv_timeout_ms, snd_timeout_ms;  // 0: none
     // what it did, for the log (its close writes it; players attach the log: the first half of each address only)
     uint16_t port, asked;  // (asked: the port the game bound, when a stand-in serves it - see hn_bind)
-    int sent, recvd, send_errs, last_send_err;
+    int sent, recvd, send_errs, last_send_err, recv_errs, last_recv_err;
     Peer4 to[4], from[4];
+    int64_t opened_ms, last_recv_ms, last_sent_ms;  // (a session's end: who went quiet first)
 } HSock;
 static HSock g_hs[HN_MAX];
 static pthread_mutex_t g_hl = PTHREAD_MUTEX_INITIALIZER;
@@ -200,6 +201,7 @@ int hn_socket(int type, int proto) {
         if (g_hs[i].used) continue;
         memset(&g_hs[i], 0, sizeof g_hs[i]);
         g_hs[i].used = true, g_hs[i].s = s, g_hs[i].stream = t == 1, g_hs[i].nonblock = (type & 0x20000000) != 0;
+        g_hs[i].opened_ms = now_ms();
         pthread_mutex_unlock(&g_hl);
         nextendo_activity();
         static int nlog;
@@ -299,6 +301,7 @@ int hn_connect(int fd, uint32_t ip, uint16_t port) {
     bool nb = h->nonblock, stream = h->stream;
     int64_t limit = h->snd_timeout_ms;
     put();
+    if (!stream) port = nextendo_nat_port(ip, port);  // (Nextendo's NAT check: its working port - nextendo.c)
     struct sockaddr_in a;
     to_host(&a, ip, port);
     static int nlog;
@@ -384,6 +387,7 @@ int hn_send(int fd, const void *buf, size_t len, int flags, bool to, uint32_t ip
     int64_t limit = h->snd_timeout_ms;
     bool stream = h->stream;
     put();
+    if (!stream && to) port = nextendo_nat_port(ip, port);  // (Nextendo's NAT check: its working port - nextendo.c)
     struct sockaddr_in a;
     to_host(&a, ip, port);
     if (!stream && ENV("LARECOMP_NX_FAKE")) {  // (testing without an account: its made-up token never leaves)
@@ -404,7 +408,7 @@ int hn_send(int fd, const void *buf, size_t len, int flags, bool to, uint32_t ip
         if (!stream && (r >= 0 || e != X_EAGAIN || nb)) {
             HSock *k = get(fd);
             if (k) {
-                if (r >= 0) k->sent++, peer_count(k->to, ip, port);
+                if (r >= 0) k->sent++, peer_count(k->to, ip, port), k->last_sent_ms = now_ms();
                 else k->send_errs++, k->last_send_err = e;
                 put();
             }
@@ -443,8 +447,10 @@ int hn_recv(int fd, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *po
             sa_from_host(&a, ip, port);
             HSock *k = get(fd);
             bool dgram = k && !k->stream;
+            if (dgram && port) *port = nextendo_nat_port(ntohl(a.sin_addr.s_addr), *port);  // (the port the game sent to)
             if (k) {
-                if (dgram && !(flags & 0x2)) k->recvd++, peer_count(k->from, ntohl(a.sin_addr.s_addr), ntohs(a.sin_port));
+                if (dgram && !(flags & 0x2))
+                    k->recvd++, peer_count(k->from, ntohl(a.sin_addr.s_addr), ntohs(a.sin_port)), k->last_recv_ms = now_ms();
                 put();
             }
             static int nlog;
@@ -454,6 +460,10 @@ int hn_recv(int fd, void *buf, size_t len, int flags, uint32_t *ip, uint16_t *po
             return r;
         }
         int e = last_err();
+        if (e != X_EAGAIN) {  // (an error the game sees: counted for its close line)
+            HSock *k = get(fd);
+            if (k) k->recv_errs++, k->last_recv_err = e, put();
+        }
         if (e != X_EAGAIN || nb) return -e;
         if (now_ms() >= end) return -X_EAGAIN;
         if (!get(fd)) return -X_EBADF;
@@ -485,6 +495,11 @@ int hn_close(int fd) {
         LOG("[net] internet socket %d (UDP, port %u) closed: %d sent%s%s%s, %d received%s%s%s", fd, was.port, was.sent,
             to[0] ? " (" : "", to, to[0] ? ")" : "", was.recvd, from[0] ? " (" : "", from, from[0] ? ")" : "");
         if (was.send_errs) LOG(", %d sends failed (errno %d)", was.send_errs, was.last_send_err);
+        if (was.recv_errs) LOG(", %d reads failed (errno %d)", was.recv_errs, was.last_recv_err);
+        int64_t now = now_ms();
+        if (was.recvd > 100 && was.opened_ms)  // (a session's socket: how long it lasted, who went quiet)
+            LOG("; open %.1f s, last datagram in %.1f s ago, last out %.1f s ago", (double)(now - was.opened_ms) / 1000.0,
+                (double)(now - was.last_recv_ms) / 1000.0, (double)(now - was.last_sent_ms) / 1000.0);
         LOG("\n");
     }
     return 0;
@@ -579,9 +594,11 @@ int hn_sockname(int fd, bool peer, uint32_t *ip, uint16_t *port) {
     memset(&a, 0, sizeof a);
     int r = (peer ? getpeername(h->s, (struct sockaddr *)&a, &n) : getsockname(h->s, (struct sockaddr *)&a, &n)) ? -last_err() : 0;
     uint16_t asked = peer ? 0 : h->asked;
+    bool dgram = !h->stream;
     put();
     if (!r) sa_from_host(&a, ip, port);
     if (!r && asked && port) *port = asked;  // (the port the game asked for, not its stand-in)
+    if (!r && peer && dgram && port) *port = nextendo_nat_port(ntohl(a.sin_addr.s_addr), *port);
     return r;
 }
 

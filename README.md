@@ -236,8 +236,10 @@ community-run service that stands in for Nintendo's retired servers. Nintendo's 
 
 1. Make a free account at nextendo.network, confirm its e-mail and link your Discord account (Nextendo refuses the
    login otherwise).
-2. F1 menu, Online tab: **Nextendo Network > Account: Sign in**. Nextendo's page opens in your browser: sign in there
-   and allow the port. Your password goes only to Nextendo.
+2. F1 menu (or the start screen's Settings), Online tab: **Nextendo Network > Account: Sign in**. Nextendo's page opens
+   in your browser: sign in there and allow the port. Your password goes only to Nextendo.
+   No browser handy (a Steam Deck)? **Sign in with your phone** shows a QR code instead: scan it, sign in on Nextendo's
+   page on the phone and allow "3DNewWorld (phone sign-in)", and the game finishes signing in by itself.
 3. In the game: Local/Online > Online Play. Without a sign-in the game goes back to its menu, and a note over the game
    says where to sign in.
 
@@ -245,12 +247,27 @@ The sign-in stays on this computer in `nextendo_account.json`, next to your sett
 share that file. **Sign out** deletes it; turning **Online Play** off keeps you signed in but gives the game no
 internet. The friends you play with are your Nextendo friends (add them at nextendo.network).
 
+One Nextendo account is online on one device at a time: to play together on two devices (a PC and a Steam Deck),
+use two accounts that are friends.
+
+Every player's game has to play exactly the same, or the game ends the session ("An error has occurred") as soon as
+someone moves. So while you're in Online Play - as in an online co-op room - the options that change how the game plays
+are the game's own: a 16:9 view, 60 fps, the game's field of view, 360-degree and Wii U movement off, maximum GPU clocks
+off. A note over the game says which of yours were set aside, the menu shows those rows grayed out, and your choices
+come back when you leave. Play with others on 3DNewWorld 1.3.1 or later: older versions don't do this.
+
 When something goes wrong, the game's error code shows over the game for a few seconds and goes into the log:
 2306-0802 means Nextendo refused the login (an e-mail not confirmed, Discord not linked, or the account online
-somewhere else); 2618-xxxx means no connection to the other player, from either side's network or firewall.
+somewhere else); 2618-0201 means the game's NAT check failed (a VPN, a strict router or firewall); other 2618-xxxx
+codes mean no connection to the other player, from either side's network or firewall. When Nextendo's NAT-check server
+answers on only one of its two ports (it did on 2026-12-05), the port sends the game's NAT check to the one that
+answers - the log says so.
 
-The port sends your Nextendo sign-in only to nextendo.network. The game's own traffic goes to Nextendo's servers, over
-TLS checked against Nextendo's server key. Local Wireless Play (above) is separate and needs no account.
+The port sends your Nextendo sign-in only to nextendo.network. The phone sign-in's one-time code comes back through
+the port's small sign-in helper (`service/nxauth`, a Cloudflare Worker), which keeps it at most three minutes for the
+game to pick up; the code is useless without a secret that never leaves your computer, and the helper keeps no logs.
+The game's own traffic goes to Nextendo's servers, over TLS checked against Nextendo's server key. Local Wireless Play
+(above) is separate and needs no account.
 
 ## Reporting a problem
 
@@ -313,7 +330,7 @@ in this repository and not in release builds. You must provide your own legally 
 open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT), Vulkan
 Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
 Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
-(MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 font (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
+(MIT), Project Nayuki's QR Code generator (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 font (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
 (LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), online co-op's libdatachannel and libjuice (MPL 2.0),
 usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
 LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
@@ -347,6 +364,7 @@ The Windows release includes these components; their source code for the exact v
 | Baloo 2 font (SemiBold) | 1.640 | SIL OFL 1.1 | https://github.com/EkType/Baloo2 |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 | miniz (its inflater, built in) | 3.1.2 | MIT | https://github.com/richgel999/miniz |
+| QR Code generator (C, built in: the Nextendo phone sign-in) | 1.8.0 | MIT | https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c |
 | AMD FSR SDK runtime: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` (AMD's signed binaries; FSR 3 / 4) | 2.4.0 | AMD's license (binary redistribution; `AMD-FSR-LICENSE.md`) | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0 (`tools/fetch_ffx.sh`) |
 
 The build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_windows.sh`
