@@ -3393,7 +3393,7 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src) {
     return d;
 }
 
-// (debug frames) a depth image's depth values as a greyscale PGM, stretched over its own min..max
+// (debug frames) a depth image's depth values as a grayscale PGM, stretched over its own min..max
 static void debug_save_depth(TexBackend *b, const char *path) {
     if (!b || !b->image || !(b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || b->format != VK_FORMAT_D32_SFLOAT_S8_UINT) return;
     uint64_t n = (uint64_t)b->width * b->height;
@@ -7212,7 +7212,7 @@ static void save_texture(TexBackend *b, const char *path, bool raw, bool alpha) 
     vkDestroyImageView(g_vk.dev, tv, NULL);
     vmaDestroyImage(g_vk.vma, img, mem);
 }
-// (debug) A depth texture's level 0 as a grey picture (LARECOMP_DUMP_DEPTH in the debug frame: shadow maps): its
+// (debug) A depth texture's level 0 as a gray picture (LARECOMP_DUMP_DEPTH in the debug frame: shadow maps): its
 // depth values (D16 / D32, the depth of D32S8) stretched from their nearest to their farthest below the clear value,
 // so geometry shows however close together its depths are. Logs the range.
 void save_depth(TexBackend *b, const char *path) {

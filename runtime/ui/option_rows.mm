@@ -17,6 +17,8 @@ static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's ho
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
 
 static bool g_next_disabled;
+static void (*g_desc_draw)(float);  // (opt_desc_custom: this frame's own description panel)
+void opt_desc_custom(void (*draw)(float scale)) { g_desc_draw = draw; }
 void opt_disable_next(void) { g_next_disabled = true; }
 static int g_indent;
 static bool g_focus_req, g_take_first;  // (opt_focus_first: requested / this page's first row takes it)
@@ -72,7 +74,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
         ImGui::SetNavCursorVisible(true);
         ImGui::SetScrollHereY(0);
     }
-    bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
+    bool off = g_next_disabled;  // (grayed out: still selectable, so its description shows, but it can't change)
     g_next_disabled = false;
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     int step = clicked && !off ? 2 : 0;
@@ -260,7 +262,9 @@ void opt_end(void) {
     ImGui::SetWindowFontScale(1.3f);  // (the description reads at a glance)
     ImGui::PushTextWrapPos(0);
     ImGui::PushStyleColor(ImGuiCol_Text, theme::text);
-    ImGui::TextUnformatted(g_desc_shown.c_str());
+    if (g_desc_draw) g_desc_draw(g_scale);
+    else ImGui::TextUnformatted(g_desc_shown.c_str());
+    g_desc_draw = NULL;
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();
     ImGui::SetWindowFontScale(1.0f);

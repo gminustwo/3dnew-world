@@ -1,0 +1,20 @@
+// The phone half of the Nextendo sign-in (src/index.js). No secrets.
+{
+  "name": "nxauth",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "PENDING", "class_name": "Pending" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pending"] }],
+  "vars": {
+    // the phone sign-in's application at Nextendo ("3DNewWorld (phone sign-in)", public PKCE) and what it asks for: as
+    // runtime/hle/nextendo.c (NEXTENDO_PHONE_CLIENT_ID, NX_SCOPES)
+    "CLIENT_ID": "nxc_Ar7bd7YXMbso",
+    "SCOPES": "identity friends presence game.matchmaking"
+  },
+  "ratelimits": [
+    { "name": "CB", "namespace_id": "31101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "POLL", "namespace_id": "31102", "simple": { "limit": 120, "period": 60 } }
+  ]
+}

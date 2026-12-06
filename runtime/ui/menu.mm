@@ -482,6 +482,15 @@ extern "C" float vk_hdr_ui_nits(void);  // (the same: HUD brightness in nits)
 extern "C" void renderer_frame_times(float out[3]);  // runtime/nvn/vulkan/exec.c (Vulkan only)
 extern "C" void output_scale_render_size(double *w, double *h);
 extern "C" bool netplay_view_locked(void);  // runtime/hle/netplay.c: 16:9 while in an online room
+// In an online room (online co-op's or Nextendo's Online Play) the options that change how the game steps are the
+// game's own: their rows show that value, grayed out, until the room ends - the player's own choice stays saved.
+// room_row: the row's value to show (the setting itself, or the game's own in a room)
+template <typename T> static T *room_row(T *setting, T *own) {
+    if (!netplay_view_locked()) return setting;
+    opt_disable_next();
+    return own;
+}
+static const char k_in_room[] = "\n\nNow: in an online room - the game's own until you leave; your choice comes back then.";
 
 static void tab_display(void) {
     float scale = ImGui::GetFontSize() / 34;
@@ -495,11 +504,12 @@ static void tab_display(void) {
                  "Unlocked: the world fills the window, whatever its shape, instead of black bars. A wider one - an "
                  "ultrawide screen, 21:9 or 32:9 - shows more to the sides; a taller one - the Steam Deck's 16:10, or "
                  "4:3 - shows more above and below. The HUD goes out to the window's edges; the menus and the game's "
-                 "movies keep their shape. Original 16:9: the game's own framing, with bars.\n\nIn online co-op the "
-                 "view is 16:9 while you're in a room, whatever this says: the game runs what's near its view, so "
-                 "every player's game has to see the same, or they drift apart and the game ends the session.%s",
-                 netplay_view_locked() ? "\n\nNow: in a room - 16:9." : "");
-        opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED, d);
+                 "movies keep their shape. Original 16:9: the game's own framing, with bars.\n\nIn online co-op and "
+                 "Online Play the view is 16:9 while you're in a room: the game runs what's near its view, so every "
+                 "player's game has to see the same, or they drift apart and the game ends the session.%s",
+                 netplay_view_locked() ? k_in_room : "");
+        int own = ASPECT_ORIGINAL;
+        opt_choice("Aspect ratio", room_row(&g_settings.aspect, &own), aspects, 2, ASPECT_UNLOCKED, d);
     }
     // (PrimeRecomp's HUD position, Pause screen and Crosshair aren't shown: Metroid Prime's HUD)
     bool fs = window_fullscreen();
@@ -524,10 +534,12 @@ static void tab_display(void) {
                  "field at 30), so its speed, physics and timing stay the Switch's: the frames in between show the "
                  "camera and the characters partway to the next step. Above 60 the world's other moving parts (the "
                  "HUD, effects, things that aren't characters) still move at 60.\n\nA screen at that refresh rate "
-                 "shows it best (with V-Sync, 120 on a 60 Hz screen shows 60).\n\nIn online co-op the game runs at 60 "
-                 "while you're in a room: every player's game has to step the same.%s",
-                 netplay_view_locked() && g_settings.frame_rate > 60 ? "\n\nNow: in a room - 60." : "");
-        if (opt_choice("Frame rate", &i, names, 4, 0, d)) g_settings.frame_rate = rates[i];
+                 "shows it best (with V-Sync, 120 on a 60 Hz screen shows 60).\n\nIn online co-op and Online Play the "
+                 "game runs at 60 while you're in a room: every player's game has to step the same.%s",
+                 netplay_view_locked() ? k_in_room : "");
+        int own = 0;
+        if (opt_choice("Frame rate", room_row(&i, &own), names, 4, 0, d) && !netplay_view_locked())
+            g_settings.frame_rate = rates[i];
     }
     // (runtime/nvn/vulkan/device.c present_mode; the swapchain is remade on a change)
     {   // (Eden's four present modes)
@@ -733,12 +745,18 @@ static void tab_display(void) {
     // descriptor indexing, unswizzling, buffer history, the rescale and bloom hacks, ASTC decoding, VRAM use, DRAM size,
     // fast GPU time - tune how an emulator turns the Switch's GPU work into the PC's; 3DNewWorld renders the game's
     // work natively, so they have nothing to act on here)
-    opt_toggle("Force maximum GPU clocks", &g_settings.gpu_max_clocks, false,
-               "Keeps your graphics card at its top clocks by giving it a little work of its own all the time, as "
-               "Eden's option does. A light game on a fast card leaves it idle most of each frame, and the card "
-               "clocks down between frames - a busier frame then starts slow. With this on, frame times are steadier. "
-               "It costs power and heat; leave it off on a laptop or a Steam Deck.\n\nOff in online co-op while "
-               "you're in a room, whatever this says: a graphics card fault there ends the session for everyone.");
+    {
+        char d[800];
+        snprintf(d, sizeof d,
+                 "Keeps your graphics card at its top clocks by giving it a little work of its own all the time, as "
+                 "Eden's option does. A light game on a fast card leaves it idle most of each frame, and the card "
+                 "clocks down between frames - a busier frame then starts slow. With this on, frame times are "
+                 "steadier. It costs power and heat; leave it off on a laptop or a Steam Deck.\n\nOff in online co-op "
+                 "and Online Play while you're in a room: a graphics card fault there ends the session for "
+                 "everyone.%s", netplay_view_locked() ? k_in_room : "");
+        bool own = false;
+        opt_toggle("Force maximum GPU clocks", room_row(&g_settings.gpu_max_clocks, &own), false, d);
+    }
     // (No "Pre-load shaders" any more: the pre-load always runs and the game waits for it - runtime/nvn/vulkan/exec.c
     // vk_preload_start; the user, 2026-11-28: "make sure shaders are compiled mandatory for this game")
     // (texture mods: the Mods tab; LAS Recomp's "Remove blur" and "Hide Hero Mode icon" are gone: Link's Awakening only)
@@ -772,13 +790,14 @@ static void tab_gameplay(void) {
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
     opt_section("Camera");
     {   // (runtime/hle/smooth.c smooth_fov_scale: the game's own in an online room)
-        const char *room = netplay_view_locked() ? "\n\nNow: in a room - the game's own." : "";
-        char d[700];
+        const char *room = netplay_view_locked() ? k_in_room : "";
+        char d[800];
         snprintf(d, sizeof d,
                  "How much the camera takes in, as a share of the game's own view: above 100%% wider, below "
                  "narrower. The game's cameras change their view as you play, and this scales whatever they "
-                 "choose.\n\nIn online co-op it is the game's own while you're in a room.%s", room);
-        opt_int("Field of view", &g_settings.fov_scale, FOV_SCALE_MIN, FOV_SCALE_MAX, 5, 100, "%d%%", d);
+                 "choose.\n\nIn online co-op and Online Play it is the game's own while you're in a room.%s", room);
+        int own = 100;
+        opt_int("Field of view", room_row(&g_settings.fov_scale, &own), FOV_SCALE_MIN, FOV_SCALE_MAX, 5, 100, "%d%%", d);
     }
     opt_section("Motion");
     {
@@ -815,6 +834,55 @@ static void tab_gameplay(void) {
     opt_end();
 }
 
+// The phone sign-in's panel (in place of the Online tab's description while it waits): Nextendo's sign-in page as a QR
+// code (Project Nayuki's encoder: runtime/qrcode.c), black on white with the 4-module margin readers need, and what to
+// do. LARECOMP_LOG_QR=1 (testing) logs the code's modules once per text, to check the drawing against.
+#include "../../third_party/qrcodegen/qrcodegen.h"
+static void draw_phone_qr(float scale) {
+    static std::string text;
+    static std::vector<uint8_t> qr(qrcodegen_BUFFER_LEN_MAX);
+    static bool ok;
+    char url[1200];
+    if (!nextendo_phone_url(url, sizeof url)) return;
+    if (text != url) {
+        text = url;
+        std::vector<uint8_t> tmp(qrcodegen_BUFFER_LEN_MAX);
+        ok = qrcodegen_encodeText(url, tmp.data(), qr.data(), qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
+                                  qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true);
+        if (ok && getenv("LARECOMP_LOG_QR")) {
+            int n = qrcodegen_getSize(qr.data());
+            std::string rows;
+            for (int y = 0; y < n; y++, rows += '/')
+                for (int x = 0; x < n; x++) rows += qrcodegen_getModule(qr.data(), x, y) ? '1' : '0';
+            LOG("[qr] %d modules: %s\n", n, rows.c_str());
+        }
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::navy));
+    ImGui::TextUnformatted("Scan with your phone");
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0, 6 * scale));
+    const char *after = "Sign in on the page that opens and allow 3DNewWorld. This finishes by itself, even with the "
+                        "menu closed; Cancel stops it.";
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    float text_h = ImGui::CalcTextSize(after, NULL, false, avail.x).y + 24 * scale;
+    if (!ok) { ImGui::TextUnformatted("The code couldn't be made: use Sign in (the browser) instead."); return; }
+    int n = qrcodegen_getSize(qr.data()), total = n + 8;  // (+ the margin)
+    float side = fminf(avail.x, avail.y - text_h), m = floorf(side / total);  // (whole pixels a module: crisp)
+    if (m < 1) m = 1;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    p.x = floorf(p.x + (avail.x - m * total) * 0.5f), p.y = floorf(p.y);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + m * total, p.y + m * total), IM_COL32(255, 255, 255, 255), 12 * scale);
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            if (qrcodegen_getModule(qr.data(), x, y)) {
+                ImVec2 a(p.x + (x + 4) * m, p.y + (y + 4) * m);
+                dl->AddRectFilled(a, ImVec2(a.x + m, a.y + m), IM_COL32(0, 0, 0, 255));
+            }
+    ImGui::Dummy(ImVec2(avail.x, m * total + 12 * scale));
+    ImGui::TextUnformatted(after);
+}
+
 // Online: online co-op (runtime/hle/netplay.c - the game's Local Wireless Play carried over the internet), its own tab
 // since v1.1.0's Gameplay tab had it at the bottom (user 2026-12-02)
 static void tab_online(void) {
@@ -834,11 +902,25 @@ static void tab_online(void) {
                  "Your friends there are the friends you can play with.\n\n"
                  "Local Wireless Play below is separate and needs no account.\n\nNow: %s.", st);
         bool in = nextendo_signed_in(), busy = nextendo_busy();
+        char qr[8];
+        bool phone = nextendo_phone_url(qr, sizeof qr);  // (the phone sign-in waits: its QR code in the panel)
         if (!in && !nextendo_has_client_id()) opt_disable_next();
         if (opt_action("Account", busy ? "Cancel" : in ? "Sign out" : "Sign in", d, false)) {
             if (busy) nextendo_cancel();
             else if (in) nextendo_sign_out();
             else nextendo_sign_in();
+        }
+        if (!in) {  // (a Steam Deck's browser is a bother: user 2026-12-05)
+            if (!nextendo_has_client_id() || (busy && !phone)) opt_disable_next();
+            if (opt_action("Sign in with your phone", phone ? "Cancel" : "Show code",
+                           "Shows a code to scan with your phone's camera: sign in on Nextendo's page there and this "
+                           "computer finishes signing in by itself - no browser needed here (handy on a Steam Deck).\n\n"
+                           "The page comes back through 3DNewWorld's sign-in helper, which passes the one-time code to "
+                           "this copy; the code is useless without a secret that never leaves this computer.", false)) {
+                if (phone) nextendo_cancel();
+                else nextendo_sign_in_phone();
+            }
+            if (phone) opt_desc_custom(draw_phone_qr);  // (closing the menu doesn't stop it: the phone can still finish)
         }
         opt_toggle("Online Play", &g_settings.nextendo, true,
                    "On: the game's Online Play goes to Nextendo Network while you're signed in. Off: the game finds "
@@ -1087,18 +1169,20 @@ static void tab_cheats(void) {
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     opt_section("Movement");
     {   // (runtime/hle/smooth.c step_options / player_hook: the game's own in an online room)
-        const char *room = netplay_view_locked() ? "\n\nNow: in a room - off." : "";
-        char d[700];
+        const char *room = netplay_view_locked() ? k_in_room : "";
+        char d[800];
+        bool own = false;
         snprintf(d, sizeof d,
                  "Mario and friends run, jump and fall as in the Wii U original: the Switch version made them "
-                 "faster. The switch is the game's own.\n\nOff in online co-op while you're in a room: every "
-                 "player's game has to move the same.%s", room);
-        opt_toggle("Wii U movement and physics", &g_settings.wiiu_physics, false, d);
+                 "faster. The switch is the game's own.\n\nOff in online co-op and Online Play while you're in a "
+                 "room: every player's game has to move the same, or the game ends the session.%s", room);
+        opt_toggle("Wii U movement and physics", room_row(&g_settings.wiiu_physics, &own), false, d);
         snprintf(d, sizeof d,
                  "The left stick moves the character in any direction you point it. The game otherwise pulls a "
                  "direction close to one of the eight (up, down, the sides and the diagonals) onto it.\n\nOff in "
-                 "online co-op while you're in a room.%s", room);
-        opt_toggle("360-degree movement", &g_settings.analog_360, false, d);
+                 "online co-op and Online Play while you're in a room: every player's game has to move the same, or "
+                 "the game ends the session.%s", room);
+        opt_toggle("360-degree movement", room_row(&g_settings.analog_360, &own), false, d);
     }
     opt_section("amiibo");
     char st[128];

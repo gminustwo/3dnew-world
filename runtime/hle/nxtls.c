@@ -7,6 +7,7 @@
 // LARECOMP_NX_PINS=<base64>,... adds server key pins (when Nextendo changes its key before a release of the port);
 // LARECOMP_NX_PINS=any (development) accepts any key and logs it.
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@ int nx_https(const char *method, const char *url, const char *headers, const cha
 bool nx_random(void *buf, size_t n) { (void)buf, (void)n; return false; }
 void nx_sha256(const void *data, size_t n, uint8_t out[32]) { (void)data, (void)n; memset(out, 0, 32); }
 bool nx_jwt(const char *claims_json, char *out, size_t n) { (void)claims_json, (void)out, (void)n; return false; }
+bool nextendo_in_play(void) { return false; }
 #else  // ------------------------------------------------------------------------------------------- Mbed TLS
 #include <mbedtls/base64.h>
 #include <mbedtls/ctr_drbg.h>
@@ -328,8 +330,29 @@ bool nx_jwt(const char *claims, char *out, size_t n) {
 #define SSL_RES(d) (123u | ((uint32_t)(d) << 9))
 enum { R_INVALID = 112, R_WOULD_BLOCK = 204, R_TIMEOUT = 205, R_CONN_CLOSED = 209, R_FAILED = 1501, R_VERIFY = 1509 };
 
+// What the game says to Nextendo's servers, for the log: one direction of a connection, read as it passes (below)
 typedef struct {
-    bool used, nonblock, handshaken, pinned, ssl_ready;
+    int stage;  // 0 not known yet, 1 HTTP headers, 2 WebSocket frames, 3 PRUDP-Lite alone, -1 not read (not NEX)
+    char hdr[1024];
+    int hdr_len;
+    uint32_t last4;
+    uint8_t wh[14];  // a WebSocket frame's header, then its payload's bytes left
+    int wh_len, wh_need, wop, kpos;
+    bool masked;
+    uint8_t key[4];
+    uint64_t wleft;
+    uint8_t ph[12 + 255];  // a PRUDP-Lite packet's header (12 bytes, its options), then its payload's bytes left
+    int ph_len, ph_need, pleft, psize;
+    uint8_t pay[48];  // its payload's first bytes
+    int pay_len;
+    uint8_t msg[48];  // the RMC message being put together: its first bytes (from its first fragment)
+    int msg_len;
+    bool in_msg, have_last;
+    uint16_t last_id;
+} NexTap;
+
+typedef struct {
+    bool used, nonblock, handshaken, pinned, ssl_ready, ended, in_play;
     uint64_t id, ctx;
     intptr_t sock;  // the host socket (taken from the game's descriptors), -1 none
     char host[256];
@@ -340,7 +363,215 @@ typedef struct {
     mbedtls_ssl_config conf;
     unsigned char peek[16384];
     int peek_len;
+    int64_t opened_ms;
+    NexTap tap[2];  // [0] the game's, [1] the server's
 } TConn;
+
+// ---------------------------------------------------------------- the game's server traffic, for the log
+// Why an online session ended is often an answer from Nextendo's game server, inside the game's TLS: so each call the
+// game makes there and each answer is a line (protocol, method, call id; a refusal with its NEX error code; a
+// notification with its first bytes). The plaintext is a WebSocket (an HTTP upgrade, then frames, the game's masked)
+// carrying PRUDP-Lite packets (12-byte header: 0x80, options size, payload size, ports, fragment id at 7, type |
+// flags << 4 at 8, packet id at 10), whose DATA payloads put together are RMC messages (u32 size, a protocol byte -
+// 0x80 on a call - then call id and method, or for an answer a success byte and call id and method, or the error and
+// call id). Read only: nothing changes on the way, and only those numbers go into the log.
+static int g_nex_lines;
+static const char *tconn_name(const TConn *t) {
+    return t->host[0] >= '0' && t->host[0] <= '9' ? "Nextendo's game server" : "Nextendo's login server";
+}
+static const char *nex_proto(int p) {
+    switch (p) {
+    case 3: return "NATTraversal";
+    case 10: return "Authentication";
+    case 11: return "SecureConnection";
+    case 14: return "NotificationEvents";
+    case 21: return "MatchMaking";
+    case 50: return "MatchMakingExt";
+    case 109: return "MatchmakeExtension";
+    case 110: return "Utility";
+    case 112: return "Ranking";
+    case 115: return "DataStore";
+    case 122: return "Ranking2";
+    default: return "protocol";
+    }
+}
+static const char *nex_error(uint32_t e) {
+    switch (e & 0x7FFFFFFF) {
+    case 0x00010001: return " (Core::Unknown)";
+    case 0x00010002: return " (Core::NotImplemented)";
+    case 0x00010006: return " (Core::AccessDenied)";
+    case 0x0001000A: return " (Core::InvalidArgument)";
+    case 0x0003006B: return " (RendezVous::InvalidPID)";
+    case 0x00030073: return " (RendezVous::SessionVoid)";
+    case 0x000300C8: return " (RendezVous::SessionFull)";
+    case 0x000300D9: return " (RendezVous::PermissionDenied)";
+    default: return "";
+    }
+}
+static uint32_t rd32le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static bool nex_line_ok(void) {
+    if (g_nex_lines == 400) LOG("[nex] (400 lines: no more calls logged this run)\n");
+    return g_nex_lines++ < 400;
+}
+static void nex_rmc(const TConn *t, bool from_server, const uint8_t *m, int n) {
+    if (n < 6) return;
+    int o = 4, pb = m[o++], proto = pb & 0x7F;
+    bool call = pb & 0x80;
+    if (proto == 0x7F) {
+        if (n < o + 2) return;
+        proto = m[o] | m[o + 1] << 8, o += 2;
+    }
+    const char *who = tconn_name(t);
+    char pname[24];
+    if (!strcmp(nex_proto(proto), "protocol")) snprintf(pname, sizeof pname, "protocol %d", proto);
+    else snprintf(pname, sizeof pname, "%s", nex_proto(proto));
+    if (call) {
+        if (n < o + 8) return;
+        uint32_t id = rd32le(m + o), method = rd32le(m + o + 4);
+        if (!nex_line_ok()) return;
+        if (!from_server) { LOG("[nex] the game asks %s: %s %u (call %u)\n", who, pname, method, id); return; }
+        char hex[3 * 24 + 1] = "";  // (a notification: its first bytes - source, type, parameters)
+        int b = o + 8, k = 0;
+        for (int i = b; i < n && i < b + 24; i++) k += snprintf(hex + k, sizeof hex - k, "%02x", m[i]);
+        LOG("[nex] %s tells the game: %s %u (call %u)%s%s\n", who, pname, method, id, k ? ": " : "", hex);
+        return;
+    }
+    if (n < o + 9) return;
+    bool ok = m[o++] != 0;
+    if (!nex_line_ok()) return;
+    if (ok) {
+        uint32_t id = rd32le(m + o), method = rd32le(m + o + 4) & 0x7FFF;
+        if (from_server) LOG("[nex] %s answers %s %u (call %u): ok\n", who, pname, method, id);
+        else LOG("[nex] the game answers %s's %s %u (call %u): ok\n", who, pname, method, id);
+    } else {
+        uint32_t err = rd32le(m + o), id = rd32le(m + o + 4);
+        if (from_server) LOG("[nex] %s REFUSES %s (call %u): error %#x%s\n", who, pname, id, err, nex_error(err));
+        else LOG("[nex] the game refuses %s's %s (call %u): error %#x%s\n", who, pname, id, err, nex_error(err));
+    }
+}
+// A whole PRUDP-Lite packet's header and its payload's first bytes: a DATA packet (not an acknowledgment) adds to the
+// RMC message; fragment id 0 ends it
+static void prudp_done(const TConn *t, NexTap *p, bool from_server) {
+    int type = p->ph[8] & 0xF, flags = (p->ph[8] | p->ph[9] << 8) >> 4, frag = p->ph[7];
+    uint16_t id = (uint16_t)(p->ph[10] | p->ph[11] << 8);
+    if (type != 2 || (flags & 1) || !p->psize) return;
+    if (p->have_last && id == p->last_id) return;  // (sent again)
+    p->have_last = true, p->last_id = id;
+    if (!p->in_msg) memcpy(p->msg, p->pay, (size_t)p->pay_len), p->msg_len = p->pay_len, p->in_msg = true;
+    if (!frag) nex_rmc(t, from_server, p->msg, p->msg_len), p->in_msg = false;
+}
+static void tap_prudp(const TConn *t, NexTap *p, bool from_server, const uint8_t *b, int n) {
+    while (n > 0 && p->stage > 0) {
+        if (p->pleft) {  // (a payload)
+            int m = n < p->pleft ? n : p->pleft;
+            for (int i = 0; i < m && p->pay_len < (int)sizeof p->pay; i++) p->pay[p->pay_len++] = b[i];
+            b += m, n -= m, p->pleft -= m;
+            if (!p->pleft) prudp_done(t, p, from_server), p->ph_len = 0;
+            continue;
+        }
+        if (!p->ph_len) p->ph_need = 12;
+        p->ph[p->ph_len++] = *b++, n--;
+        if (p->ph_len == 1 && p->ph[0] != 0x80) {
+            static int nlog;
+            if (nlog++ < 4) LOG("[nex] %s's traffic isn't PRUDP-Lite as expected: not read further\n", tconn_name(t));
+            p->stage = -1;
+            return;
+        }
+        if (p->ph_len == 12) p->ph_need = 12 + p->ph[1];
+        if (p->ph_len >= 12 && p->ph_len == p->ph_need) {
+            p->psize = p->pleft = p->ph[2] | p->ph[3] << 8, p->pay_len = 0;
+            if (!p->pleft) prudp_done(t, p, from_server), p->ph_len = 0;
+        }
+    }
+}
+static void tap_ws(const TConn *t, NexTap *p, bool from_server, const uint8_t *b, int n) {
+    while (n > 0 && p->stage == 2) {
+        if (p->wleft) {  // (a frame's payload: binary and continuation frames carry the packets)
+            uint8_t u[512];
+            int m = n < (int)sizeof u ? n : (int)sizeof u;
+            if ((uint64_t)m > p->wleft) m = (int)p->wleft;
+            for (int i = 0; i < m; i++) u[i] = p->masked ? b[i] ^ p->key[p->kpos++ & 3] : b[i];
+            if (p->wop == 0 || p->wop == 2) tap_prudp(t, p, from_server, u, m);
+            b += m, n -= m, p->wleft -= (uint64_t)m;
+            if (!p->wleft) p->wh_len = 0;
+            continue;
+        }
+        if (!p->wh_len) p->wh_need = 2;
+        p->wh[p->wh_len++] = *b++, n--;
+        if (p->wh_len == 2) {
+            int l = p->wh[1] & 0x7F;
+            p->masked = (p->wh[1] & 0x80) != 0;
+            p->wh_need = 2 + (l == 126 ? 2 : l == 127 ? 8 : 0) + (p->masked ? 4 : 0);
+        }
+        if (p->wh_len >= 2 && p->wh_len == p->wh_need) {
+            int l = p->wh[1] & 0x7F, k = 2;
+            uint64_t len = (uint64_t)l;
+            if (l == 126) len = (uint64_t)p->wh[2] << 8 | p->wh[3], k = 4;
+            if (l == 127) {
+                len = 0;
+                for (int i = 2; i < 10; i++) len = len << 8 | p->wh[i];
+                k = 10;
+            }
+            if (p->masked) memcpy(p->key, p->wh + k, 4);
+            p->wop = p->wh[0] & 0xF, p->kpos = 0, p->wleft = len;
+            if (p->wop == 8 && nex_line_ok())
+                LOG("[nex] %s closes the game's WebSocket\n", from_server ? tconn_name(t) : "the game");
+            if (!len) p->wh_len = 0;
+        }
+    }
+}
+// The bytes of one direction (from_server: what the game reads), in order
+static void tap(TConn *t, bool from_server, const uint8_t *b, int n) {
+    NexTap *p = &t->tap[from_server];
+    if (!t->pinned || n <= 0 || p->stage < 0) return;
+    if (!p->stage) p->stage = b[0] == 0x80 ? 3 : (b[0] == 'G' || b[0] == 'H') ? 1 : -1;
+    while (n > 0 && p->stage == 1) {  // (the HTTP upgrade: its headers end at an empty line)
+        if (p->hdr_len < (int)sizeof p->hdr - 1) p->hdr[p->hdr_len++] = (char)*b;
+        p->last4 = p->last4 << 8 | *b++, n--;
+        if (p->last4 != 0x0d0a0d0a) continue;
+        p->hdr[p->hdr_len] = 0;
+        bool ws = strstr(p->hdr, "ebsocket") || strstr(p->hdr, "EBSOCKET");
+        if (from_server && strncmp(p->hdr + 9 * (p->hdr_len > 9), "101", 3)) {
+            static int nlog;
+            if (nlog++ < 12) LOG("[tls] %s answers the game: %.*s\n", t->host, (int)strcspn(p->hdr, "\r\n"), p->hdr);
+        }
+        p->stage = ws ? 2 : -1;
+    }
+    if (n > 0 && p->stage == 2) tap_ws(t, p, from_server, b, n);
+    else if (n > 0 && p->stage == 3) tap_prudp(t, p, from_server, b, n);
+}
+// Online Play through Nextendo: from the game's connection to Nextendo's game server (named by its address; the game
+// opens it for Online Play's rooms and closes it when it leaves them) to its end. Every player's game has to step the
+// same there, as in a Local Wireless room: the view's 16:9 and the game's own options (runtime/hle/netplay.c
+// netplay_view_locked) - a PC with the 360-degree stick on and a Steam Deck's 16:10 view ended every session the
+// moment a player moved (2026-12-05: the game's "An error has occurred", its report "network_error").
+static _Atomic int g_in_play;
+bool nextendo_in_play(void) { return atomic_load(&g_in_play) > 0; }
+static void in_play(TConn *t, bool on) {
+    if (on == t->in_play) return;
+    t->in_play = on;
+    int was = on ? atomic_fetch_add(&g_in_play, 1) : atomic_fetch_sub(&g_in_play, 1);
+    if (on && was == 0) {
+        LOG("[net] Online Play (Nextendo): the view is 16:9 and the game's own options until it ends (every player's "
+            "game must step the same)\n");
+        netplay_lock_note(true);
+    }
+    if (!on && was == 1) {
+        LOG("[net] Online Play ended: the view and options are as set again\n");
+        netplay_lock_note(false);
+    }
+}
+
+// The end of one of the game's connections to Nextendo, once: who ended it and after how long
+static void tconn_end(TConn *t, const char *how, int code) {
+    if (!t->pinned || !t->handshaken || t->ended) return;
+    t->ended = true;
+    static int nlog;
+    if (nlog++ >= 40) return;
+    double s = (double)(ms_now() - t->opened_ms) / 1000.0;
+    if (code) LOG("[tls] the game's connection to %s (%s) %s after %.1f s (Mbed TLS %#x)\n", tconn_name(t), t->host, how, s, -code);
+    else LOG("[tls] the game's connection to %s (%s): %s after %.1f s\n", tconn_name(t), t->host, how, s);
+}
 enum { MAX_TCONN = 16 };
 static TConn g_tc[MAX_TCONN];
 static pthread_mutex_t g_tl = PTHREAD_MUTEX_INITIALIZER;
@@ -441,7 +672,9 @@ static uint32_t mbed_res(int r) {
     return SSL_RES(R_FAILED);
 }
 
+static void in_play(TConn *t, bool on);
 static void tconn_free(TConn *t) {
+    in_play(t, false);
     if (t->ssl_ready) mbedtls_ssl_free(&t->ssl), mbedtls_ssl_config_free(&t->conf);
     if (t->sock >= 0) hn_io_close(t->sock);
     memset(t, 0, sizeof *t);
@@ -496,6 +729,7 @@ HLE_FUNC("nnsslConnectionCreate", ssl_conn_create) {
 HLE_FUNC("nnsslConnectionDestroy", ssl_conn_destroy) {
     TConn *t = conn_of(c->x[0]);
     if (t) {
+        tconn_end(t, "closed by the game", 0);
         pthread_mutex_lock(&g_tl);
         tconn_free(t);
         pthread_mutex_unlock(&g_tl);
@@ -601,7 +835,8 @@ HLE_FUNC("nnsslConnectionDoHandshakeWithCertBuffer", ssl_conn_handshake) {
         LOG("[tls] the game's connection to %s: %s%s%s\n", t->host, ok ? "secure" : "REFUSED - the server isn't Nextendo's",
             t->pinned ? (by_ca ? "; " : "; server key ") : "", t->pinned ? seen : "");
     if (!ok) { c->x[0] = SSL_RES(R_VERIFY); return; }
-    t->handshaken = true;
+    t->handshaken = true, t->opened_ms = ms_now();
+    if (t->pinned && t->host[0] >= '0' && t->host[0] <= '9') in_play(t, true);  // (the game server: Online Play)
     c->x[0] = 0;
 }
 HLE_FUNC("nnsslConnectionGetVerifyCertError", ssl_conn_verr) {
@@ -621,9 +856,19 @@ static void tls_read(Cpu *c, bool peek) {
         int r;
         while ((r = mbedtls_ssl_read(&t->ssl, t->peek, sizeof t->peek)) < 0 && !t->nonblock &&
                (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)) {}
-        if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == 0) { c->x[0] = 0; return; }  // (the end: 0 bytes)
-        if (r < 0) { c->x[0] = mbed_res(r); return; }
+        if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == 0) {  // (the end: 0 bytes)
+            tconn_end(t, "ended by the server", 0);
+            c->x[0] = 0;
+            return;
+        }
+        if (r < 0) {
+            uint32_t res = mbed_res(r);
+            if (res != SSL_RES(R_WOULD_BLOCK)) tconn_end(t, "broke while reading", r);
+            c->x[0] = res;
+            return;
+        }
         t->peek_len = r;
+        tap(t, true, t->peek, r);
     }
     int n = t->peek_len < (int)len ? t->peek_len : (int)len;
     memcpy(buf, t->peek, (size_t)n);
@@ -647,7 +892,13 @@ HLE_FUNC("nnsslConnectionWrite", ssl_conn_write) {
     int r;
     while ((r = mbedtls_ssl_write(&t->ssl, (const unsigned char *)(uintptr_t)c->x[1], (uint32_t)c->x[3])) < 0 &&
            !t->nonblock && (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)) {}
-    if (r < 0) { c->x[0] = mbed_res(r); return; }
+    if (r < 0) {
+        uint32_t res = mbed_res(r);
+        if (res != SSL_RES(R_WOULD_BLOCK)) tconn_end(t, "broke while sending", r);
+        c->x[0] = res;
+        return;
+    }
+    tap(t, false, (const uint8_t *)(uintptr_t)c->x[1], r);
     if (outn) *outn = r;
     c->x[0] = 0;
 }

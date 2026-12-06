@@ -138,7 +138,7 @@ extern bool maxwell_gmem_window;  // (GLSL) global memory is a window onto the h
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
 extern bool maxwell_clip_distances;
 // Debug: when translating the shader whose code starts at maxwell_dbg_code, output register
-// maxwell_dbg_reg as captured after the instruction at maxwell_dbg_pc (greyscale, all targets).
+// maxwell_dbg_reg as captured after the instruction at maxwell_dbg_pc (grayscale, all targets).
 extern const uint8_t *maxwell_dbg_code;
 extern uint32_t maxwell_dbg_pc;
 extern int maxwell_dbg_reg;

@@ -27,17 +27,29 @@ bool nextendo_signed_in(void);             // a Nextendo account is signed in
 bool nextendo_online(void);                // signed in and on: the game's Online Play goes to Nextendo
 bool nextendo_busy(void);                  // signing in (the browser is open) or out
 void nextendo_sign_in(void);               // opens Nextendo's sign-in page; the rest happens on its own thread
+void nextendo_sign_in_phone(void);         // the same with a phone: the menu shows nextendo_phone_url as a QR code
+bool nextendo_phone_url(char *out, size_t n); // the QR code's text while the phone sign-in waits (false: none)
 void nextendo_cancel(void);                // stops waiting for the browser
 void nextendo_sign_out(void);              // forgets the account's tokens (on this computer)
 void nextendo_status(char *out, size_t n); // one line for the menu
 // DNS: a Nintendo server name -> the Nextendo address it goes to (host order); false: not one of theirs
 bool nextendo_redirect(const char *name, uint32_t *ip);
 bool nextendo_is_server(uint32_t ip);      // one of Nextendo's addresses (host order), while online
+// A UDP port to or from ip (host order) as the game's NAT check should see it: Nextendo's NAT-check ports 10025 and
+// 10125 swapped while its main address answers only on 10125 (nextendo.c); any other port or address unchanged
+uint16_t nextendo_nat_port(uint32_t ip, uint16_t port);
 void nextendo_activity(void);              // the game used an internet socket: presence is kept while it does
 bool nextendo_notice(char *out, size_t n); // an error the game just showed (its code and what it means), for a while
 // The game asked for the internet (Online Play) and isn't online: why, and where to sign in, over the game for a while
 // (a Switch would show its own connection screen; without one the game just went back to its menu)
 void nextendo_offline_notice(void);
+// A note over the game for ms (as the error notes): a head line and a line under it (body may be NULL)
+void nextendo_show_note(const char *head, const char *body, int ms);
+// An online room starts (on) or ends: which of the player's settings it sets aside, over the game (netplay.c)
+void netplay_lock_note(bool on);
+// In Online Play's rooms (the game connected to Nextendo's game server, nxtls.c): every player's game must step the
+// same, so the view and the options that change the game's step are the game's own (netplay.c netplay_view_locked)
+bool nextendo_in_play(void);
 
 // ---------------------------------------------------------------- hostnet.c: the game's internet sockets
 // Descriptors after runtime/hle/netplay.c's virtual ones (Local Wireless Play's, 3..66). Each call returns a value
