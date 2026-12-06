@@ -747,6 +747,17 @@ int input_pad_family(void) {
     return env >= 0 ? env : pad_family;
 }
 
+// A screenshot of the next frame (runtime/nvn/vulkan/device.c: screenshots/ in the data folder): F12, or a
+// controller's Capture / Share button (SDL's misc1) while no Switch button is bound to it
+static void screenshot_request(void) {
+    extern _Atomic int g_screenshot_request;
+    g_screenshot_request = 1;
+}
+static bool misc1_bound(void) {
+    for (int i = 0; i < BIND_PAD_COUNT; i++) if (g_bind_pad[i] == SDL_GAMEPAD_BUTTON_MISC1) return true;
+    return false;
+}
+
 void input_handle_event(const SDL_Event *e) {
     static bool scanned;  // pads present at startup: their ADDED event may have gone to the start screen's loop
     if (!scanned) {
@@ -762,6 +773,7 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F8 && !e->key.repeat) g_pos_save_request = 1;
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) screenshot_request();
         if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && !(e->key.scancode >= SDL_SCANCODE_F1 && e->key.scancode <= SDL_SCANCODE_F12))
             glyphs_note_device(GLYPH_DEV_KEYS);  // (the button icons, on Auto: the runtime's own F keys don't count)
         if (e->key.scancode < SDL_SCANCODE_COUNT) {
@@ -829,6 +841,8 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_MISC1 && !misc1_bound())
+            screenshot_request();  // (Capture / Share: a screenshot, unless the Controls tab gave it to a button)
         if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && abs(e->gaxis.value) > 20000)) {
             glyphs_note_device(GLYPH_DEV_PAD);
             p1_follow(e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? e->gaxis.which : e->gbutton.which);

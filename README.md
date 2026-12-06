@@ -179,7 +179,9 @@ straight into the game; `--preload-shaders` does the same. Until the game files 
 screen as usual.
 
 **3DNewWorld's own menu** (graphics, controls, audio, cheats, quitting): **F1**, or on a controller both sticks
-pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter.
+pressed in, or Back + Start. Fullscreen: F11 or Alt+Enter. Screenshot: F12, or a controller's Capture / Share
+button; they go in the `screenshots` folder (next to the program on Windows and Linux, in 3DNewWorld's data folder on
+macOS and Android).
 
 ## Online co-op
 

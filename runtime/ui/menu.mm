@@ -1655,6 +1655,7 @@ static void tab_about(void) {
         ImGui::Text("In the game's menus:  %s confirms, %s goes back", acc, back);
     }
     ImGui::TextUnformatted("Fullscreen:  F11 / Alt+Enter");
+    ImGui::TextUnformatted("Screenshot:  F12, or the controller's Capture / Share button (the screenshots folder)");
 }
 
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
@@ -1970,6 +1971,10 @@ static void players_panel(ImGuiIO &io, float scale) {
     ImGui::PopStyleColor(2);
 }
 
+// A screenshot was saved (runtime/nvn/vulkan/device.c, after the frame it shows): a note for 2 s from the next frame
+static std::atomic<uint64_t> g_shot_note_until;
+extern "C" void menu_screenshot_saved(void) { g_shot_note_until = SDL_GetTicks() + 2000; }
+
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
     bool open = g_open.load();
@@ -1978,7 +1983,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool players = netplay_overlay_on();
     char notice[320];
     bool note = nextendo_notice(notice, sizeof notice);  // (an error the game showed: runtime/hle/nextendo.c)
-    if (!open && !kbd && !g_settings.show_fps && !popup && !players && !note) {
+    bool shotnote = SDL_GetTicks() < g_shot_note_until;  // (menu_screenshot_saved)
+    if (!open && !kbd && !g_settings.show_fps && !popup && !players && !note && !shotnote) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
@@ -2059,6 +2065,20 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         }
         ImGui::PopTextWrapPos();
         ImGui::PopFont();
+        ImGui::End();
+    }
+    if (shotnote) {  // a screenshot saved (F12 / Capture): a navy pill at the top, as the FPS one
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, 16 * scale), 0, ImVec2(0.5f, 0));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0.325f, 0.525f, 0.85f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 22 * scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * scale, 8 * scale));
+        ImGui::Begin("##shotnote", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
+        ImGui::TextUnformatted("Screenshot saved (screenshots folder)");
+        ImGui::PopStyleColor();
         ImGui::End();
     }
 

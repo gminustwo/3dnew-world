@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../paths.h"
@@ -793,6 +794,45 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
 }
 
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
+// Screenshots (F12, or a controller's Capture / Share button: runtime/hle/input.c): the window as it's shown - the
+// game, its HUD, the menu if it's open - as a PNG in screenshots/ in the data folder (the working directory:
+// runtime/paths.c). The picture is encoded on a thread of its own: at 5120x2160 that took ~1.5 s, and the game stood
+// still meanwhile (F9's frame dump, which players had used for it: GitHub issue #17).
+_Atomic int g_screenshot_request;
+static bool g_shot_async;  // (vk_frame_end: this frame's picture is a player's screenshot)
+typedef struct { char path[300]; uint8_t *px; uint32_t w, h; bool bgr; } ShotJob;
+static void shot_finish(ShotJob *j) {
+    uint64_t n = (uint64_t)j->w * j->h;
+    for (uint64_t i = 0; j->bgr && i < n; i++) { uint8_t t = j->px[i * 4]; j->px[i * 4] = j->px[i * 4 + 2]; j->px[i * 4 + 2] = t; }
+    for (uint64_t i = 0; i < n; i++) j->px[i * 4 + 3] = 255;
+    vk_save_png(j->path, j->px, j->w, j->h);
+    free(j->px);
+    free(j);
+}
+static void *shot_thread(void *arg) { shot_finish(arg); return NULL; }
+static void shot_save_async(const char *path, uint8_t *px, uint32_t w, uint32_t h, bool bgr) {  // (px: the job's now)
+    ShotJob *j = calloc(1, sizeof *j);
+    snprintf(j->path, sizeof j->path, "%s", path);
+    j->px = px, j->w = w, j->h = h, j->bgr = bgr;
+    pthread_t t;
+    if (pthread_create(&t, NULL, shot_thread, j) == 0) pthread_detach(t);
+    else shot_finish(j);
+}
+// screenshots/3DNewWorld_<date>_<time>.png, a number after it for more than one in a second
+static bool screenshot_path(char *out, size_t n) {
+    if (!SDL_CreateDirectory("screenshots")) return false;
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    char stamp[40] = "";
+    if (lt) strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", lt);
+    for (int k = 1; k < 100; k++) {
+        if (k == 1) snprintf(out, n, "screenshots/3DNewWorld_%s.png", stamp);
+        else snprintf(out, n, "screenshots/3DNewWorld_%s_%d.png", stamp, k);
+        if (!SDL_GetPathInfo(out, NULL)) return true;
+    }
+    return false;
+}
+
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
@@ -837,14 +877,23 @@ void vk_frame_end(const char *shot_path) {
         uint32_t w, h;
         uint8_t *px = malloc((uint64_t)g_vk.sc_extent.width * g_vk.sc_extent.height * 4);
         vk_hdr_shot_convert(&shot, px, &w, &h);
-        vk_save_png(shot_path, px, w, h);
-        free(px);
-        if (sc_check.ptr) vk_hdr_shot_check(&sc_check, g_vk.sc_extent.width, g_vk.sc_extent.height);
+        if (g_shot_async) {
+            shot_save_async(shot_path, px, w, h, false);
+        } else {
+            vk_save_png(shot_path, px, w, h);
+            free(px);
+        }
+        if (sc_check.ptr && !g_shot_async) vk_hdr_shot_check(&sc_check, g_vk.sc_extent.width, g_vk.sc_extent.height);
     } else if (shot_path) {
         vk_wait_seq(seq);
         uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
         uint8_t *px = shot.ptr;
         bool bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
+        if (g_shot_async) {  // (a copy: the readback memory is the next frame's)
+            uint8_t *c = malloc((uint64_t)w * h * 4);
+            if (c) { memcpy(c, px, (uint64_t)w * h * 4); shot_save_async(shot_path, c, w, h, bgr); }
+            return;
+        }
         for (uint64_t i = 0; bgr && i < (uint64_t)w * h; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; }
         for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
         vk_save_png(shot_path, px, w, h);
@@ -973,7 +1022,13 @@ void backend_present(NvnTexture *t) {
             requested[0] = 0;
         }
         const char *shot_path = getenv("LARECOMP_SHOT_PATH");  // (parallel test runs: each its own, tools/shot.sh)
-        vk_frame_end(shot ? (shot_path ? shot_path : "build/window.png") : requested[0] ? requested : NULL);
+        static char player_path[300];  // (a player's screenshot: F12 / Capture, above vk_frame_end)
+        bool player = !shot && !requested[0] && atomic_exchange(&g_screenshot_request, 0) &&
+                      screenshot_path(player_path, sizeof player_path);
+        g_shot_async = player;
+        vk_frame_end(shot ? (shot_path ? shot_path : "build/window.png") : requested[0] ? requested : player ? player_path : NULL);
+        g_shot_async = false;
+        if (player) { extern void menu_screenshot_saved(void); menu_screenshot_saved(); }  // ("Screenshot saved")
         vk_astc_gpu_check_run();  // (LARECOMP_ASTC_CHECK)
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { fflush(stderr); _exit(0); }
     } else {
