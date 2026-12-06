@@ -1394,6 +1394,43 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         } else {
             fail(c, "txq type %d", qt);
         }
+    } else if (OPM(0xdf58000000000000ull, 0xfff8000000000000ull)) {  // TMML
+        // the level of detail a sample at these coordinates would use (GLSL's textureQueryLod; fragment shaders): the
+        // components in the other order from GLSL's - x the level relative to the base, y the level that would be
+        // read - in 8.8 fixed point, z and w 0 (as Ryujinx reads it). Registers as TEX: coordinates at gpr8, the layer
+        // first for arrays. Bowser's Fury's water and island shaders use it (GitHub issue #20: before it, theirs failed
+        // to translate and those draws were skipped). TMML.B (bindless, 0xdf60) isn't seen.
+        uint32_t index = (uint32_t)bits(w, 36, 13), mask = (uint32_t)bits(w, 31, 4);
+        int target = (int)bits(w, 29, 2);
+        bool array = bits(w, 28, 1);
+        int type = target == 0 ? (array ? TEXTYPE_1D_ARRAY : TEXTYPE_1D)
+                 : target == 1 ? (array ? TEXTYPE_2D_ARRAY : TEXTYPE_2D)
+                 : target == 2 ? TEXTYPE_3D
+                               : (array ? TEXTYPE_CUBE_ARRAY : TEXTYPE_CUBE);
+        int ncoord = target == 0 ? 1 : target == 1 ? 2 : 3;
+        if (!c->glsl || c->stage != STAGE_FRAGMENT) {
+            fail(c, "tmml outside a fragment shader");
+        } else {
+            int slot = tex_slot(c, index, type, false, array), ar = array ? a + 1 : a;
+            if (array) c->reg_used[a] = 1;
+            char P[200];
+            int l = ncoord == 1 ? 0 : snprintf(P, sizeof P, "vec%d(", ncoord);
+            for (int i = 0; i < ncoord; i++) {
+                c->reg_used[ar + i] = 1;
+                l += snprintf(P + l, sizeof P - l, "%sas_type<float>(r%d)", i ? ", " : "", ar + i);
+            }
+            if (ncoord > 1) snprintf(P + l, sizeof P - l, ")");
+            sp(&c->body, "    { vec2 q = textureQueryLod(t%d, %s);\n", slot, P);
+            int n = 0;
+            for (int i = 0; i < 4; i++) {
+                if (!(mask & (1u << i))) continue;
+                c->reg_used[d + n] = 1;
+                if (i < 2) sp(&c->body, "      r%d = uint(int(q[%d] * 256.0f));\n", d + n, i ^ 1);
+                else sp(&c->body, "      r%d = 0u;\n", d + n);
+                n++;
+            }
+            sp(&c->body, "    }\n");
+        }
     } else if (OPM(0x5080000000000000ull, 0xfff8000000000000ull)) {  // MUFU
         int fn = (int)bits(w, 20, 4);
         const char *x = NA(F(R(a)), bits(w, 48, 1), bits(w, 46, 1));
