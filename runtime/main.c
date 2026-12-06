@@ -269,10 +269,19 @@ int main(int argc, char **argv) {
         snprintf(romfs, sizeof romfs, "%s/romfs", root);
         g_romfs_dir = strdup(romfs);
     }
+    // Without the start screen the game still waits for the shader pre-load (runtime/ui/launcher.mm
+    // launcher_wait_shaders: its "Loading shaders" alone): on Android; LARECOMP_SHADER_WAIT=1 tests it elsewhere
+    bool wait_screen = getenv("LARECOMP_SHADER_WAIT") != NULL;
+#ifdef __ANDROID__
+    wait_screen = true;
+#endif
     for (bool title = !skip_launcher;;) {
         if (title) {  // start screen (runtime/ui/launcher.mm): game files setup, seed choice, settings
             extern void launcher_run(const char *root);
             launcher_run(root);
+        } else if (wait_screen) {
+            extern void launcher_wait_shaders(const char *root);
+            launcher_wait_shaders(root);
         }
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
