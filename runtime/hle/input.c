@@ -1274,15 +1274,31 @@ static void fill_state(Cpu *c) {
     int32_t rx = clamp_axis((menu ? 0 : krx + prx + mouse_rx + wm_rx) + script_rx);
     int32_t ry = clamp_axis((menu ? 0 : kry + pry + mouse_ry + wm_ry) + script_ry);
     // Stick pointer: R held, the left stick turns the controller - the game's touch cursor follows (runtime/hle/
-    // motion.c) - and the player stands still
+    // motion.c) - and the player stands still. R is the game's touch too: while the stick moves the cursor, R is held
+    // back from the game, so what the cursor passes over isn't touched (GitHub issue #19: World 2-2's rolling hills
+    // stopped as it went by); it touches where the cursor comes to rest, for as long as R stays held.
+    // The game shows its cursor - in the middle - only once R is pressed, and hides it again a while after: R pressed
+    // with the cursor hidden goes through for the first reads, to show it (as on the Switch, that touches there).
     bool pointer = !menu && g_settings.gyro && g_settings.stick_pointer && (b & 1ull << BTN_R);
-    motion_stick(pointer ? lx / 32767.0f : 0, pointer ? ly / 32767.0f : 0);
-    static bool pointer_was;
-    if (pointer != pointer_was) {
-        static int nlog;
-        if (nlog++ < 6) LOG("[input] stick pointer %s\n", pointer ? "on (R held)" : "off");
-        pointer_was = pointer;
+    static bool pointer_held;
+    static int wake;  // (reads left that R goes through)
+    if (pointer && !pointer_held) {
+        extern bool layout_touch_cursor(float *x, float *y);  // runtime/hle/layout.c
+        float cx, cy;
+        wake = layout_touch_cursor(&cx, &cy) ? 0 : 3;
     }
+    pointer_held = pointer;
+    bool waking = pointer && wake > 0 && wake--;
+    motion_stick(pointer && !waking ? lx / 32767.0f : 0, pointer && !waking ? ly / 32767.0f : 0);
+    bool aiming = pointer && !waking && (lx || ly);
+    static bool pointer_was, aiming_was;
+    if (pointer != pointer_was || aiming != aiming_was) {
+        static int nlog;
+        if (nlog++ < 12)
+            LOG("[input] stick pointer %s\n", aiming ? "moving the cursor (R held back)" : pointer ? "on (R held: touching)" : "off");
+        pointer_was = pointer, aiming_was = aiming;
+    }
+    if (aiming) b &= ~(1ull << BTN_R);
     if (pointer) lx = ly = 0;
     static long stick_log = -2;  // (debug) LARECOMP_LOG_STICKS=<n>: the sticks the game gets, every n-th read
     if (stick_log == -2) stick_log = getenv("LARECOMP_LOG_STICKS") ? atol(getenv("LARECOMP_LOG_STICKS")) : 0;

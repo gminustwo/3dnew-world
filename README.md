@@ -50,8 +50,8 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
   360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
   on player 1's controller, no figure needed
-- Motion controls: your controller's gyro is the game's motion sensor (hold R and the touch cursor follows where you
-  point), also through Steam Input; or the left stick moves the cursor
+- Motion controls: your controller's gyro is the game's motion sensor (the touch cursor follows where you point, R
+  touches), also through Steam Input; or hold R and the left stick moves the cursor, touching only where you stop it
 - Rumble with a strength setting, and HD rumble: the game's own two-tone vibration on a Switch Pro Controller,
   a single Joy-Con or a DualSense over USB (F1 menu, Controls tab)
 - Mouse camera (Controls tab): while a course or the world map is on, the mouse turns the camera, with its own speed

@@ -16,9 +16,10 @@
 // directly (direct_thread below).
 //
 // 3D World reads it with GetSixAxisSensorStates (the last samples, newest first: g_hist) for its touch cursor in TV
-// mode: R shows it, the controller's turning moves it, L recenters it. Without a gyro - or with one - the left stick
-// turns the controller while R is held (Stick pointer, motion_stick: the stick moves the cursor, not the player); a
-// controller with no gyro is a virtual one then, turned only by the stick (motion_frame).
+// mode: the controller's turning moves it, R touches what is under it, L recenters it. Without a gyro - or with one -
+// the left stick turns the controller while R is held (Stick pointer, motion_stick: the stick moves the cursor, not
+// the player; input.c holds R back from the game while it does); a controller with no gyro is a virtual one then,
+// turned only by the stick (motion_frame).
 //
 // Setting: Gameplay tab "Gyro" (g_settings.gyro); off: the sensor reads disconnected. Tests (no controller needed): LARECOMP_GYRO_TEST="frame:x:y:z:frames,..." turns the controller at x,
 // y, z degrees per second (Switch frame: x = pitch up, z = yaw left) for that many frames, straight into the
@@ -81,7 +82,11 @@ static float g_stick_pitch, g_stick_yaw;
 static bool stick_turns(void) { return g_stick_pitch != 0 || g_stick_yaw != 0; }
 // the stick's turning in the controller's frame, added to w. Under g_lock.
 static void add_stick(float *w) {
-    w[0] += g_stick_pitch + g_stick_yaw * m.R[6];  // (the world's up seen from the controller: R's third row)
+    // (never pitched past 60 degrees up or down by the stick: turned on over the top, its sideways turning would move
+    // the cursor the wrong way - issue #19; the cursor's own range is far less, motion_stick)
+    float pitch = g_stick_pitch, up = m.R[7];  // (the controller's forward axis' height in the world: sin pitch)
+    if ((up > 0.87f && pitch > 0) || (up < -0.87f && pitch < 0)) pitch = 0;
+    w[0] += pitch + g_stick_yaw * m.R[6];  // (the world's up seen from the controller: R's third row)
     w[1] += g_stick_yaw * m.R[7];
     w[2] += g_stick_yaw * m.R[8];
 }
@@ -740,25 +745,47 @@ static void virtual_frame(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// The game's touch cursor moves 1 (from the middle to a side of its 16:9 screen) per POINTER_X_DEG degrees the
+// controller turns, and 1 (from the middle to the top) per POINTER_Y_DEG it tilts - the same distance on the screen
+// per degree both ways. (Measured with the stick pointer: 10 degrees moved it 0.444 across, 0.79 up.)
+#define POINTER_X_DEG 22.5f
+#define POINTER_Y_DEG 12.7f
+
 // From runtime/hle/input.c (each controller read): the left stick (-1..1) while it turns the controller - R held,
 // Stick pointer on -, 0, 0 otherwise. Full tilt turns it g_settings.stick_pointer_speed degrees a second.
 void motion_stick(float x, float y) {
     float k = g_settings.stick_pointer_speed * (float)M_PI / 180;
-    // the cursor at a side of the screen: pushing on toward it stops turning (it would turn on past where the cursor
-    // stops - creeping along the side, and the stick pushed back the other way for as long before it moved again)
+    // The cursor at a side of the screen: pushing on toward it stops turning (it would turn on past where the cursor
+    // stops - creeping along the side, and the stick pushed back the other way for as long before it moved again:
+    // "stuck on the edge", issue #19). Where the cursor is: where the game last drew it (layout.c), or - while it
+    // isn't drawn - where the stick has taken it since, kept within the screen, so the controller can't turn on
+    // unseen either.
     extern bool layout_touch_cursor(float *x, float *y);  // runtime/hle/layout.c
+    static float q[2];
+    static uint64_t last_ns;
+    uint64_t now = SDL_GetTicksNS();
+    float dt = last_ns ? (float)((now - last_ns) * 1e-9) : 0;
+    last_ns = now;
+    if (dt > 0.05f) dt = 0.05f;  // (a pause: no jump)
     float cx, cy;
     if (layout_touch_cursor(&cx, &cy)) {
+        q[0] = cx, q[1] = cy;
         static int nlog;
         if ((x != 0 || y != 0) && getenv("LARECOMP_LOG_POINTER") && nlog++ % 10 == 0)
             LOG("[gyro] stick %.2f %.2f, cursor %.3f %.3f\n", x, y, cx, cy);
-        if ((x < 0 && cx <= -0.97f) || (x > 0 && cx >= 0.97f)) x = 0;
-        if ((y < 0 && cy <= -0.97f) || (y > 0 && cy >= 0.97f)) y = 0;
+    } else if ((x != 0 || y != 0) && getenv("LARECOMP_LOG_POINTER")) {
+        static int nlog;
+        if (nlog++ % 10 == 0) LOG("[gyro] stick %.2f %.2f, cursor not drawn (thought to be at %.3f %.3f)\n", x, y, q[0], q[1]);
     }
+    if ((x < 0 && q[0] <= -0.99f) || (x > 0 && q[0] >= 0.99f)) x = 0;
+    if ((y < 0 && q[1] <= -0.99f) || (y > 0 && q[1] >= 0.99f)) y = 0;
     // (a little curve: small pushes for fine aim, full tilt fast)
     float n = sqrtf(x * x + y * y), c = n > 1 ? 1 / n : 1;
     x *= c, y *= c;
     float e = n > 0 ? powf(fminf(n, 1), 1.5f) / fminf(n, 1) : 0;
+    float deg = e * g_settings.stick_pointer_speed * dt;  // (this read's turn at full tilt, degrees)
+    q[0] = fmaxf(-1, fminf(1, q[0] + x * deg / POINTER_X_DEG));
+    q[1] = fmaxf(-1, fminf(1, q[1] + y * deg / POINTER_Y_DEG));
     pthread_mutex_lock(&g_lock);
     g_stick_pitch = y * e * k;  // up: about x
     g_stick_yaw = -x * e * k;   // right: clockwise about the vertical
