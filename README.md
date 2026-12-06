@@ -147,7 +147,7 @@ setup in 90 seconds:
 https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 
 1. On your computer, with the game set up: **Settings > Prelaunch > Build for Android** (it takes about as long as
-   the setup did).
+   the setup did). On a Mac it needs 3DNewWorld 1.3.2 or later: the macOS app before it couldn't build for Android.
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
