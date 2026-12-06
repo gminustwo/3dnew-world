@@ -227,6 +227,33 @@ static void log_tail(const char *path, char *out, size_t n) {  // the last line 
     snprintf(out, n, "%s", nl ? nl + 1 : buf);
 }
 
+// The compiler's or linker's own error lines (the first four), after a failure that stays: the last line alone is
+// often just "1 error generated." (issue #21: a header missing from the macOS app's compiler). The home folder is
+// written ~ (%USERPROFILE% on Windows), so the account's name isn't in the log.
+static void log_errors(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    const char *home = getenv("HOME"), *as = "~";
+#ifdef _WIN32
+    if (getenv("USERPROFILE")) home = getenv("USERPROFILE"), as = "%USERPROFILE%";
+#endif
+    size_t hl = home ? strlen(home) : 0;
+    char line[600], out[800];
+    for (int n = 0; n < 4 && fgets(line, sizeof line, f);) {
+        if (!strstr(line, "error:")) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        size_t o = 0;
+        for (const char *p = line; *p && o < sizeof out - 16;) {
+            if (hl > 1 && strncmp(p, home, hl) == 0) o += (size_t)snprintf(out + o, sizeof out - o, "%s", as), p += hl;
+            else out[o++] = *p++;
+        }
+        out[o] = 0;
+        LOG("[gamebuild]   %s\n", out);
+        n++;
+    }
+    fclose(f);
+}
+
 // ------------------------------------------------------------------ compiling
 typedef struct {
     char src[1100], obj[1100], log[1100];
@@ -366,6 +393,7 @@ static bool android_stubs(const Tools *t, const char *work) {
         char last[300];
         log_tail(log, last, sizeof last);
         LOG("[gamebuild] for Android: the stand-in libraries failed: %s\n", last);
+        log_errors(log);
     }
     return ok;
 }
@@ -534,6 +562,7 @@ static bool build(const char *game_dir, const char *out_dir, const Target *tg, c
                     if (p) { run[k].p = p; continue; }
                 }
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, crashed ? "the compiler crashed" : last);
+                log_errors(u->log);
                 snprintf(why, why_size, "the game code didn't compile");
                 ok = false;
             }
@@ -614,6 +643,7 @@ static bool build(const char *game_dir, const char *out_dir, const Target *tg, c
             char last[300];
             log_tail(log, last, sizeof last);
             LOG("[gamebuild] linking failed: %s\n", last);
+            log_errors(log);
             snprintf(why, why_size, "the game code didn't link");
             ok = false;
         }

@@ -40,6 +40,16 @@ cp -R "$ZIG" "$C/Resources/zig"
 mkdir "$C/Resources/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
    "$C/Resources/gamelib-src/"
+# Build for Android compiles with this zig against its arm64 musl headers (runtime/gamebuild.c ANDROID_CC_FLAGS): a
+# build/zig fetched before tools/fetch_zig.sh kept them shipped without (issue #21: "'string.h' file not found")
+PROBE=$(mktemp -d)
+if ! ZIG_GLOBAL_CACHE_DIR=$PROBE ZIG_LOCAL_CACHE_DIR=$PROBE "$C/Resources/zig/zig" cc -target aarch64-linux-musl -fPIC \
+        -mno-outline-atomics -O1 -DGUEST_WINDOW=0x1000000000ull '-DGAMELIB_ID="0"' -I"$C/Resources/gamelib-src" -c "$C/Resources/gamelib-src/gamelib_entry.c" \
+        -o "$PROBE/entry.o"; then
+    rm -rf "$PROBE"
+    echo "$ZIG can't compile the game code for Android: run tools/fetch_zig.sh again"; exit 1
+fi
+rm -rf "$PROBE"
 cp docs/icon/icon.icns "$C/Resources/icon.icns"
 cp docs/icon/icon_1024.png "$C/Resources/icon.png"  # (window / Dock icon at run time)
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$C/Resources/Baloo2-SemiBold.ttf"  # (start screen; OFL, README "License")
