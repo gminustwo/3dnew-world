@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "../../paths.h"
+#include "../../savesync.h"
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "vk.h"
@@ -1155,6 +1156,7 @@ void vk_shaders_init(void);
 // teardown (driver / validation-layer threads can stall it for minutes while the game's threads still run).
 static void quick_exit_handler(void) {
     static int trace = -1;
+    recomp_saves_finish();  // (save sync: a save that changed goes up first - a few seconds at most: runtime/savesync.h)
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     if (trace) LOG("[vk] exit: waiting for the GPU\n");
     if (g_vk.dev) {

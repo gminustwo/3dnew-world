@@ -36,6 +36,7 @@ extern "C" {
 #include "gamelib.h"
 #include "romfs_build.h"
 #include "saveimport.h"
+#include "savesync.h"
 #include "settings.h"
 #include "update.h"
 #include "input_bind.h"
@@ -1015,6 +1016,66 @@ static void update_popup(float) {
     popup_end();
 }
 
+// Save sync (runtime/savesync.h), when it's on: where it stands and, when this device and another both changed the
+// save, the choice - this device's save or the server's, each asked again before it's done. Opened by the start
+// screen's Choose a Save (by itself the first time a conflict shows) and from Settings > Prelaunch > Saves.
+static void sync_popup(float) {
+    static int ask, focus = -1, focus_frames;  // ask: 0 the choices; 1 keep this device's?; 2 use the server's?
+    if (!popup_begin("##savesync", "Save sync", 980)) {
+        ask = 0, focus = -1;
+        return;
+    }
+    float k = ui_k(), bw = 640 * k, bh = 64 * k, fs = 32 * k;
+    RecompSavesStatus st;
+    recomp_saves_status(&st);
+    bool conflict = st.phase == RECOMP_SAVES_CONFLICT;
+    if (!conflict) ask = 0;
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(st.text);
+    if (conflict) {
+        char sides[640];
+        savesync_sides(&st, sides, sizeof sides);
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", sides);
+        ImGui::Spacing();
+        if (ask == 1) ImGui::Text("Keep this device's save? It goes to the server; the server's stays in its history.");
+        if (ask == 2) ImGui::Text("Use the server's save? It replaces this device's, which is kept as a backup.");
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 20 * k));
+    bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    int step = conflict ? ask : 3;
+    auto pill = [&](const char *label, bool focus_here) {  // (stacked, centered; each step's selection on focus_here's)
+        popup_buttons_at(1, bw);
+        bool pressed = pill_button(label, bw, bh, fs);
+        if (focus_here && focus != step) focus = step, focus_frames = 0;
+        if (focus_here && focus_frames < 3) {  // (a step's first frames: the controller's cursor here, shown - ImGui's own
+            ImGui::SetItemDefaultFocus();      //  pick for a popup that just opened comes later in the frame)
+            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            ImGui::SetNavCursorVisible(true);
+            focus_frames++;
+        }
+        return pressed;
+    };
+    if (step == 0) {
+        if (pill("Keep this device's save", true)) ask = 1;
+        if (pill("Use the server's save", false)) ask = 2;
+        if (pill("Not now", false) || back) ImGui::CloseCurrentPopup();
+    } else if (step <= 2) {
+        if (pill(step == 1 ? "Yes, keep this device's save" : "Yes, use the server's save", false)) {
+            if (step == 1) recomp_saves_keep_local();
+            else recomp_saves_use_server();
+            ask = 0;
+        }
+        if (pill("Cancel", true) || back) ask = 0;
+    } else {
+        bool again = st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED;
+        if (again && pill("Try again", true)) recomp_saves_retry();
+        if (pill("OK", !again) || back) ImGui::CloseCurrentPopup();
+    }
+    popup_end();
+}
+
 // The confirm prompt, as the game's control bar shows one, for the controller in use (or the keyboard's Enter): a
 // round button with its letter (PlayStation: a cross), then the word. right: where it ends; returns where it starts.
 static float prompt_draw(ImDrawList *dl, float right, float cy, const char *word) {
@@ -1261,6 +1322,7 @@ static void saves_section(float sc) {
         char backup[1200], msg[600];
         bool ok = saves_import(&chosen, backup, sizeof backup, msg, sizeof msg);
         result = msg, result_failed = !ok;
+        if (ok) recomp_saves_saved();  // (save sync: the imported save goes up once the game has started)
         if (ok && backup[0]) {
             const char *base = strrchr(backup, '/');
             result += std::string(" The save you had is kept (") + (base ? base + 1 : backup) +
@@ -1426,6 +1488,22 @@ static void prelaunch_tab(float sc) {
     ImGui::Spacing();
     heading("Saves");
     saves_section(sc);
+    {   // save sync (runtime/savesync.h), when it's on
+        RecompSavesStatus st;
+        recomp_saves_status(&st);
+        if (st.phase != RECOMP_SAVES_OFF) {
+            bool trouble = st.phase == RECOMP_SAVES_CONFLICT || st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED;
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(0);
+            if (trouble) ImGui::TextColored(theme::warn, "Save sync: %s", st.text);
+            else ImGui::TextDisabled("Save sync: %s", st.text);
+            ImGui::PopTextWrapPos();
+            if (st.phase == RECOMP_SAVES_CONFLICT && w3d::button("Choose a save...")) ImGui::OpenPopup("##savesync");
+            if ((st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED) && w3d::button("Try again"))
+                recomp_saves_retry();
+        }
+        sync_popup(sc);
+    }
     ImGui::Spacing();
     ImGui::Spacing();
     heading("Updates");  // (runtime/update.c)
@@ -1828,7 +1906,10 @@ extern "C" void launcher_run(const char *root) {
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);
                 bool setup_item = !status.empty() || busy;
-                int n = 4 + upd_item + setup_item;
+                RecompSavesStatus sync;  // (save sync, when on: a line under the game files' state; Choose a Save
+                recomp_saves_status(&sync);  // when this device and another both changed the save)
+                bool sync_item = sync.phase == RECOMP_SAVES_CONFLICT;
+                int n = 4 + upd_item + setup_item + sync_item;
                 float bar_h = 76 * k, hh = 118 * k, ph = 72 * k, gap = 18 * k, pad = 50 * k;
                 float cw = fminf(540 * k, ds.x - 80 * k), cx = fminf(92 * k, (ds.x - cw) * 0.5f), pw = cw - 2 * pad;
                 std::string st1 = status.empty() ? "Game files ready" : busy ? "Setting up the game files..." : status;
@@ -1836,7 +1917,10 @@ extern "C" void launcher_run(const char *root) {
                 const char *st2 = status.empty() ? st2s.c_str() : "Set up the game files to play.";
                 float tick = status.empty() ? sfs * 1.15f : 0;  // (the drawn check mark before "ready")
                 float st1_h = sf->CalcTextSizeA(sfs, FLT_MAX, pw - tick, st1.c_str()).y;
-                float st_h = st1_h + 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st2).y;
+                float st2_h = sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st2).y;
+                std::string st3 = sync.phase != RECOMP_SAVES_OFF ? std::string("Save sync: ") + savesync_word(&sync) : "";
+                float st3_h = st3.empty() ? 0 : 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st3.c_str()).y;
+                float st_h = st1_h + 8 * k + st2_h + st3_h;
                 float ch = hh + 46 * k + n * ph + (n - 1) * gap + 34 * k + st_h + 40 * k;
                 float cy = fmaxf(24 * k, (ds.y - bar_h - ch) * 0.5f);
                 ImVec2 ca(wp.x + cx, wp.y + cy), cb(ca.x + cw, ca.y + ch);
@@ -1862,6 +1946,13 @@ extern "C" void launcher_run(const char *root) {
                 }
                 if (g_tip_test) ImGui::OpenPopup("##menutip"), g_tip_test = false;
                 if (menu_tip(s)) play = true;
+                if (sync_item) {  // (the question opens by itself the first time; the item opens it again)
+                    static bool asked;
+                    next();
+                    if (pill_button("Choose a Save", pw, ph, fs) || (!asked && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)))
+                        ImGui::OpenPopup("##savesync"), asked = true;
+                }
+                sync_popup(s);
                 if (setup_item) {  // (once set up, the game files are kept up in Settings > Prelaunch)
                     next();
                     if (!setup_focused || g_refocus == SETUP) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN, setup_focused = true;
@@ -1905,6 +1996,11 @@ extern "C" void launcher_run(const char *root) {
                 }
                 dl->AddText(sf, sfs, ImVec2(sx + tick, sy), status.empty() ? w3d::green : w3d::warn, st1.c_str(), NULL, pw - tick);
                 dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k), w3d::gray, st2, NULL, pw);
+                if (!st3.empty()) {
+                    bool trouble = sync_item || sync.phase == RECOMP_SAVES_OFFLINE || sync.phase == RECOMP_SAVES_FAILED;
+                    dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k + st2_h + 8 * k), trouble ? w3d::warn : w3d::gray,
+                                st3.c_str(), NULL, pw);
+                }
 
                 // the controls bar: 3DNewWorld and its version at the left, the confirm button at the right
                 float by = wp.y + ds.y - bar_h, bmid = by + bar_h * 0.5f;
@@ -2133,7 +2229,16 @@ extern "C" void launcher_run(const char *root) {
             {   // PLAY while the shader pre-load runs: wait for it - mandatory, no skipping (2026-11-28)
                 int done = 0, total = 0;
                 bool loading = vk_preload_progress(&done, &total);
-                if (autoplay) play = true, autoplay = false;
+                if (autoplay) {  // (save sync, when on: its check first - a few seconds at most; a conflict waits here
+                    RecompSavesStatus ss;  // for the player's choice)
+                    recomp_saves_status(&ss);
+                    if (ss.phase == RECOMP_SAVES_CONFLICT) {
+                        autoplay = false;
+                        fprintf(stderr, "[sync] this device and another both changed the save: the start screen waits for the player\n");
+                    } else if (ss.phase != RECOMP_SAVES_CHECKING || ImGui::GetTime() > 4) {
+                        play = true, autoplay = false;
+                    }
+                }
                 if (play && loading) play = false, wait_shaders = true;
                 if (wait_shaders && !loading) play = true, wait_shaders = false;
                 if (wait_shaders || wait_test) {
