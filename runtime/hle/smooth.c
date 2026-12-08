@@ -14,8 +14,8 @@
 // - the scene's graphics bookkeeping (LiveActorKit::preDrawGraphics) run again so the cameras' buffers follow, with
 //   the light keeper's buffer index kept as the step left it.
 // What the drawing changed goes back before the next step, so the game never sees a blended camera or skeleton. The
-// GPU reads the game's buffers in place (zero-copy guest memory), so each frame first waits for the GPU to finish the
-// last one (LARECOMP_SMOOTH_SYNC=0: not, a test).
+// uniform data it changes is copied when the frame is translated, so the next frame doesn't wait for the GPU to finish
+// this one (gpu_wait; LARECOMP_SMOOTH_SYNC=1: it does, as before).
 // In an online room every copy of the game has to step the same: 60 and the game's own options there (as the view's
 // 16:9 lock: runtime/hle/netplay.c netplay_view_locked).
 #include <math.h>
@@ -360,9 +360,14 @@ static void pre_draw(Cpu *c, uint64_t kit) {
     if (ok(li)) st32(li + 0x174c, keep);
 }
 
+// Each frame waited here for the GPU to finish the last one, for the game's buffers it reads in place. What a frame
+// that only draws changes doesn't need it: uniform data (cameras, skeletons, lights) is copied at translation, before
+// the next frame starts, and those frames write no vertex data (Steam Deck, 1-1: the same 840 written pages and 3.3 MB
+// of vertex refreshes per 2 s at 90 fps as at 60). The wait held the CPU and the GPU to taking turns: 90 fps on a
+// Steam Deck ran at ~60, the game at 0.69x speed. LARECOMP_SMOOTH_SYNC=1: the wait as before.
 static void gpu_wait(void) {
     static int on = -1;
-    if (on < 0) on = !(getenv("LARECOMP_SMOOTH_SYNC") && atoi(getenv("LARECOMP_SMOOTH_SYNC")) == 0);
+    if (on < 0) on = getenv("LARECOMP_SMOOTH_SYNC") && atoi(getenv("LARECOMP_SMOOTH_SYNC")) != 0;
     extern void renderer_sync(void);
     if (on) renderer_sync();
 }
