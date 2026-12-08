@@ -708,7 +708,7 @@ typedef struct { uint32_t image; VkSemaphore acquired; bool ok, hdr; } Frame;  /
 static Frame cur_frame;
 // kernel.c: this thread's time blocked. Waiting for the display (FIFO) in the acquire and the present counts too:
 // idle, not work (exec.c vk_pace_frame - a 60 Hz display's whole 16.7 ms frames were "too slow")
-extern __thread uint64_t g_blocked_ns;
+extern __thread uint64_t g_blocked_ns, g_blocked_acquire_ns, g_blocked_present_ns;
 
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
@@ -746,7 +746,7 @@ bool vk_frame_begin(const float clear[4]) {
     }
     cur_frame.acquired = acquire_sem[slot];
     slot_seq[slot] = vk_pending_seq();
-    g_blocked_ns += SDL_GetTicksNS() - t_acquire;
+    g_blocked_ns += SDL_GetTicksNS() - t_acquire, g_blocked_acquire_ns += SDL_GetTicksNS() - t_acquire;
     VkCommandBuffer cb = vk_cmd();
     cur_frame.hdr = g_vk.hdr_out != HDR_OUT_NONE;
     if (cur_frame.hdr) {  // the frame goes into hdr.c's composite; the window image is written at vk_frame_end
@@ -879,7 +879,7 @@ void vk_frame_end(const char *shot_path) {
                            .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
     uint64_t t_present = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
-    g_blocked_ns += SDL_GetTicksNS() - t_present;
+    g_blocked_ns += SDL_GetTicksNS() - t_present, g_blocked_present_ns += SDL_GetTicksNS() - t_present;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)) recreate_swapchain();
     cur_frame.ok = false;
     if (shot_path && hdr) {
