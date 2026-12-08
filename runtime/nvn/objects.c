@@ -158,13 +158,36 @@ NVN(nvnQueueGetTotalCommandMemoryUsed) { RET(0); }
 NVN(nvnQueueGetTotalControlMemoryUsed) { RET(0); }
 NVN(nvnQueueGetTotalComputeMemoryUsed) { RET(0); }
 NVN(nvnQueueResetMemoryUsageCounts) { (void)c; }
+// (test) LARECOMP_LOG_QUEUE=<from>:<to>: the game's queue calls in those presented frames, each with its time since
+// the frame's present and its thread (when the GPU gets work, and what waits for it)
+static void qlog(const char *what, uint64_t x) {
+    static long from = -2, to;
+    if (from == -2) {
+        from = -1;
+        const char *e = getenv("LARECOMP_LOG_QUEUE");
+        if (e && sscanf(e, "%ld:%ld", &from, &to) != 2) from = -1;
+    }
+    if (from < 0) return;
+    extern uint64_t renderer_present_count(void);
+    long f = (long)renderer_present_count();
+    if (f < from || f > to) return;
+    extern uint64_t plat_now_ns(void);
+    static uint64_t t0;
+    uint64_t now = plat_now_ns();
+    LOG("[queue] frame %ld +%.2f ms %s %llx (thread %lx)\n", f, t0 ? (double)(now - t0) / 1e6 : 0.0, what,
+        (unsigned long long)x, (unsigned long)pthread_self());
+    if (!strcmp(what, "present")) t0 = now;
+}
+
 NVN(nvnQueueSubmitCommands) {
     int n = (int)A(1);
     const uint64_t *handles = AP(2);
+    qlog("submit", (uint64_t)n);
     for (int i = 0; i < n; i++) backend_execute(handles[i]);
+    qlog("submitted", (uint64_t)n);
 }
-NVN(nvnQueueFlush) { (void)c; }
-NVN(nvnQueueFinish) { (void)c; renderer_sync(); }
+NVN(nvnQueueFlush) { (void)c; qlog("flush", 0); }  // (each submitted list is on the GPU already: backend_execute)
+NVN(nvnQueueFinish) { (void)c; qlog("finish", 0); renderer_sync(); qlog("finished", 0); }
 
 static NvnSync *sync_of(uint64_t guest) {
     NvnSync *s = HOST(NvnSync, guest);
@@ -173,7 +196,7 @@ static NvnSync *sync_of(uint64_t guest) {
 }
 uint64_t renderer_fence_seq(void);
 void renderer_wait_seq(uint64_t seq);
-NVN(nvnQueueFenceSync) { NvnSync *s = sync_of(A(1)); s->signaled = 1; s->seq = renderer_fence_seq(); }
+NVN(nvnQueueFenceSync) { NvnSync *s = sync_of(A(1)); s->signaled = 1; s->seq = renderer_fence_seq(); qlog("fence", A(1)); }
 void nvn_sync_set_seq(uint64_t guest, uint64_t seq) { NvnSync *s = sync_of(guest); s->signaled = 1; s->seq = seq; }
 NVN(nvnQueueWaitSync) { RET(1); }
 
@@ -209,9 +232,11 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED (0), or TIMEOUT_EXP
         if (spin_seq != seq || spin_sub != sub) spin_seq = seq, spin_sub = sub, spins = 0;
         if (++spins < 64) { RET(2); return; }
     }
+    qlog("sync wait", A(0));
     if (flush) renderer_flush();
     else if (whole) renderer_sync();
     else renderer_wait_seq(sync_of(A(0))->seq);  // only the submission that holds this fence
+    qlog("sync waited", A(0));
     RET(0);
 }
 NVN(nvnSyncCreateGLSync) { RET(0); }
@@ -1013,8 +1038,10 @@ NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     extern void game_pace_present(int interval);  // runtime/hle/game.c: the frame's vsync deadline
+    qlog("present call", (uint64_t)i);
     game_pace_present(w->interval);
     if (i >= 0 && i < w->num) backend_present(HOST(NvnTexture, w->textures[i]));
+    qlog("present", (uint64_t)i);
 }
 
 // ================================================================== small state objects

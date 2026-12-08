@@ -98,6 +98,10 @@ static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
 // Time this thread spent blocked in the kernel (waits, sleeps): idle, not work. Frame pacing (exec.c vk_pace_frame)
 // takes the presenting thread's: a frame's busy time is its period minus this.
 __thread uint64_t g_blocked_ns;
+// ...by kind, for the stats line's waits (exec.c vk_pace_frame): kernel waits (events, mutexes, conditions, other
+// threads), SleepThread, the frame pacing (game.c), the window's acquire / present (device.c), a shader build (exec.c)
+__thread uint64_t g_blocked_kwait_ns, g_blocked_sleep_ns, g_blocked_pace_ns, g_blocked_acquire_ns, g_blocked_present_ns,
+    g_blocked_build_ns;
 
 static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
     pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
@@ -105,7 +109,8 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
     bool r = true;
     if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
     else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
-    g_blocked_ns += plat_now_ns() - t0;
+    uint64_t d = plat_now_ns() - t0;
+    g_blocked_ns += d, g_blocked_kwait_ns += d;
     return r;
 }
 
@@ -636,7 +641,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
-            g_blocked_ns += plat_now_ns() - now;
+            g_blocked_ns += plat_now_ns() - now, g_blocked_sleep_ns += plat_now_ns() - now;
         }
         break;
     }

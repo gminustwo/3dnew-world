@@ -203,8 +203,8 @@ void game_pace_present(int interval) {
     if (!next || now > next + 4 * period) next = now;
     else plat_sleep_until_ns(next);
     // (idle, not work: the frame pacing's busy time - runtime/nvn/vulkan/exec.c vk_pace_frame - leaves it out)
-    extern __thread uint64_t g_blocked_ns;
-    g_blocked_ns += plat_now_ns() - now;
+    extern __thread uint64_t g_blocked_ns, g_blocked_pace_ns;
+    g_blocked_ns += plat_now_ns() - now, g_blocked_pace_ns += plat_now_ns() - now;
     next += period;
     g_next_present = next;
     g_ticks_total++;

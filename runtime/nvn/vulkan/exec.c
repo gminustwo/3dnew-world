@@ -175,6 +175,9 @@ static int vk_counter_mode(void) {
 // LARECOMP_PACE=0: off.
 #define PACE_SLOW_NS 20000000ull
 static float g_frame_ms[3] = {-1, -1, -1};  // game update / render thread / GPU, ms per frame (vk_pace_frame)
+// the render thread's waits per frame: kernel (game threads' events and locks), SleepThread, frame pacing, acquire,
+// present, GPU, shader builds (vk_pace_frame; the stats line)
+static float g_wait_ms[7];
 void renderer_frame_times(float out[3]) { for (int i = 0; i < 3; i++) out[i] = g_frame_ms[i]; }
 extern __thread uint64_t g_blocked_ns;  // kernel.c: this thread's time blocked in waits / sleeps
 static bool pace_slow;
@@ -207,6 +210,19 @@ void vk_pace_frame(void) {
         n++;
         if (!t0) t0 = now, gpu_last = gpu_busy_ns, game_last = game_update_busy_ns();
         if (now - t0 >= 500000000ull) {
+            {   // this thread's waits by kind, per frame (kernel.c g_blocked_*_ns; GPU: t_gpu_wait_ns)
+                extern __thread uint64_t g_blocked_kwait_ns, g_blocked_sleep_ns, g_blocked_pace_ns, g_blocked_acquire_ns,
+                    g_blocked_present_ns, g_blocked_build_ns;
+                uint64_t cur[7] = {g_blocked_kwait_ns, g_blocked_sleep_ns, g_blocked_pace_ns, g_blocked_acquire_ns,
+                                   g_blocked_present_ns, t_gpu_wait_ns, g_blocked_build_ns};
+                static uint64_t prev[7];
+                static bool have;
+                for (int i = 0; i < 7; i++) {
+                    g_wait_ms[i] = have ? (float)((double)(cur[i] - prev[i]) / n / 1e6) : 0;
+                    prev[i] = cur[i];
+                }
+                have = true;
+            }
             uint64_t g = game_update_busy_ns();
             g_frame_ms[0] = (float)((double)(g - game_last) / n / 1e6);
             g_frame_ms[1] = (float)((double)sum_render / n / 1e6);
@@ -1079,8 +1095,10 @@ const char *renderer_stats(void) {
         last_ticks = ticks, last_sim = sim, last_ns = ns;
         size_t n = strlen(stats_text);
         snprintf(stats_text + n, sizeof stats_text - n,
-                 " | per frame: game %.1f render %.1f gpu %.1f ms, sim %.0f Hz, speed %.2fx", g_frame_ms[0],
-                 g_frame_ms[1], g_frame_ms[2], hz, speed);
+                 " | per frame: game %.1f render %.1f gpu %.1f ms, sim %.0f Hz, speed %.2fx | render thread waits: "
+                 "game threads %.1f sleep %.1f pacing %.1f acquire %.1f present %.1f gpu %.1f shaders %.1f ms",
+                 g_frame_ms[0], g_frame_ms[1], g_frame_ms[2], hz, speed, g_wait_ms[0], g_wait_ms[1], g_wait_ms[2],
+                 g_wait_ms[3], g_wait_ms[4], g_wait_ms[5], g_wait_ms[6]);
     }
     stat_feedback_copies = stat_upload_bytes = 0;
     {
@@ -5453,8 +5471,8 @@ static bool wait_built(_Atomic int *state, void *job) {
         if (n % 4 == 0) job_to_front(&jobs_head, &jobs_tail, &jobs_lock, job);
         plat_sleep_until_ns(plat_now_ns() + 250000);
     }
-    extern __thread uint64_t g_blocked_ns;
-    g_blocked_ns += plat_now_ns() - t0;
+    extern __thread uint64_t g_blocked_ns, g_blocked_build_ns;
+    g_blocked_ns += plat_now_ns() - t0, g_blocked_build_ns += plat_now_ns() - t0;
     static int log = -1;  // (debug) LARECOMP_LOG_WAITS=1: waits over a millisecond
     if (log < 0) log = getenv("LARECOMP_LOG_WAITS") != NULL;
     if (log && plat_now_ns() - t0 > 1000000)
