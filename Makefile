@@ -211,6 +211,10 @@ ifneq ($(NET_TLS),)
 $(NX_OBJ) $(B)/rt/hle/netplay.o: RTFLAGS += -DNET_TLS -I$(NETDEPS)/include
 $(NX_OBJ): $(NET_TLS)
 endif
+# Save sync with the player's own save server (runtime/savesync.c): the shared engine in runtime/sync/ (C++17 and the
+# standard library only, the same files in every port), its HTTP over plain sockets (Windows: ws2_32, linked already)
+SYNC_OBJ := $(B)/rt/sync/recomp_saves_client.o $(B)/rt/sync/recomp_saves_sync.o
+RT_HDRS  += $(wildcard runtime/sync/*.h)
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 
@@ -269,7 +273,7 @@ endif
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(NET_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ)
+$(EXE): $(RT_OBJ) $(NET_OBJ) $(SYNC_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(NET_LIBS) $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@

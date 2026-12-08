@@ -15,6 +15,7 @@
 #include "../ipc.h"
 #include "../romfs_build.h"
 #include "../mods.h"
+#include "../savesync.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
@@ -833,6 +834,10 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
     host_path(fs, in_path(req, 0), p, sizeof p);
+    // a save mount's change (create, delete, rename, Commit...): save sync reads the save only between them, and sends
+    // it up once they have stopped for a few seconds (runtime/savesync.h; a flag here, nothing waits)
+    bool save_change = fs->journaled && (req->cmd <= 6 || req->cmd == 10 || req->cmd == 13);
+    if (save_change) recomp_saves_write_begin();
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
         int fd = open(p, O_CREAT | O_EXCL | O_RDWR, 0644);
@@ -911,6 +916,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 14: memset(resp->data, 0, 0x20); resp_size(resp, 0x20); break;
     default: LOG("[fs] IFileSystem cmd %u (ok)\n", req->cmd);
     }
+    if (save_change) recomp_saves_write_end();
 }
 
 static Service *open_host_fs(const char *sub) {

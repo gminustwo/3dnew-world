@@ -33,6 +33,7 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../hle/atmocheats.h"
 #include "../discord.h"
 #include "../report.h"
+#include "../savesync.h"
 }
 // (runtime/ui/achievements_ui.mm)
 void achievements_tab(float scale);
@@ -1250,6 +1251,42 @@ static void tab_audio(void) {
     opt_end();
 }
 
+// Save sync (runtime/savesync.h), when it's on, under Quit: where it stands; when this device and another both changed
+// the save, the choice - each asked again, as Quit's are; Try again when the server couldn't be reached
+static void sync_rows(void) {
+    static int ask;  // 0: the two choices; 1: keep this device's?; 2: use the server's?
+    RecompSavesStatus st;
+    recomp_saves_status(&st);
+    if (st.phase == RECOMP_SAVES_OFF) return;
+    bool conflict = st.phase == RECOMP_SAVES_CONFLICT;
+    if (!conflict || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ask = 0;
+    char sides[640] = "", desc[1000];
+    if (conflict) savesync_sides(&st, sides, sizeof sides);
+    snprintf(desc, sizeof desc, "%s%s%s", st.text, sides[0] ? "\n\n" : "", sides);
+    opt_section("Save sync");
+    opt_action("Save server", savesync_word(&st), desc);
+    if (conflict) {
+        char dk[900], du[900];
+        snprintf(dk, sizeof dk, "This device's save goes up to the server; the server's stays in its history.\n\n%s", sides);
+        snprintf(du, sizeof du, "The server's save replaces this device's, which is kept as a backup%s.\n\n%s",
+                 st.booted ? " - the next time the game starts (it has its save already)" : "", sides);
+        if (!ask) {
+            if (opt_action("Keep this device's save", "", dk)) ask = 1;
+            if (opt_action("Use the server's save", "", du)) ask = 2;
+        } else {
+            if (opt_action(ask == 1 ? "Yes, keep this device's save" : "Yes, use the server's save", "", ask == 1 ? dk : du)) {
+                if (ask == 1) recomp_saves_keep_local();
+                else recomp_saves_use_server();
+                ask = 0;
+            }
+            if (opt_action("Cancel", "", "Decides later. Nothing goes up to the server until then.")) ask = 0;
+        }
+    } else if (st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED) {
+        if (opt_action("Try again", "", "Asks the save server again now.")) recomp_saves_retry();
+    }
+}
+
 // Quit: back to the start screen (the game reboots to it - 3DNewWorld's own since 2026-10-23; e12a7f6 had a
 // "Restart Game" here while it was still LAS Recomp's) or out to the desktop. Each asks first (progress since the
 // last save is lost); B / Esc or Cancel backs out.
@@ -1283,6 +1320,7 @@ static void tab_quit(float scale, bool in_game) {
         }
         if (opt_action("Cancel", "", "Stays where you are.")) ask = 0;
     }
+    sync_rows();
     opt_end();
 }
 
