@@ -66,6 +66,8 @@ extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
 // on GitHub Issues (Settings: Report a bug)
 #define DISCORD_INVITE "https://discord.gg/CdwFjGCEGf"
+// The start screen's Buy Me a Coffee: the page where players can support the project (the README's badge)
+#define SUPPORT_URL "https://buymeacoffee.com/rengar"
 
 // "Alpha 1" / "Beta 2" / "Version 1.0.0"
 static std::string tag_label(const std::string &t) {
@@ -1898,8 +1900,9 @@ extern "C" void launcher_run(const char *root) {
             bool updating = upd_s == UPD_DOWNLOADING || upd_s == UPD_INSTALLING || upd_s == UPD_DONE;
             if (page == MAIN) {
                 // the menu on a card like the game's pause menu (theme.h w3d): 3DNewWorld in its navy header, a
-                // pill per item (Play first; Set Up Game Files and Update when there's reason), the game files' state
-                // under them; along the bottom, the game's controls bar: the version, and how to choose
+                // pill per item (Play first; Choose a Save, Set Up Game Files and Update when there's reason; then
+                // Settings, Discord, Buy Me a Coffee, Quit), the game files' state under them; along the bottom, the
+                // game's controls bar: the version, and how to choose
                 float k = ds.y / 1080.0f, fs = 41 * k, sfs = 30 * k;
                 ImFont *sf = font_at(sfs);
                 ImVec2 wp = ImGui::GetWindowPos();
@@ -1909,7 +1912,7 @@ extern "C" void launcher_run(const char *root) {
                 RecompSavesStatus sync;  // (save sync, when on: a line under the game files' state; Choose a Save
                 recomp_saves_status(&sync);  // when this device and another both changed the save)
                 bool sync_item = sync.phase == RECOMP_SAVES_CONFLICT;
-                int n = 4 + upd_item + setup_item + sync_item;
+                int n = 5 + upd_item + setup_item + sync_item;
                 float bar_h = 76 * k, hh = 118 * k, ph = 72 * k, gap = 18 * k, pad = 50 * k;
                 float cw = fminf(540 * k, ds.x - 80 * k), cx = fminf(92 * k, (ds.x - cw) * 0.5f), pw = cw - 2 * pad;
                 std::string st1 = status.empty() ? "Game files ready" : busy ? "Setting up the game files..." : status;
@@ -1922,6 +1925,14 @@ extern "C" void launcher_run(const char *root) {
                 float st3_h = st3.empty() ? 0 : 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st3.c_str()).y;
                 float st_h = st1_h + 8 * k + st2_h + st3_h;
                 float ch = hh + 46 * k + n * ph + (n - 1) * gap + 34 * k + st_h + 40 * k;
+                {   // (every optional item at once: the pills and the gaps between them close up so that the card
+                    // still ends above the controls bar)
+                    float room = ds.y - bar_h - 2 * 24 * k, pills = n * ph + (n - 1) * gap;
+                    if (ch > room) {
+                        float f = fmaxf(0.8f, 1 - (ch - room) / pills);
+                        ch -= pills * (1 - f), ph *= f, gap *= f;
+                    }
+                }
                 float cy = fmaxf(24 * k, (ds.y - bar_h - ch) * 0.5f);
                 ImVec2 ca(wp.x + cx, wp.y + cy), cb(ca.x + cw, ca.y + ch);
                 w3d::card(dl, ca, cb, hh, k);
@@ -1981,6 +1992,11 @@ extern "C" void launcher_run(const char *root) {
                 if (pill_button("Discord", pw, ph, fs)) {  // (the project's server, as the README links it: chat and news)
                     fprintf(stderr, "[launcher] opening the Discord invite\n");
                     SDL_OpenURL(DISCORD_INVITE);
+                }
+                next();
+                if (pill_button("Buy Me a Coffee", pw, ph, fs)) {  // (supporting the project, as the README's badge links it)
+                    fprintf(stderr, "[launcher] opening Buy Me a Coffee\n");
+                    SDL_OpenURL(SUPPORT_URL);
                 }
                 next();
                 if (pill_button("Quit", pw, ph, fs)) exit(0);
