@@ -190,17 +190,18 @@ static void set_job(const std::string &s, bool failed = false, const std::string
     pthread_mutex_unlock(&g_lock);
 }
 
-// Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-8>, screenshots);
+// Setup failures: a short headline and what to do next (also LARECOMP_LAUNCHER_SHOT=<f>:fail<1-10>, screenshots);
 // detail: which files, after the hint
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_NO_EXEFS, FAIL_NO_ROMFS,
-       FAIL_COUNT };
+       FAIL_BUILD_ALL_CORES, FAIL_CUT_SHORT, FAIL_COUNT };
 static int g_fail_kind;  // (the last set_failure's: app_prepare tells RecompLauncher a wrong copy apart)
 static void set_failure(int k, const std::string &detail = "") {
     g_fail_kind = k;
     static const char *const head[] = {"", "No game files found in that folder", "Those files can't be used",
                                        "Setup didn't finish", "Wrong version of the game", "Game files incomplete",
                                        "The game code didn't build", "Found the romfs, but no exefs",
-                                       "Found the exefs, but no romfs"};
+                                       "Found the exefs, but no romfs", "The game code didn't build",
+                                       "Setup didn't finish last time"};
     static const char *const hint[] = {
         "",
         "Choose the folder that holds the game's extracted exefs and romfs folders, or a .nup file of the game.",
@@ -217,7 +218,13 @@ static void set_failure(int k, const std::string &detail = "") {
         "one, or the folder holding both.",
         "The game's data is in its romfs folder (with StageData inside), extracted apart from the exefs: in Ryujinx, "
         "right-click the game, Extract Data -> RomFS. Put the exefs and romfs folders side by side and choose either "
-        "one, or the folder holding both."};
+        "one, or the folder holding both.",
+        // (all cores at full load: what an unstable processor fails under - build_game_code)
+        "Setup used all of your processor's cores, which some PCs can't keep up. Turn off \"Use all processor cores\" "
+        "and set up again: it takes longer but is easier on the processor. If it still fails, make sure there's about "
+        "2 GB free, and report it on GitHub.",
+        "Setup was cut short while it was using all of your processor's cores. If your PC froze, restarted or shut "
+        "down, turn off \"Use all processor cores\" and set up again: it takes longer but is easier on the processor."};
     static_assert(sizeof head / sizeof *head == FAIL_COUNT && sizeof hint / sizeof *hint == FAIL_COUNT, "a line each");
     if (k >= 1 && k < FAIL_COUNT) set_job(head[k], true, detail.empty() ? hint[k] : std::string(hint[k]) + " (" + detail + ")");
 }
@@ -271,7 +278,7 @@ static bool build_id_ok(const std::string &main_path) { return gamever_of_main(m
 
 // progress (the overlay's bar): the romfs copy (bytes)
 static std::atomic<unsigned long long> g_done, g_total;
-// The bar: copying is the first tenth, building the game code (runtime/gamebuild.c) the rest
+// The bar: copying is a tenth, building the game code (runtime/gamebuild.c) the rest (the two can run at once)
 static std::atomic<unsigned long long> g_phase_base;
 static std::atomic<float> g_build_frac{-1};  // -1: not building
 static std::atomic<bool> g_copy_skipped;                  // (only the game code to build: the bar is all of that)
@@ -286,18 +293,26 @@ static void build_progress(double f, const char *step) {
     static const char *last;
     if (step != last) last = step, set_job(step);
 }
-static float extract_progress(void) {
+static float extract_progress(void) {  // (the copy and the build can run at once: copy_romfs)
     unsigned long long t = g_total, d = g_done;
-    float s = g_copy_share, b = g_build_frac;
-    float f = b >= 0 ? (g_copy_skipped ? b : s + (1 - s) * b) : t ? s * (float)((double)d / (double)t) : 0;
+    float s = g_copy_share, b = g_build_frac < 0 ? 0 : g_build_frac.load();
+    float copied = t ? (float)((double)d / (double)t) : g_build_frac >= 0 ? 1 : 0;
+    float f = g_copy_skipped ? b : s * copied + (1 - s) * b;
     return f < 0 ? 0 : f > 0.99f ? 0.99f : f;
 }
 
 // Builds the game code from the copied files (a few minutes); false = failed (the job line says so).
-// Compiles at once: half the logical cores (about one per physical core; at most 16), a GB of RAM each with 2 left
-// over. Not one per logical core: every core at full load for minutes is what brings down a PC with an unstable CPU
+// Compiles at once, a GB of RAM each with 2 left over: with "Use all processor cores" (on by default: the Setup page,
+// Settings > Prelaunch) one per logical core else half of them, about
+// one per physical core, at most 16: every core at full load for minutes is what brings down a PC with an unstable CPU
 // (2026-10-31, an i9-14900K on a 2023 BIOS: 32 compiles, corrected machine-check errors all through, then a fatal one
 // and a reboot, twice), and the PC stays usable meanwhile. LARECOMP_BUILD_JOBS=<n> sets it.
+// A build on all cores leaves ALL_CORES_MARK until it ends or 3DNewWorld quits: still there at the next start, that
+// setup was cut short (a crash, a freeze, a restart), and the start screen says to turn the option off instead of
+// setting up again by itself; a headless setup (--prepare) takes half the cores that once.
+static const char *const ALL_CORES_MARK = ".3dworldrecomp-setup-all-cores";  // (in the data root)
+static void remove_all_cores_mark(void) { remove(ALL_CORES_MARK); }
+static bool g_half_cores_once;  // (--prepare after a setup on all cores was cut short)
 static std::string g_prepare_source;  // headless setup's validated source
 static bool note_setup_source(void) {
     if (g_prepare_source.empty()) return true;
@@ -308,10 +323,9 @@ static bool note_setup_source(void) {
     return ok && plat_replace_file(".3dworldrecomp-setup-source.tmp", ".3dworldrecomp-setup-source");
 }
 
-static int build_jobs(void) {
+static int build_jobs(bool all) {
     int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;
-    int jobs = cores / 2;
-    if (jobs > 16) jobs = 16;
+    int jobs = all ? cores : cores / 2 > 16 ? 16 : cores / 2;
     if (jobs > ram_gb - 2) jobs = ram_gb - 2;
     if (const char *e = getenv("LARECOMP_BUILD_JOBS")) jobs = atoi(e);
     return jobs < 1 ? 1 : jobs;
@@ -320,15 +334,63 @@ static int build_jobs(void) {
 static bool build_game_code(void) {
     // Only record a source after its staged files passed validation. A failed pick must never certify old files.
     if (!note_setup_source()) { set_failure(FAIL_COPY); return false; }
-    GameBuildOpts o = {build_progress, build_jobs()};
+    const char *e = getenv("LARECOMP_BUILD_JOBS");
+    bool all = g_settings.setup_all_cores && !g_half_cores_once && !e;
+    int jobs = build_jobs(all);
+    fprintf(stderr, "[launcher] game code: %d compiles at once (%s; %d logical cores, %d GB of RAM)\n", jobs,
+            e ? "LARECOMP_BUILD_JOBS" : all ? "all processor cores" : "half the processor cores",
+            SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM() / 1024);
+    remove_all_cores_mark();  // (an earlier setup's, cut short: this one is under way)
+    if (all) {
+        static bool registered;
+        if (!registered) registered = true, atexit(remove_all_cores_mark);  // (quitting mid-setup isn't a crash)
+        if (FILE *f = fopen(ALL_CORES_MARK, "wb")) fprintf(f, "%d compiles\n", jobs), fclose(f);
+    }
+    GameBuildOpts o = {build_progress, jobs};
     char why[256] = "";
     g_build_frac = 0;
     bool ok = gamebuild_run(g_root.c_str(), &o, why, sizeof why);
+    if (all) remove_all_cores_mark();
     if (!ok) {
         fprintf(stderr, "[launcher] game code: %s\n", why);
-        set_failure(FAIL_BUILD);
+        set_failure(all ? FAIL_BUILD_ALL_CORES : FAIL_BUILD);
     }
     return ok;
+}
+
+// A romfs copied into this copy's (the exefs first, by the caller); with build, the game code built meanwhile: the
+// generator reads only the exefs, and the copy is disk work while the build is processor work, so a setup takes about as
+// long as the build alone (the copy is seconds from an NVMe drive, minutes from a hard disk or an SD card).
+// false = failed (the job line says which).
+static bool copy_romfs(const std::string &from, bool (*keep)(const char *, bool), bool build) {
+    struct Copy {
+        std::string from, to;
+        bool (*keep)(const char *, bool);
+        bool ok;
+        std::atomic<bool> done;
+    } c{from, g_root + "/romfs", keep, false, {false}};
+    auto run = [](void *p) -> void * {
+        Copy *c = (Copy *)p;
+        uint64_t t0 = plat_now_ns();
+        c->ok = romfs_copy_tree_filtered(c->from.c_str(), c->to.c_str(), setup_progress, c->keep);
+        fprintf(stderr, "[launcher] romfs %s in %.1f s (%.1f GB)\n", c->ok ? "copied" : "copy failed",
+                (double)(plat_now_ns() - t0) / 1e9, (double)g_done / 1e9);
+        c->done = true;
+        return NULL;
+    };
+    pthread_t th;
+    bool apart = build && pthread_create(&th, NULL, run, &c) == 0;
+    if (!apart) run(&c);  // (no thread: one after the other)
+    bool built = !build || ((apart || c.ok) && build_game_code());
+    if (apart) {
+        if (built && !c.done) set_job("Copying the game files...");  // (the build done first: a slow disk)
+        pthread_join(th, NULL);
+    }
+    if (!c.ok) {
+        set_failure(FAIL_COPY);
+        return false;
+    }
+    return built;  // (else build_game_code said why)
 }
 
 // ------------------------------------------------------------------ Build for Android (Settings > Prelaunch)
@@ -380,7 +442,7 @@ static void *android_thread(void *) {
         !romfs_copy_tree((g_root + "/romfs").c_str(), (g_android_dir + "/romfs").c_str(), android_copy_progress)) {
         why = "the game files couldn't be copied next to it (is the disk full?)";
     } else {
-        GameBuildOpts o = {android_build_progress, build_jobs()};
+        GameBuildOpts o = {android_build_progress, build_jobs(g_settings.setup_all_cores)};
         char w[256] = "";
         if (!gamebuild_run_android(g_root.c_str(), g_android_dir.c_str(), &o, w, sizeof w)) why = w;
     }
@@ -417,13 +479,14 @@ static bool take_copy(const std::string &from) {
     g_total = rbytes;
     set_job("Bringing over your game files...");
     fprintf(stderr, "[launcher] game files from %s%s\n", from.c_str(), reuse_code ? " (game code too)" : "");
-    if (!romfs_copy_tree((from + "/exefs").c_str(), (g_root + "/exefs").c_str(), NULL) ||
-        !romfs_copy_tree((from + "/romfs").c_str(), (g_root + "/romfs").c_str(), setup_progress)) {
+    if (!romfs_copy_tree((from + "/exefs").c_str(), (g_root + "/exefs").c_str(), NULL)) {
         set_failure(FAIL_COPY);
         return false;
     }
+    if (!copy_romfs(from + "/romfs", NULL, !reuse_code)) return false;
     g_phase_base = rbytes, g_done = rbytes;
-    if (reuse_code && romfs_copy_file(lib.c_str(), (g_root + "/" GAMELIB_NAME).c_str(), NULL) &&
+    if (!reuse_code) return true;  // (built meanwhile)
+    if (romfs_copy_file(lib.c_str(), (g_root + "/" GAMELIB_NAME).c_str(), NULL) &&
         romfs_copy_file((lib + ".id").c_str(), (g_root + "/" GAMELIB_NAME ".id").c_str(), NULL))
         return true;
     g_copy_share = 0.1f;
@@ -526,14 +589,12 @@ static void prepare_game(void) {
         char re[4096], rr[4096];  // (the exefs and romfs extracted into one folder: each copy only its own files)
         bool one = realpath(exefs.c_str(), re) && realpath(romfs.c_str(), rr) && !strcmp(re, rr);
         if (one) fprintf(stderr, "[launcher] the exefs and romfs are one folder: copied apart\n");
-        if (!romfs_copy_tree_filtered(exefs.c_str(), (g_root + "/exefs").c_str(), NULL, one ? is_exefs_file : NULL) ||
-            !romfs_copy_tree_filtered(romfs.c_str(), (g_root + "/romfs").c_str(), setup_progress,
-                                      one ? not_exefs_file : NULL)) {
+        if (!romfs_copy_tree_filtered(exefs.c_str(), (g_root + "/exefs").c_str(), NULL, one ? is_exefs_file : NULL)) {
             set_failure(FAIL_COPY);
             goto done;
         }
+        if (!copy_romfs(romfs, one ? not_exefs_file : NULL, true)) goto done;  // (and the game code built meanwhile)
         g_phase_base = rbytes, g_done = rbytes;
-        if (!build_game_code()) goto done;
     }
 check:
     {
@@ -577,6 +638,11 @@ extern "C" int app_prepare(const char *source) {
     g_job.clear();
     g_job_hint.clear();
     remove_package_setup();
+    if (file_exists(ALL_CORES_MARK)) {  // (no one to ask here: half of them, once - build_game_code)
+        remove_all_cores_mark();
+        g_half_cores_once = true;
+        fprintf(stderr, "[launcher] the last setup, on all processor cores, didn't finish: this one uses half of them\n");
+    }
     std::string stamp = setup_source(source), previous;
     if (FILE *f = fopen(".3dworldrecomp-setup-source", "rb")) {
         char buf[1024]; size_t n;
@@ -1491,6 +1557,11 @@ static void prelaunch_tab(float sc) {
             ImGui::CloseCurrentPopup();
         popup_end();
     }
+    {
+        bool on = g_settings.setup_all_cores;
+        if (w3d::checkbox("Use all processor cores to set up", &on)) g_settings.setup_all_cores = on, settings_save();
+        ImGui::TextDisabled("Setup finishes sooner. Turn it off if setup fails, or your PC freezes or restarts during it.");
+    }
 #ifndef __ANDROID__
     ImGui::Spacing();
     ImGui::Spacing();
@@ -1746,6 +1817,14 @@ extern "C" void launcher_run(const char *root) {
         set_job("Game packages can't be used anymore", true, "3DNewWorld takes the game's extracted exefs and romfs "
                 "folders now: choose the folder that holds them, then Set up. Your saves and settings stay.");
     if (status == FILES_INCOMPLETE) set_failure(FAIL_MISSING, incomplete);  // (not set up by itself: it'd fail the same)
+    // the last setup on all processor cores was cut short (build_game_code's mark, kept until a setup starts again):
+    // said, and not set up by itself again (a PC that restarted under full load would restart again)
+    bool cut_short = file_exists(ALL_CORES_MARK);
+    if (cut_short && status.empty()) remove_all_cores_mark(), cut_short = false;  // (set up since: stale)
+    if (cut_short) {
+        fprintf(stderr, "[launcher] the last setup, on all processor cores, didn't finish: not started again by itself\n");
+        set_failure(FAIL_CUT_SHORT);
+    }
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
@@ -1774,8 +1853,8 @@ extern "C" void launcher_run(const char *root) {
     bool autoplay = (ap || (g_cli_play && !runs)) && status.empty() && !(runs && ap && !strcmp(ap, "once"));
     runs++;
     // an update (game files there, the game code not built for this version) or an earlier copy found: set up by itself
-    bool auto_setup = (check_copied_files(g_root).empty() && !status.empty() && status != FILES_INCOMPLETE) ||
-                      !g_earlier.empty();
+    bool auto_setup = !cut_short && ((check_copied_files(g_root).empty() && !status.empty() && status != FILES_INCOMPLETE) ||
+                                     !g_earlier.empty());
     if (const char *t = getenv("LARECOMP_LAUNCHER_EXTRACT")) {  // (test) <folder>, or auto: what the start screen
         g_src = strcmp(t, "auto") ? t : "";                     // starts by itself; set the game files up, log, exit
         g_busy = true;
@@ -2169,6 +2248,12 @@ extern "C" void launcher_run(const char *root) {
                             SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
                     }
                     opt_section("Set up");
+                    if (busy) opt_disable_next();
+                    if (opt_toggle("Use all processor cores", &g_settings.setup_all_cores, true,
+                                   "Recompiles on every core of your processor, so setup finishes sooner.\n\nTurn it off "
+                                   "if setup fails, or your PC freezes or restarts during it: half the cores, slower but "
+                                   "easier on the processor."))
+                        settings_save();
                     if (busy || (src.empty() && g_earlier.empty() &&
                                  (!check_copied_files(g_root).empty() || status == FILES_INCOMPLETE)))
                         opt_disable_next();

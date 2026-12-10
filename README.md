@@ -92,7 +92,9 @@ Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dn
    and extract it somewhere you can write to (e.g. Documents or a games folder - not Program Files).
 2. Run `3dnewworld.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
    `romfs` (or your `.nup` file: **Game file (.nup)**), then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
-   a few minutes.
+   a few minutes. **Use all processor cores**, above **Set up** (on by default), recompiles on every core of your
+   CPU. If setup fails, or your PC freezes or restarts during it, turn it off: setup then uses half of the cores,
+   which takes longer but is easier on the processor. It's also in Settings > Prelaunch.
 3. Press **Play**.
 
 Everything 3DNewWorld writes - game files, saves, settings (`3dnewworld.ini`), logs - stays in its own folder,
