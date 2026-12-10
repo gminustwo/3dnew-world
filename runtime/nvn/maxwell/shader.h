@@ -134,6 +134,9 @@ typedef struct {
                      // [GMAP_MAX].x = count)
 extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
 extern bool maxwell_gmem_window;  // (GLSL) global memory is a window onto the heap: GBase says where (set by the renderer)
+// (GLSL) branchy shaders as blocks and loops rather than a switch in a loop: only where the driver is known to take them
+// (RADV; NVIDIA's compiler crashed on one of TTYDRecomp's) - set by the renderer before anything is translated
+extern bool maxwell_flow_struct;
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
 extern bool maxwell_clip_distances;
