@@ -157,8 +157,10 @@ WINDRES  ?= windres
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
 UIFLAGS  := -x c++ $(OSFLAGS)  # the .mm UI sources are plain C++
 GAMELIB  := $(B)/3dwgame.dll
-# the runtime functions it calls: exported by the .exe, linked through its import library
-LDFLAGS  += -Wl,--export-all-symbols -Wl,--out-implib,$(B)/3dworldrecomp.dll.a
+# the runtime functions it calls: exported by the .exe, linked through its import library. Keep the exe's name
+# 3dworldrecomp.exe here: the game code links to it by that name, and runtime/gamelib.c writes the running program's
+# name (3dnewworld.exe, ...) over those 18 bytes before loading it
+LDFLAGS  +=-Wl,--export-all-symbols -Wl,--out-implib,$(B)/3dworldrecomp.dll.a
 GAMELIB_LDFLAGS := -shared -fuse-ld=lld $(B)/3dworldrecomp.dll.a
 GAMELIB_SHARED := -shared  # (+ the import library: runtime/gamebuild.c)
 endif
