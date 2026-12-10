@@ -2839,10 +2839,13 @@ static bool pipe_fits(const PipeKey *k, const Prog *p) {
 }
 
 // a pre-loaded program has compiled (ok) or failed: its pipelines are built (behind the game's own) or let go
+// LARECOMP_PRELOAD_STALL_TEST=<n> (test): n pipelines are never built, and the pre-load gives up after 10 s
+static atomic_int stall_test;  // (set by preload_thread)
 static void preload_compiled(Prog *p, bool ok) {
     PreProg *pp = p->pre;
     for (int i = 0; i < pp->npipes; i++) {
         Pipe *q = pp->pipes[i];
+        if (ok && atomic_load(&stall_test) > 0 && atomic_fetch_sub(&stall_test, 1) > 0) continue;
         if (ok && pipe_fits(&q->k, p)) run_job_low(build_pipeline, q);
         else atomic_store(&q->state, 2);
     }
@@ -3216,6 +3219,7 @@ static void *preload_thread(void *arg) {
     uint64_t t0 = plat_now_ns();
     FILE *m = fopen(REC_MARKER, "wb");
     if (m) fclose(m);
+    atomic_store(&stall_test, getenv("LARECOMP_PRELOAD_STALL_TEST") ? atoi(getenv("LARECOMP_PRELOAD_STALL_TEST")) : 0);
     shader_list_seed();  // (the shipped list's programs this player hasn't seen, into the record: built below too)
     PreParse pp = {0};
     pthread_mutex_lock(&rec_lock);  // (the record as it is now: appends wait for the read)
@@ -3286,9 +3290,32 @@ static void *preload_thread(void *arg) {
         if (i % 16 == 0) atomic_store(&pre_done, preload_count());
     }
     uint64_t t1 = plat_now_ns();
-    int d;
+    // Waiting for the workers. An item that never finishes doesn't hold the game back (issue #12: a Pixel 10a's Mali
+    // driver left 2 of 5213 unfinished, and the "Loading shaders" screen waited until the player gave up): after
+    // PRELOAD_STALL_S seconds without progress the pre-load ends, naming what it still waited for; those are made when
+    // the game first draws with them.
+    const int PRELOAD_STALL_S = getenv("LARECOMP_PRELOAD_STALL_TEST") ? 10 : 60;
+    int d, last = -1;
+    uint64_t moved = plat_now_ns();
     while ((d = preload_count()) < pre_n + npipes) {
         atomic_store(&pre_done, d);
+        if (d != last) last = d, moved = plat_now_ns();
+        else if (plat_now_ns() - moved > PRELOAD_STALL_S * 1000000000ull) {
+            LOG("[shader] pre-load: no progress for %d s at %d of %d: the game starts without waiting for the rest\n",
+                PRELOAD_STALL_S, d, pre_n + npipes);
+            int told = 0;
+            for (int i = 0; i < pre_n && told < 8; i++) {
+                Prog *t = pre_all[i]->prog;
+                int ps = atomic_load(&t->state);
+                if (!ps) LOG("[shader]   program %016llx: not compiled\n", (unsigned long long)t->ckey), told++;
+                for (int j = 0; j < pre_all[i]->npipes && told < 8; j++)
+                    if (!atomic_load(&pre_all[i]->pipes[j]->state))
+                        LOG("[shader]   pipeline %016llx of program %016llx (program %s): not built\n",
+                            (unsigned long long)pre_all[i]->pipes[j]->hash, (unsigned long long)t->ckey,
+                            ps == 1 ? "compiled" : ps == 2 ? "failed" : "not compiled"), told++;
+            }
+            break;
+        }
         plat_sleep_until_ns(plat_now_ns() + 10000000);
     }
     atomic_store(&pre_done, d);

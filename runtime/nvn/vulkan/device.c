@@ -648,10 +648,44 @@ static int sc_present_key = -1;
 // answers each present with SUBOPTIMAL (it would rather be handed turned images): not a reason to make a new swapchain.
 static bool sc_turned_by_compositor;
 
+// Android takes the window's surface away while the app is in the background and gives it a new one when it comes back:
+// the Vulkan surface made from the old one is lost (VK_ERROR_SURFACE_LOST_KHR - issue #12: a FATAL in
+// vkGetPhysicalDeviceSurfaceCapabilitiesKHR once a phone came back to 3DNewWorld during the shader pre-load). Then the
+// swapchain and the surface are made again from the window's current one (vk_frame_begin); until there is one, frames
+// are skipped.
+static bool g_surface_lost;
+static bool surface_lost(VkResult r) {
+    if (r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) return false;
+    if (!g_surface_lost) LOG("[vk] the window's surface is gone (%d): made again when the window has one\n", r);
+    g_surface_lost = true;
+    return true;
+}
+
+static bool remake_surface(void) {
+    vkDeviceWaitIdle(g_vk.dev);
+    for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
+    g_vk.sc_count = 0;
+    if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL);
+    g_vk.swapchain = VK_NULL_HANDLE;
+    if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);
+    g_vk.surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) {
+        g_vk.surface = VK_NULL_HANDLE;
+        return false;  // (no window surface yet: the next frame tries again)
+    }
+    VkBool32 can = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(g_vk.phys, g_vk.qfam, g_vk.surface, &can);
+    LOG("[vk] window surface made again%s\n", can ? "" : " (the queue says it can't present to it)");
+    g_surface_lost = false;
+    return true;
+}
+
 static void create_swapchain(void) {
     sc_present_key = present_key();
     VkSurfaceCapabilitiesKHR caps;
-    VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
+    VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+    if (surface_lost(cr)) return;
+    VK_CHECK(cr);
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
@@ -705,7 +739,12 @@ static void create_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = pre,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
-    VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+    VkResult sr = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    if (surface_lost(sr)) {
+        g_vk.swapchain = old;  // (remake_surface destroys it)
+        return;
+    }
+    VK_CHECK(sr);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.sc_format = sf.format;
@@ -771,10 +810,15 @@ bool vk_frame_begin(const float clear[4]) {
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised
+    extern uint64_t renderer_present_count(void);
+    static long long lose_at = -2;  // LARECOMP_SURFACE_LOST_TEST=<frame> (test): the surface counts as lost at that frame
+    if (lose_at == -2) lose_at = getenv("LARECOMP_SURFACE_LOST_TEST") ? atoll(getenv("LARECOMP_SURFACE_LOST_TEST")) : -1;
+    if (lose_at >= 0 && (long long)renderer_present_count() >= lose_at) lose_at = -1, surface_lost(VK_ERROR_SURFACE_LOST_KHR);
+    if (g_surface_lost && !remake_surface()) return false;
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
         present_key() != sc_present_key)
         recreate_swapchain();
-    if (!g_vk.swapchain) return false;
+    if (!g_vk.swapchain || g_surface_lost) return false;
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height);
@@ -787,6 +831,7 @@ bool vk_frame_begin(const float clear[4]) {
         recreate_swapchain();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     }
+    if (surface_lost(r)) return false;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {  // (a sleeping / locked screen: every frame - logged now and then)
         static uint64_t nfail;
         if (nfail++ % 600 < 3) {
@@ -934,7 +979,8 @@ void vk_frame_end(const char *shot_path) {
     uint64_t t_present = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     g_blocked_ns += SDL_GetTicksNS() - t_present, g_blocked_present_ns += SDL_GetTicksNS() - t_present;
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)) recreate_swapchain();
+    if (!surface_lost(r) && (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)))
+        recreate_swapchain();
     cur_frame.ok = false;
     if (shot_path && hdr) {
         vk_wait_seq(seq);
