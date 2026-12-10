@@ -1,5 +1,6 @@
 // The machine in the log (runtime/sysinfo.h)
 #include <SDL3/SDL_cpuinfo.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +154,41 @@ out:
 }
 #endif
 
+// The environment variables that change what runs: 3DNewWorld's own switches and the graphics drivers' (Mesa, Intel,
+// RADV, the Vulkan loader). A report's log then shows whether a variable the player was asked to set reached the game
+// (issue #22: a test whose variable never arrived read as "it didn't help"). The home folder is written ~
+// (%USERPROFILE% on Windows), so the account's name isn't in the log.
+#ifdef _WIN32
+#define ENVIRON _environ
+#else
+extern char **environ;
+#define ENVIRON environ
+#endif
+static void env_log(void) {
+    static const char *const prefixes[] = {"LARECOMP_", "MESA_", "INTEL_", "ANV_", "RADV_", "AMD_", "ACO_", "VK_", "DXVK_", "SDL_"};
+    const char *home = getenv("HOME"), *as = "~";
+#ifdef _WIN32
+    if (getenv("USERPROFILE")) home = getenv("USERPROFILE"), as = "%USERPROFILE%";
+#endif
+    size_t hl = home ? strlen(home) : 0;
+    char out[2048];
+    size_t o = 0;
+    for (char **e = ENVIRON; e && *e && o < sizeof out - 64; e++) {
+        bool ours = false;
+        for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes && !ours; i++)
+            ours = !strncmp(*e, prefixes[i], strlen(prefixes[i]));
+        if (!ours) continue;
+        if (o) o += (size_t)snprintf(out + o, sizeof out - o, ", ");
+        for (const char *p = *e; *p && o < sizeof out - 32;) {
+            if (hl > 1 && !strncmp(p, home, hl)) o += (size_t)snprintf(out + o, sizeof out - o, "%s", as), p += hl;
+            else out[o++] = *p++;
+        }
+        out[o] = 0;
+    }
+    if (o) LOG("[env] %s\n", out);
+    else LOG("[env] no 3DNewWorld or graphics driver variables set\n");
+}
+
 void sysinfo_log(void) {
     char os[160] = "", cpu[128] = "", dev[200] = "";
     double total = SDL_GetSystemRAM() / 1024.0, avail = 0;
@@ -217,4 +253,5 @@ void sysinfo_log(void) {
 #ifdef __ANDROID__
     last_exit();
 #endif
+    env_log();
 }

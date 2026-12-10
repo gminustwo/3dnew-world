@@ -296,21 +296,19 @@ static void create_device(void) {
 #ifdef VK_KHR_portability_subset
     if (portability) port.pNext = have12.pNext, have12.pNext = &port;
 #endif
+    // (the extensions' features: an extension can be offered without all of them - Adreno's custom border colors want
+    // the image's format, issue #24)
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT have_cbc = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT have_div = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT};
+    VkPhysicalDeviceFaultFeaturesEXT have_fault = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (g_vk.custom_border) have_cbc.pNext = have12.pNext, have12.pNext = &have_cbc;
+    if (g_vk.divisor) have_div.pNext = have12.pNext, have12.pNext = &have_div;
+    if (fault) have_fault.pNext = have12.pNext, have12.pNext = &have_fault;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
-    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c).
-    // Not on Intel's GPUs while the host-pointer import is there: issue #22 (Meteor Lake, i915) drew the game's text
-    // garbled and its particles as huge haze, as if draws read vertex data from before the CPU's writes reached memory -
-    // most likely i915 mapping an imported dma-buf without snooping the CPU's caches (a GPU that shares no last-level
-    // cache with the CPU), where its host-pointer imports (userptr) are snooped. LARECOMP_VK_DMABUF=1 uses dma-bufs anyway.
-    static int dmabuf_force = -1;
-    if (dmabuf_force < 0) dmabuf_force = getenv("LARECOMP_VK_DMABUF") != NULL;
+    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c)
     g_vk.dmabuf_import = have.features.sparseBinding && g_vk.qsparse &&
                          has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                          has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-    if (g_vk.dmabuf_import && g_vk.props.vendorID == 0x8086 && g_vk.host_import && !dmabuf_force) {
-        g_vk.dmabuf_import = false;
-        LOG("[vk] guest heap as dma-bufs: not on an Intel GPU (not kept coherent with the CPU there): host-pointer import\n");
-    }
     if (g_vk.dmabuf_import) {
         ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
@@ -448,6 +446,51 @@ static void create_device(void) {
         b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;
     }
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
+    // Each feature asked for above, held against what the GPU offers: vkCreateDevice refuses the whole device for one
+    // it lacks (issue #24: Adreno 740 and 830, VK_ERROR_FEATURE_NOT_PRESENT). One the renderer can do without is left
+    // off and named in the log; one it can't is named in the FATAL. LARECOMP_VK_HIDE_FEATURES=<name>,<name> (test):
+    // those count as not offered.
+    {
+        const struct { const char *name; VkBool32 *want; VkBool32 have; bool required, asked; } feat[] = {
+            {"dynamicRendering", &f13.dynamicRendering, have13.dynamicRendering, true, true},
+            {"synchronization2", &f13.synchronization2, have13.synchronization2, true, true},
+            {"shaderDemoteToHelperInvocation", &f13.shaderDemoteToHelperInvocation, have13.shaderDemoteToHelperInvocation, true, true},
+            {"shaderTerminateInvocation", &f13.shaderTerminateInvocation, have13.shaderTerminateInvocation, false, true},
+            {"maintenance4", &f13.maintenance4, have13.maintenance4, false, true},
+            {"timelineSemaphore", &f12.timelineSemaphore, have12.timelineSemaphore, true, true},
+            {"shaderInt8", &f12.shaderInt8, have12.shaderInt8, false, true},
+            {"samplerMirrorClampToEdge", &f12.samplerMirrorClampToEdge, have12.samplerMirrorClampToEdge, false, true},
+            {"uniformAndStorageBuffer8BitAccess", &f12.uniformAndStorageBuffer8BitAccess, have12.uniformAndStorageBuffer8BitAccess, false, true},
+            {"storageBuffer8BitAccess", &f12.storageBuffer8BitAccess, have12.storageBuffer8BitAccess, false, true},
+            {"scalarBlockLayout", &f12.scalarBlockLayout, have12.scalarBlockLayout, false, true},
+            {"storageBuffer16BitAccess", &f11.storageBuffer16BitAccess, have11.storageBuffer16BitAccess, false, true},
+            {"customBorderColors", &cbc.customBorderColors, have_cbc.customBorderColors, false, g_vk.custom_border},
+            {"customBorderColorWithoutFormat", &cbc.customBorderColorWithoutFormat, have_cbc.customBorderColorWithoutFormat, false, g_vk.custom_border},
+            {"vertexAttributeInstanceRateDivisor", &div.vertexAttributeInstanceRateDivisor, have_div.vertexAttributeInstanceRateDivisor, false, g_vk.divisor},
+            {"deviceFault", &ff.deviceFault, have_fault.deviceFault, false, g_fault_ext},
+        };
+        const char *hide = getenv("LARECOMP_VK_HIDE_FEATURES");
+        char off[512] = "", missing[512] = "";
+        for (size_t i = 0; i < sizeof feat / sizeof *feat; i++) {
+            size_t ln = strlen(feat[i].name);
+            bool hidden = false;
+            for (const char *p = hide; p && (p = strstr(p, feat[i].name)); p += ln)
+                hidden |= (p == hide || p[-1] == ',') && (p[ln] == ',' || !p[ln]);
+            if (!feat[i].asked || !*feat[i].want || (feat[i].have && !hidden)) continue;
+            *feat[i].want = VK_FALSE;
+            char *list = feat[i].required ? missing : off;
+            size_t at = strlen(list);
+            snprintf(list + at, 512 - at, "%s%s", at ? ", " : "", feat[i].name);
+        }
+        // (what the renderer does without them: textures.c - border colors other than black / white drawn transparent
+        // black, mirror-clamp sampling as mirrored repeat; exec.c - instance divisors as without the extension)
+        if (g_vk.custom_border && !(cbc.customBorderColors && cbc.customBorderColorWithoutFormat)) g_vk.custom_border = false;
+        if (g_vk.divisor && !div.vertexAttributeInstanceRateDivisor) g_vk.divisor = false;
+        if (g_fault_ext && !ff.deviceFault) g_fault_ext = false;
+        g_vk.mirror_clamp = f12.samplerMirrorClampToEdge;
+        if (*off) LOG("[vk] features this GPU doesn't offer, left off: %s\n", off);
+        if (*missing) FATAL("this GPU's Vulkan driver lacks features 3DNewWorld needs: %s\n", missing);
+    }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
                                   .queueCount = 1, .pQueuePriorities = &prio};
@@ -595,10 +638,44 @@ static int sc_present_key = -1;
 // answers each present with SUBOPTIMAL (it would rather be handed turned images): not a reason to make a new swapchain.
 static bool sc_turned_by_compositor;
 
+// Android takes the window's surface away while the app is in the background and gives it a new one when it comes back:
+// the Vulkan surface made from the old one is lost (VK_ERROR_SURFACE_LOST_KHR - issue #12: a FATAL in
+// vkGetPhysicalDeviceSurfaceCapabilitiesKHR once a phone came back to 3DNewWorld during the shader pre-load). Then the
+// swapchain and the surface are made again from the window's current one (vk_frame_begin); until there is one, frames
+// are skipped.
+static bool g_surface_lost;
+static bool surface_lost(VkResult r) {
+    if (r != VK_ERROR_SURFACE_LOST_KHR && r != VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) return false;
+    if (!g_surface_lost) LOG("[vk] the window's surface is gone (%d): made again when the window has one\n", r);
+    g_surface_lost = true;
+    return true;
+}
+
+static bool remake_surface(void) {
+    vkDeviceWaitIdle(g_vk.dev);
+    for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
+    g_vk.sc_count = 0;
+    if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL);
+    g_vk.swapchain = VK_NULL_HANDLE;
+    if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);
+    g_vk.surface = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) {
+        g_vk.surface = VK_NULL_HANDLE;
+        return false;  // (no window surface yet: the next frame tries again)
+    }
+    VkBool32 can = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(g_vk.phys, g_vk.qfam, g_vk.surface, &can);
+    LOG("[vk] window surface made again%s\n", can ? "" : " (the queue says it can't present to it)");
+    g_surface_lost = false;
+    return true;
+}
+
 static void create_swapchain(void) {
     sc_present_key = present_key();
     VkSurfaceCapabilitiesKHR caps;
-    VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
+    VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
+    if (surface_lost(cr)) return;
+    VK_CHECK(cr);
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     VkExtent2D ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : (VkExtent2D){(uint32_t)w, (uint32_t)h};
@@ -652,7 +729,12 @@ static void create_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = pre,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
-    VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+    VkResult sr = vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain);
+    if (surface_lost(sr)) {
+        g_vk.swapchain = old;  // (remake_surface destroys it)
+        return;
+    }
+    VK_CHECK(sr);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.sc_format = sf.format;
@@ -718,10 +800,15 @@ bool vk_frame_begin(const float clear[4]) {
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised
+    extern uint64_t renderer_present_count(void);
+    static long long lose_at = -2;  // LARECOMP_SURFACE_LOST_TEST=<frame> (test): the surface counts as lost at that frame
+    if (lose_at == -2) lose_at = getenv("LARECOMP_SURFACE_LOST_TEST") ? atoll(getenv("LARECOMP_SURFACE_LOST_TEST")) : -1;
+    if (lose_at >= 0 && (long long)renderer_present_count() >= lose_at) lose_at = -1, surface_lost(VK_ERROR_SURFACE_LOST_KHR);
+    if (g_surface_lost && !remake_surface()) return false;
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
         present_key() != sc_present_key)
         recreate_swapchain();
-    if (!g_vk.swapchain) return false;
+    if (!g_vk.swapchain || g_surface_lost) return false;
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height);
@@ -734,6 +821,7 @@ bool vk_frame_begin(const float clear[4]) {
         recreate_swapchain();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     }
+    if (surface_lost(r)) return false;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {  // (a sleeping / locked screen: every frame - logged now and then)
         static uint64_t nfail;
         if (nfail++ % 600 < 3) {
@@ -881,7 +969,8 @@ void vk_frame_end(const char *shot_path) {
     uint64_t t_present = SDL_GetTicksNS();
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     g_blocked_ns += SDL_GetTicksNS() - t_present, g_blocked_present_ns += SDL_GetTicksNS() - t_present;
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)) recreate_swapchain();
+    if (!surface_lost(r) && (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !sc_turned_by_compositor)))
+        recreate_swapchain();
     cur_frame.ok = false;
     if (shot_path && hdr) {
         vk_wait_seq(seq);
