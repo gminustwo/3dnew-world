@@ -1,0 +1,1359 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "3DNewWorld",
+  "repo": "gminustwo/3dnew-world",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Super Mario 3D World + Bowser's Fury v1.0.0 or v1.2.2: its .nup package, or the extracted exefs + romfs",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "3dnewworld.exe",
+      "3DNewWorld.AppImage"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}",
+      "--done={data}/3dnewworld.prepared"
+    ],
+    "label": "Setting up Super Mario 3D World + Bowser's Fury",
+    "done": [
+      "{data}/3dnewworld.prepared"
+    ]
+  },
+  "start": {
+    "program": [
+      "3dnewworld.exe",
+      "3DNewWorld.AppImage"
+    ],
+    "args": [
+      "--play",
+      "--done={data}/3dnewworld.prepared"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/3dnewworld.ini",
+          "if": "{install}/3dnewworld.exe"
+        },
+        {
+          "path": "{local}/3dnewworld/3dnewworld.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "group": "Video",
+      "help": "Fills the screen. Also F11 or Alt+Enter in the game.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "group": "Video",
+      "help": "Unlocked: the world fills the window, whatever its shape - an ultrawide screen shows more to the sides, the Steam Deck's 16:10 more above and below - and the HUD goes out to the edges. Original 16:9: the game's own framing, with bars. Online rooms use 16:9.",
+      "choices": [
+        {
+          "label": "Unlocked",
+          "set": {
+            "aspect": "unlocked"
+          }
+        },
+        {
+          "label": "Original 16:9",
+          "set": {
+            "aspect": "original"
+          }
+        }
+      ],
+      "defaults": {
+        "aspect": "unlocked"
+      }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Frame rate",
+      "group": "Video",
+      "help": "The game still runs its own 60 steps a second, so its speed and physics stay the Switch's: the frames in between show the camera and characters partway to the next step. Online rooms run at 60.",
+      "choices": [
+        {
+          "label": "60 (the Switch's)",
+          "set": {
+            "frame_rate": "60"
+          }
+        },
+        {
+          "label": "90",
+          "set": {
+            "frame_rate": "90"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "frame_rate": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "frame_rate": "144"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_rate": "60"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Video",
+      "help": "On (Mailbox): no tearing, the newest whole frame - the best choice for most. On (FIFO): every frame waits its turn, as on the Switch. FIFO Relaxed: a late frame goes out at once (a tear instead of a stutter). Off: a little less input lag, but tearing.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "0",
+            "vsync_mode": "off"
+          }
+        },
+        {
+          "label": "On (Mailbox)",
+          "set": {
+            "vsync": "1",
+            "vsync_mode": "mailbox"
+          }
+        },
+        {
+          "label": "On (FIFO)",
+          "set": {
+            "vsync": "1",
+            "vsync_mode": "fifo"
+          }
+        },
+        {
+          "label": "FIFO Relaxed",
+          "set": {
+            "vsync": "1",
+            "vsync_mode": "fifo_relaxed"
+          }
+        }
+      ],
+      "defaults": {
+        "vsync": "1",
+        "vsync_mode": "mailbox"
+      }
+    },
+    {
+      "id": "show_fps",
+      "label": "Show FPS",
+      "group": "Video",
+      "help": "The frame rate in the top right corner, with what each frame takes on the CPU (RENDER) and the graphics card (GPU).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "show_fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_fps": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "show_fps": "0"
+      }
+    },
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "group": "Video",
+      "help": "How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: as sharp as your GPU keeps at full speed. 1x 1080p is the Switch's own (docked); more than the screen has is scaled down (supersampling). 75% / 50% / 25%: a share of the display, for slower machines.",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "resolution": "25%"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "resolution": "50%"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "resolution": "75%"
+          }
+        },
+        {
+          "label": "Match display",
+          "set": {
+            "resolution": "match"
+          }
+        },
+        {
+          "label": "Dynamic",
+          "set": {
+            "resolution": "dynamic"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "resolution": "720p"
+          }
+        },
+        {
+          "label": "1x 1080p (Switch)",
+          "set": {
+            "resolution": "1080p"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "resolution": "1440p"
+          }
+        },
+        {
+          "label": "1.5x 1620p",
+          "set": {
+            "resolution": "1620p"
+          }
+        },
+        {
+          "label": "2x 4K",
+          "set": {
+            "resolution": "2160p"
+          }
+        },
+        {
+          "label": "3x 3240p",
+          "set": {
+            "resolution": "3240p"
+          }
+        },
+        {
+          "label": "4x 8K",
+          "set": {
+            "resolution": "4320p"
+          }
+        }
+      ],
+      "defaults": {
+        "resolution": "match"
+      }
+    },
+    {
+      "id": "upscaler",
+      "label": "Scaling filter",
+      "group": "Video",
+      "help": "How the image is scaled to the window when the internal resolution isn't the window's. AMD FSR 1: edge-aware upscaling and sharpening. Area: the best for scaling down. AMD FSR 3 / 4 build each frame from several and anti-alias too (FSR 4 on AMD Radeon graphics; where one can't run, the next one down is used).",
+      "choices": [
+        {
+          "label": "Bilinear",
+          "set": {
+            "upscaler": "bilinear"
+          }
+        },
+        {
+          "label": "Nearest neighbor",
+          "set": {
+            "upscaler": "nearest"
+          }
+        },
+        {
+          "label": "Bicubic",
+          "set": {
+            "upscaler": "bicubic"
+          }
+        },
+        {
+          "label": "Gaussian",
+          "set": {
+            "upscaler": "gaussian"
+          }
+        },
+        {
+          "label": "Lanczos",
+          "set": {
+            "upscaler": "lanczos"
+          }
+        },
+        {
+          "label": "Area",
+          "set": {
+            "upscaler": "area"
+          }
+        },
+        {
+          "label": "AMD FSR 1",
+          "set": {
+            "upscaler": "fsr1"
+          }
+        },
+        {
+          "label": "AMD FSR 3",
+          "set": {
+            "upscaler": "fsr3"
+          }
+        },
+        {
+          "label": "AMD FSR 4",
+          "set": {
+            "upscaler": "fsr4"
+          }
+        }
+      ],
+      "defaults": {
+        "upscaler": "fsr1"
+      }
+    },
+    {
+      "id": "fsr_sharpness",
+      "label": "FSR sharpness",
+      "group": "Video",
+      "help": "How much AMD FSR 1 sharpens, in percent: 90 is AMD's own setting.",
+      "slider": {
+        "key": "fsr_sharpness",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "fsr_sharpness": "90"
+      }
+    },
+    {
+      "id": "sharpen_native",
+      "label": "Sharpen at native resolution",
+      "group": "Video",
+      "help": "FSR 1's sharpening also when the image isn't scaled (Match display).",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "sharpen_native": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "sharpen_native": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "sharpen_native": "0"
+      }
+    },
+    {
+      "id": "antialias",
+      "label": "Anti-aliasing",
+      "group": "Video",
+      "help": "Smooths jagged edges. SMAA blends only along edges, so textures stay sharp; FXAA is quicker and softer. Not used while AMD FSR 3 / 4 is on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "antialias": "off"
+          }
+        },
+        {
+          "label": "FXAA",
+          "set": {
+            "antialias": "fxaa"
+          }
+        },
+        {
+          "label": "SMAA",
+          "set": {
+            "antialias": "smaa"
+          }
+        }
+      ],
+      "defaults": {
+        "antialias": "off"
+      }
+    },
+    {
+      "id": "aniso",
+      "label": "Texture filtering",
+      "group": "Video",
+      "help": "Anisotropic filtering: floors and paths seen at a shallow angle stay sharp into the distance.",
+      "choices": [
+        {
+          "label": "Game's own",
+          "set": {
+            "aniso": "0"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "aniso": "2"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "aniso": "4"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "aniso": "8"
+          }
+        },
+        {
+          "label": "16x",
+          "set": {
+            "aniso": "16"
+          }
+        }
+      ],
+      "defaults": {
+        "aniso": "16"
+      }
+    },
+    {
+      "id": "gpu_max_clocks",
+      "label": "Force maximum GPU clocks",
+      "group": "Video",
+      "help": "Keeps the graphics card at its top clocks for steadier frame times. Costs power and heat: leave it off on a laptop or a Steam Deck. Off in online rooms.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gpu_max_clocks": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "gpu_max_clocks": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "gpu_max_clocks": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "hdr",
+      "label": "HDR",
+      "group": "Video",
+      "help": "The bright parts of the picture - sunlight on water, lava, Super Stars - go up to your display's peak. Needs an HDR display with HDR on in the system's display settings.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hdr": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hdr": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "hdr": "0"
+      }
+    },
+    {
+      "id": "hdr_peak_nits",
+      "label": "HDR peak brightness",
+      "group": "Video",
+      "help": "The brightest your display gets, in nits.",
+      "slider": {
+        "key": "hdr_peak_nits",
+        "min": 400,
+        "max": 4000,
+        "step": 50,
+        "format": "%d"
+      },
+      "defaults": {
+        "hdr_peak_nits": "1000"
+      },
+      "advanced": true,
+      "when": {
+        "hdr": "1"
+      }
+    },
+    {
+      "id": "hdr_paper_white_nits",
+      "label": "HDR paper white",
+      "group": "Video",
+      "help": "How bright white is (menus, the HUD), in nits. 200 suits most rooms.",
+      "slider": {
+        "key": "hdr_paper_white_nits",
+        "min": 80,
+        "max": 500,
+        "step": 10,
+        "format": "%d"
+      },
+      "defaults": {
+        "hdr_paper_white_nits": "200"
+      },
+      "advanced": true,
+      "when": {
+        "hdr": "1"
+      }
+    },
+    {
+      "id": "hdr_hud_brightness",
+      "label": "HDR HUD brightness",
+      "group": "Video",
+      "help": "The HUD's brightness as a percent of paper white.",
+      "slider": {
+        "key": "hdr_hud_brightness",
+        "min": 10,
+        "max": 200,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "hdr_hud_brightness": "100"
+      },
+      "advanced": true,
+      "when": {
+        "hdr": "1"
+      }
+    },
+    {
+      "id": "hdr_wide_color",
+      "label": "HDR wide color",
+      "group": "Video",
+      "help": "Richer colors past the ordinary range, in percent (0: the game's own look).",
+      "slider": {
+        "key": "hdr_wide_color",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "hdr_wide_color": "0"
+      },
+      "advanced": true,
+      "when": {
+        "hdr": "1"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Audio",
+      "help": "The game's volume: 1.00 is its own level.",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 2,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "volume": "1.00"
+      }
+    },
+    {
+      "id": "speakers",
+      "label": "Speakers",
+      "group": "Audio",
+      "help": "The game mixes its sound in 5.1. Auto: as your sound output is set up.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "speakers": "auto"
+          }
+        },
+        {
+          "label": "Stereo",
+          "set": {
+            "speakers": "stereo"
+          }
+        },
+        {
+          "label": "5.1 surround",
+          "set": {
+            "speakers": "5.1"
+          }
+        },
+        {
+          "label": "7.1 surround",
+          "set": {
+            "speakers": "7.1"
+          }
+        }
+      ],
+      "defaults": {
+        "speakers": "auto"
+      }
+    },
+    {
+      "id": "reverb",
+      "label": "Room reverb",
+      "group": "Audio",
+      "help": "The game's echo in caves, ruins and big rooms.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "reverb": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "reverb": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "reverb": "1"
+      }
+    },
+    {
+      "id": "rumble",
+      "label": "Rumble",
+      "group": "Controls",
+      "help": "The controller's rumble.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rumble": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rumble": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "rumble_strength",
+      "label": "Rumble strength",
+      "group": "Controls",
+      "help": "1.00 is the game's own strength.",
+      "slider": {
+        "key": "rumble_strength",
+        "min": 0,
+        "max": 2,
+        "step": 0.1,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "rumble_strength": "1.00"
+      },
+      "when": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "hd_rumble",
+      "label": "HD rumble",
+      "group": "Controls",
+      "help": "The game's own rumble as a Switch plays it, on a controller that can: a Switch Pro Controller or a single Joy-Con, or a DualSense connected by USB.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hd_rumble": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hd_rumble": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "hd_rumble": "1"
+      },
+      "when": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "deadzone_left",
+      "label": "Left stick dead zone",
+      "group": "Controls",
+      "help": "A stick inside its dead zone counts as let go. Raise it if Mario drifts with the stick let go.",
+      "slider": {
+        "key": "deadzone_left",
+        "min": 0,
+        "max": 0.3,
+        "step": 0.01,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "deadzone_left": "0.05"
+      }
+    },
+    {
+      "id": "deadzone_right",
+      "label": "Right stick dead zone",
+      "group": "Controls",
+      "help": "A stick inside its dead zone counts as let go. Raise it if the camera drifts with the stick let go.",
+      "slider": {
+        "key": "deadzone_right",
+        "min": 0,
+        "max": 0.3,
+        "step": 0.01,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "deadzone_right": "0.05"
+      }
+    },
+    {
+      "id": "face_buttons",
+      "label": "Face buttons",
+      "group": "Controls",
+      "help": "Labels: in menus the button marked A (Cross) confirms and B (Circle) goes back, while play keeps the game's layout. Nintendo / Xbox: the buttons by their position.",
+      "choices": [
+        {
+          "label": "Labels: A confirms in menus",
+          "set": {
+            "face_buttons": "labels"
+          }
+        },
+        {
+          "label": "Nintendo: A on the right",
+          "set": {
+            "face_buttons": "nintendo"
+          }
+        },
+        {
+          "label": "Xbox: A on the bottom",
+          "set": {
+            "face_buttons": "xbox"
+          }
+        }
+      ],
+      "defaults": {
+        "face_buttons": "labels"
+      }
+    },
+    {
+      "id": "button_icons",
+      "label": "Button icons",
+      "group": "Controls",
+      "help": "The game's button prompts drawn as this controller's. Auto: whatever you used last.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "button_icons": "auto"
+          }
+        },
+        {
+          "label": "Switch",
+          "set": {
+            "button_icons": "switch"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "button_icons": "xbox"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "button_icons": "playstation"
+          }
+        },
+        {
+          "label": "Keyboard & mouse",
+          "set": {
+            "button_icons": "keyboard"
+          }
+        },
+        {
+          "label": "Wii Remote",
+          "set": {
+            "button_icons": "wii"
+          }
+        },
+        {
+          "label": "GameCube",
+          "set": {
+            "button_icons": "gamecube"
+          }
+        }
+      ],
+      "defaults": {
+        "button_icons": "auto"
+      }
+    },
+    {
+      "id": "mouse_camera",
+      "label": "Mouse camera",
+      "group": "Controls",
+      "help": "The mouse turns the camera, as the right stick does.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mouse_camera": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mouse_camera": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "mouse_camera": "0"
+      }
+    },
+    {
+      "id": "mouse_sens",
+      "label": "Mouse left and right speed",
+      "group": "Controls",
+      "help": "1.00 is the default speed.",
+      "slider": {
+        "key": "mouse_sens",
+        "min": 0.1,
+        "max": 5,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "mouse_sens": "1.00"
+      },
+      "when": {
+        "mouse_camera": "1"
+      }
+    },
+    {
+      "id": "mouse_sens_y",
+      "label": "Mouse up and down speed",
+      "group": "Controls",
+      "help": "1.00 is the default speed.",
+      "slider": {
+        "key": "mouse_sens_y",
+        "min": 0.1,
+        "max": 5,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "mouse_sens_y": "1.00"
+      },
+      "when": {
+        "mouse_camera": "1"
+      }
+    },
+    {
+      "id": "mouse_invert_x",
+      "label": "Invert mouse left and right",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mouse_invert_x": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mouse_invert_x": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "mouse_invert_x": "0"
+      },
+      "when": {
+        "mouse_camera": "1"
+      }
+    },
+    {
+      "id": "mouse_invert",
+      "label": "Invert mouse up and down",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "mouse_invert": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "mouse_invert": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "mouse_invert": "0"
+      },
+      "when": {
+        "mouse_camera": "1"
+      }
+    },
+    {
+      "id": "keyboard_only",
+      "label": "Keyboard only",
+      "group": "Controls",
+      "help": "Play with the keyboard alone: W / A / S / D move, the arrows turn the camera, Space jumps; the mouse is left for menus. The keys can be changed in the game's Controls tab.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "keyboard_only": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "keyboard_only": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "keyboard_only": "0"
+      }
+    },
+    {
+      "id": "key_turn_ease",
+      "label": "Keyboard turn ease-in",
+      "group": "Controls",
+      "help": "How long, in seconds, the turning keys take to reach full speed (0: at once).",
+      "slider": {
+        "key": "key_turn_ease",
+        "min": 0,
+        "max": 0.5,
+        "step": 0.05,
+        "format": "%.2f"
+      },
+      "defaults": {
+        "key_turn_ease": "0.20"
+      },
+      "when": {
+        "keyboard_only": "1"
+      }
+    },
+    {
+      "id": "fov_scale",
+      "label": "Field of view",
+      "group": "Gameplay",
+      "help": "How much the camera takes in, in percent of the game's own view. Online rooms use the game's own.",
+      "slider": {
+        "key": "fov_scale",
+        "min": 70,
+        "max": 150,
+        "step": 5,
+        "format": "%d"
+      },
+      "defaults": {
+        "fov_scale": "100"
+      }
+    },
+    {
+      "id": "gyro",
+      "label": "Gyro",
+      "group": "Gameplay",
+      "help": "Your controller's gyro is the game's motion sensor: R shows the touch cursor and touches with it, and the cursor follows where you point the controller.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "gyro": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "gyro": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "gyro": "1"
+      }
+    },
+    {
+      "id": "stick_pointer",
+      "label": "Stick pointer",
+      "group": "Gameplay",
+      "help": "Hold R and the left stick moves the touch cursor; it touches where you stop it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "stick_pointer": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "stick_pointer": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "stick_pointer": "1"
+      },
+      "when": {
+        "gyro": "1"
+      }
+    },
+    {
+      "id": "stick_pointer_speed",
+      "label": "Stick pointer speed",
+      "group": "Gameplay",
+      "help": "How fast the left stick moves the touch cursor at full tilt.",
+      "slider": {
+        "key": "stick_pointer_speed",
+        "min": 10,
+        "max": 240,
+        "step": 5,
+        "format": "%g"
+      },
+      "defaults": {
+        "stick_pointer_speed": "60"
+      },
+      "when": {
+        "gyro": "1",
+        "stick_pointer": "1"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "group": "Gameplay",
+      "help": "The game's text language. Applies the next time the game starts.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "language": "auto"
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "language": "ja"
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "language": "en-US"
+          }
+        },
+        {
+          "label": "Spanish",
+          "set": {
+            "language": "es"
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "language": "fr"
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "language": "de"
+          }
+        },
+        {
+          "label": "Italian",
+          "set": {
+            "language": "it"
+          }
+        },
+        {
+          "label": "Dutch",
+          "set": {
+            "language": "nl"
+          }
+        },
+        {
+          "label": "Korean",
+          "set": {
+            "language": "ko"
+          }
+        },
+        {
+          "label": "Chinese (Simplified)",
+          "set": {
+            "language": "zh-CN"
+          }
+        },
+        {
+          "label": "Chinese (Traditional)",
+          "set": {
+            "language": "zh-Hant"
+          }
+        }
+      ],
+      "defaults": {
+        "language": "auto"
+      }
+    },
+    {
+      "id": "discord_status",
+      "label": "Discord status",
+      "group": "Gameplay",
+      "help": "Your Discord profile shows that you're playing and where.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "discord_status": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "discord_status": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "discord_status": "1"
+      }
+    },
+    {
+      "id": "wiiu_physics",
+      "label": "Wii U movement and physics",
+      "group": "Cheats",
+      "help": "Mario and friends run, jump and fall as in the Wii U original (the Switch version made them faster). Off in online rooms.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "wiiu_physics": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "wiiu_physics": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "wiiu_physics": "0"
+      }
+    },
+    {
+      "id": "analog_360",
+      "label": "360-degree movement",
+      "group": "Cheats",
+      "help": "The left stick moves the character in any direction, not pulled onto the nearest of eight. Off in online rooms.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "analog_360": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "analog_360": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "analog_360": "0"
+      }
+    },
+    {
+      "id": "texture_mods",
+      "label": "Texture mods",
+      "group": "Mods",
+      "help": "Draws image files from the mods folder in place of the game's own textures (packs made for 3DNewWorld). From the next start.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "texture_mods": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "texture_mods": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_mods": "1"
+      }
+    },
+    {
+      "id": "dump_textures",
+      "label": "Dump textures",
+      "group": "Mods",
+      "help": "For making texture mods: every texture the game loads is saved to dump/textures as a PNG. Loading is slower while it's on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "dump_textures": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "dump_textures": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "dump_textures": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "check_updates",
+      "label": "Check for 3DNewWorld updates",
+      "group": "Updates",
+      "help": "The start screen looks for a newer release when 3DNewWorld starts.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "check_updates": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "check_updates": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "check_updates": "1"
+      }
+    }
+  ],
+  "saves": [
+    "{install}/save",
+    "{local}/3dnewworld/save"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/save",
+        "if": "{install}/3dnewworld.exe"
+      },
+      {
+        "path": "{local}/3dnewworld/save"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{install}",
+        "if": "{install}/3dnewworld.exe"
+      },
+      {
+        "path": "{local}/3dnewworld"
+      }
+    ],
+    "data": [
+      {
+        "path": "{install}",
+        "if": "{install}/3dnewworld.exe"
+      },
+      {
+        "path": "{local}/3dnewworld"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Save folder",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Log folder",
+      "help": "3dnewworld.log holds the latest run, 3dnewworld.previous.log the one before.",
+      "open": "logs"
+    },
+    {
+      "id": "cache",
+      "label": "Shader cache",
+      "help": "Shaders and pipelines the game has built. Clearing it only helps if graphics look wrong after an update; they are built again on the next start.",
+      "clear": "data/cache"
+    }
+  ],
+  "looks": {
+    "graphics": "vulkan"
+  }
+}
