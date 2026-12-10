@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""RecompLauncher profile (recomplauncher.json) contracts and optional runtime smoke tests; never require game content.
+
+python tools/test_recomplauncher.py [--schema <published schema>] [--exe <3dnewworld or the dev build>]
+    [--parser <tools/test_launcher_cli.c built with runtime/launcher_cli.c>]
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "recomplauncher.json"
+SCHEMA = EXE = PARSER = None
+
+
+def load_manifest():
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_one_file_starts_windows_and_linux(self):
+        m = load_manifest()
+        self.assertEqual(m["repo"], "gminustwo/3dnew-world")
+        # The exe is tried first; the AppImage name is rebound by the launcher to the downloaded file. (3dworldrecomp.exe
+        # beside it is the rename's bridge: runtime/gamelib.c links the game code to whichever of the two runs.)
+        self.assertEqual(m["start"]["program"], ["3dnewworld.exe", "3DNewWorld.AppImage"])
+        self.assertEqual(m["prepare"]["program"], m["start"]["program"])
+
+    def test_done_is_the_file_the_game_writes(self):
+        # --prepare writes the file --done names once the game is ready, and --play removes it when the game isn't set
+        # up any more; prepare.done must name that same file (in the launcher's {data}: the game's own files are in a
+        # different place on Windows and Linux, and prepare.done takes one list for both).
+        m = load_manifest()
+        done = m["prepare"]["done"]
+        self.assertEqual(len(done), 1)
+        self.assertTrue(done[0].startswith("{data}/"))
+        self.assertIn("--done=" + done[0], m["prepare"]["args"])
+        self.assertIn("--done=" + done[0], m["start"]["args"])
+
+    def test_no_prepare_timeout(self):
+        self.assertNotIn("timeout", load_manifest()["prepare"])
+
+    def test_both_game_versions_reach_the_setup(self):
+        # 3DNewWorld plays v1.0.0 and v1.2.2 (runtime/gamever.c); the schema's nup_build_id takes one build, so the
+        # input has no check and the setup step refuses another copy itself ("wrong-input game ...": launcher.mm).
+        text = (ROOT / "runtime/gamever.c").read_text()
+        self.assertIn('"1.0.0"', text)
+        self.assertIn('"1.2.2"', text)
+        self.assertNotIn("check", load_manifest()["inputs"][0])
+        self.assertIn('"wrong-input game "', (ROOT / "runtime/ui/launcher.mm").read_text())
+
+    def test_matches_the_schema(self):
+        if not SCHEMA: self.skipTest("pass --schema to validate against the published schema")
+        import jsonschema
+        jsonschema.Draft7Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(load_manifest())
+
+    def test_only_a_package_or_extracted_folder_no_keys(self):
+        # The extracted folders, or a .nup package (the same files packed, nothing encrypted: runtime/nup.c)
+        m = load_manifest()
+        self.assertEqual(len(m["inputs"]), 1)
+        self.assertEqual(m["inputs"][0]["formats"], [{"type": "file", "extensions": ["nup"]}, {"type": "folder"}])
+        self.assertFalse(any(i.get("role") == "key" for i in m["inputs"]))
+        text = json.dumps(m).lower()
+        for word in ("prod.keys", "title.keys", "prod-keys", "--keys", "nsp", "xci"):
+            self.assertNotIn(word, text)
+
+    def test_data_roots_match_the_game(self):
+        # runtime/paths.c: next to the exe on Windows, ~/.local/share/3dnewworld on Linux. No --data-root is passed,
+        # so the game picks the same folder the launcher reads.
+        m = load_manifest()
+        self.assertFalse(any("--data-root" in a for a in m["start"]["args"] + m["prepare"]["args"]))
+        self.assertEqual(m["saves"], ["{install}/save", "{local}/3dnewworld/save"])
+        files = m["config"][0]["file"]
+        self.assertEqual(files[0], {"path": "{install}/3dnewworld.ini", "if": "{install}/3dnewworld.exe"})
+        self.assertEqual(files[-1], {"path": "{local}/3dnewworld/3dnewworld.ini"})
+        for name in ("saves", "logs", "data"):
+            places = m["folders"][name]
+            self.assertEqual(places[0]["if"], "{install}/3dnewworld.exe")
+            self.assertNotIn("if", places[-1])
+
+    def test_options_match_real_ini_keys(self):
+        text = (ROOT / "runtime/settings.c").read_text()
+        runtime_keys = set(re.findall(r'put\(o, "([a-z_][a-z_0-9]*) = ', text))
+        # Some are written in the same format string after a newline.
+        runtime_keys.update(re.findall(r'\\n([a-z_][a-z_0-9]*) = ', text))
+        m = load_manifest()
+        ids = [s["id"] for s in m["settings"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for s in m["settings"]:
+            if s.get("in") == "args": continue
+            keys = {s["slider"]["key"]} if "slider" in s else {k for c in s["choices"] for k in c["set"]}
+            keys |= set(s.get("defaults", {})) | set(s.get("when", {}))
+            self.assertTrue(keys <= runtime_keys, (s["id"], keys - runtime_keys))
+            if "slider" in s:
+                self.assertLess(s["slider"]["min"], s["slider"]["max"])
+                self.assertGreater(s["slider"]["step"], 0)
+                self.assertNotIn("%%", s["slider"]["format"])  # (the format writes the ini's value: a plain number)
+        self.assertTrue({g["id"] for g in m.get("groups", [])} <= {s.get("group") for s in m["settings"]})
+
+
+@unittest.skipUnless(EXE, "pass --exe to run native headless smoke tests")
+class RuntimeTests(unittest.TestCase):
+    def run_cli(self, *args):
+        with tempfile.TemporaryDirectory(prefix="3dnw setup α ") as d:
+            root = Path(d)
+            data = root / "data"
+            data.mkdir()
+            save = data / "save/save_0"
+            save.mkdir(parents=True)
+            sentinel = save / "keep.bin"
+            sentinel.write_bytes(b"existing synthetic save")
+            env = os.environ.copy()
+            env.update(LARECOMP_DATA_ROOT=str(data), LARECOMP_SAVE_DIR=str(data / "save"),
+                       APPIMAGE_EXTRACT_AND_RUN="1", SDL_VIDEODRIVER="invalid-driver", SDL_AUDIODRIVER="invalid-driver")
+            for key in ("DISPLAY", "WAYLAND_DISPLAY", "LARECOMP_LAUNCHER_SETUP", "LARECOMP_LAUNCHER_EXTRACT"):
+                env.pop(key, None)
+            source = root / "game files β"
+            source.mkdir()
+            if "package-only" in args:  # a game package, which isn't read: refused as unusable
+                (source / "synthetic.nsp").write_bytes(bytes(512))
+                args = ()
+            if "wrong-version" in args:
+                (source / "exefs").mkdir()
+                (source / "romfs/StageData").mkdir(parents=True)
+                (source / "exefs/main").write_bytes(bytes(128))
+                (source / "exefs/main.npdm").write_bytes(b"fixture")
+                args = ()
+            r = subprocess.run([str(EXE), "--prepare", "--game=" + str(source), *args], cwd=root,
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(sentinel.read_bytes(), b"existing synthetic save")
+            # setup never attempts a window (the [env] line names SDL_VIDEODRIVER: not a window's message)
+            self.assertNotIn("video", "".join(l for l in r.stderr.lower().splitlines(True) if not l.startswith("[env]")))
+            lines = r.stdout.splitlines()
+            progress = [line for line in lines if line.startswith("progress ")]
+            self.assertTrue(progress, r.stderr)
+            values = [float(line.split(" ", 2)[1]) for line in progress]
+            self.assertEqual(values, sorted(values))
+            self.assertTrue(all(0 <= x < 1 for x in values))
+            self.assertTrue(lines[-1].startswith("wrong-input game "), lines[-1])  # (RecompLauncher asks for another copy)
+            log = data / "3dnewworld-setup.log"
+            self.assertTrue(log.is_file())
+            self.assertFalse((data / ".3dworldrecomp-setup-source").exists())
+            return lines[-1] + "\n" + log.read_text(encoding="utf-8", errors="replace")
+
+    def test_empty_folder_fails_without_window_or_save_changes(self):
+        self.assertIn("No game files", self.run_cli())
+
+    def test_wrong_game_version_fails_without_window(self):
+        self.assertIn("Wrong version", self.run_cli("wrong-version"))
+
+    def test_folder_of_packages_is_refused(self):
+        self.assertIn("can't be used", self.run_cli("package-only"))
+
+    def test_package_file_and_key_options_are_refused(self):
+        with tempfile.TemporaryDirectory(prefix="3dnw package ") as d:
+            package = Path(d) / "synthetic.nsp"
+            package.write_bytes(bytes(512))
+            for args in (["--prepare", "--game=" + str(package)], ["--prepare", "--game=" + d, "--keys=" + str(package)]):
+                r = subprocess.run([str(EXE), *args], capture_output=True, text=True, timeout=15)
+                self.assertEqual(r.returncode, 2, args)
+
+    def test_help_without_display(self):
+        r = subprocess.run([str(EXE), "--help"], capture_output=True, text=True, timeout=15)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("keys", r.stdout.lower())
+        self.assertIn("--done", r.stdout)
+
+
+class ParserTests(unittest.TestCase):
+    def test_native_parser(self):
+        if not PARSER: self.skipTest("pass --parser to run compiled parser tests")
+        with tempfile.TemporaryDirectory(prefix="3dnw args α ") as d:
+            subprocess.run([str(PARSER), d], check=True)
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--schema", type=Path)
+    args.add_argument("--exe", type=lambda s: Path(s).resolve())
+    args.add_argument("--parser", type=lambda s: Path(s).resolve())
+    o, remaining = args.parse_known_args()
+    SCHEMA, EXE, PARSER = o.schema, o.exe, o.parser
+    # unittest decorators are evaluated before CLI arguments are parsed.
+    if EXE:
+        RuntimeTests.__unittest_skip__ = False
+    unittest.main(argv=[os.sys.argv[0], *remaining])

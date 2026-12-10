@@ -5,6 +5,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 bool app_headless;
 
@@ -37,9 +40,9 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
         else if (!strcmp(a, "--preload-shaders")) o->preload = true;
         else if (!strcmp(a, "--help") || !strcmp(a, "-h")) o->help = true;
         else {
-            static const char *const names[] = {"--game", "--data-root"};
-            char *paths[] = {o->game, o->data_root};
-            for (int k = 0; k < 2; k++) {
+            static const char *const names[] = {"--game", "--data-root", "--done"};
+            char *paths[] = {o->game, o->data_root, o->done};
+            for (int k = 0; k < 3; k++) {
                 size_t n = strlen(names[k]);
                 if (!strncmp(a, names[k], n) && (a[n] == '=' || !a[n])) {
                     value = a[n] == '=' ? a + n + 1 : i + 1 < argc ? argv[++i] : NULL;
@@ -60,6 +63,10 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
         fprintf(stderr, "Use --prepare --game=<folder>.\n");
         return 2;
     }
+    if (o->done[0] && !o->prepare && !o->play) {
+        fprintf(stderr, "--done goes with --prepare or --play.\n");
+        return 2;
+    }
     struct stat st;
     size_t gl = strlen(o->game);  // (a folder, or a .nup game file: runtime/nup.h)
     bool nup = gl > 4 && !strcasecmp(o->game + gl - 4, ".nup");
@@ -68,6 +75,30 @@ int app_cli_parse(int argc, char **argv, PrimeLaunchOptions *o) {
         return 2;
     }
     return 0;
+}
+
+bool app_cli_mark_done(const char *path, bool ready, const char *version) {
+    if (!path || !*path) return true;
+    if (!ready) { remove(path); return true; }
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *s = strrchr(dir, '/');
+#ifdef _WIN32
+    char *b = strrchr(dir, '\\');
+    if (b > s) s = b;
+#endif
+    if (s && s > dir) {  // (the folder's own folder exists: the launcher's {data} is made before the step starts)
+        *s = 0;
+#ifdef _WIN32
+        _mkdir(dir);
+#else
+        mkdir(dir, 0755);
+#endif
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fprintf(f, "3DNewWorld %s: Super Mario 3D World + Bowser's Fury is set up.\n", version ? version : "") > 0;
+    return fclose(f) == 0 && ok;
 }
 
 void app_cli_help(void) {
@@ -79,5 +110,7 @@ void app_cli_help(void) {
          "  --play               Start the prepared game directly (once its shaders are built).\n"
          "  --preload-shaders    The same as --play.\n"
          "  --data-root=<path>    Use this data folder for setup, settings and saves.\n"
+         "  --done=<file>        With --prepare: write this file once the game is ready. With --play: remove it\n"
+         "                       when the game isn't set up any more (a launcher's sign to set it up again).\n"
          "  --help               Show this help.\n");
 }

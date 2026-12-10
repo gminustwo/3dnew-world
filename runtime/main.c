@@ -262,10 +262,18 @@ int main(int argc, char **argv) {
     if (options.prepare) {
         if (!freopen("3dnewworld-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);
-        return app_prepare(options.game);
+        int r = app_prepare(options.game);
+        if (r == 0 && !app_cli_mark_done(options.done, true, rt_version())) {
+            fprintf(stderr, "[setup] can't write %s (--done)\n", options.done);
+            return 1;
+        }
+        return r;
     }
     savesync_start();  // (save_server.json in the data root: the save is checked with the player's save server)
-    if (options.play && !app_game_ready(root)) skip_launcher = false;
+    if (options.play && !app_game_ready(root)) {
+        skip_launcher = false;
+        app_cli_mark_done(options.done, false, NULL);  // (RecompLauncher sets the game up again next time)
+    }
     {   // (known from here: the start screen reads game files too - the shader list, runtime/nvn/vulkan/exec.c)
         char romfs[1024];
         snprintf(romfs, sizeof romfs, "%s/romfs", root);

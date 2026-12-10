@@ -194,7 +194,9 @@ static void set_job(const std::string &s, bool failed = false, const std::string
 // detail: which files, after the hint
 enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING, FAIL_BUILD, FAIL_NO_EXEFS, FAIL_NO_ROMFS,
        FAIL_COUNT };
+static int g_fail_kind;  // (the last set_failure's: app_prepare tells RecompLauncher a wrong copy apart)
 static void set_failure(int k, const std::string &detail = "") {
+    g_fail_kind = k;
     static const char *const head[] = {"", "No game files found in that folder", "Those files can't be used",
                                        "Setup didn't finish", "Wrong version of the game", "Game files incomplete",
                                        "The game code didn't build", "Found the romfs, but no exefs",
@@ -571,6 +573,7 @@ extern "C" int app_prepare(const char *source) {
     g_root = "extracted";
     g_src = source ? source : "";
     g_job_failed = false;
+    g_fail_kind = 0;
     g_job.clear();
     g_job_hint.clear();
     remove_package_setup();
@@ -614,7 +617,15 @@ extern "C" int app_prepare(const char *source) {
         }
         if (!busy) {
             pthread_join(worker, NULL);
-            if (failed) fprintf(stderr, "[setup] %s: %s\n", job.c_str(), hint.c_str());
+            if (failed) {
+                fprintf(stderr, "[setup] %s: %s\n", job.c_str(), hint.c_str());
+                // the reason, last (RecompLauncher shows a failed step's last lines); a copy that can't be this game's
+                // as "wrong-input game", so its Easy Setup asks for another (docs/recomplauncher.md)
+                bool wrong = g_fail_kind == FAIL_NOT_FOUND || g_fail_kind == FAIL_UNUSABLE || g_fail_kind == FAIL_VERSION ||
+                             g_fail_kind == FAIL_MISSING || g_fail_kind == FAIL_NO_EXEFS || g_fail_kind == FAIL_NO_ROMFS;
+                printf("%s%s. %s\n", wrong ? "wrong-input game " : "", job.c_str(), hint.c_str());
+                fflush(stdout);
+            }
             if (failed || !app_game_ready(g_root.c_str()) || !note_setup_source()) return 1;
             const char *ini = getenv("LARECOMP_SETTINGS");
             if (!ini || !*ini) ini = "3dnewworld.ini";

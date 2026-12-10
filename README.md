@@ -171,6 +171,13 @@ keep working, including ones to `3dworldrecomp.exe` from before the rename - and
 needs the game code built again, the start screen does that from the game files already there. The check only asks
 GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates).
 
+### RecompLauncher
+
+Releases include a setup, settings and save profile for RecompLauncher: [`recomplauncher.json`](recomplauncher.json), a
+plain file at the root of this repository. RecompLauncher then sets the game up from your own copy, shows 3DNewWorld's
+settings on the game's page and backs up the `save` folder. See [docs/recomplauncher.md](docs/recomplauncher.md) for
+what it needs and the setup command. Linux keeps its standalone AppImage.
+
 ### Starting from a launcher (Playnite, Steam, ...)
 
 Two arguments start 3DNewWorld without its start screen, for a game launcher's shortcut (Playnite: the game's
