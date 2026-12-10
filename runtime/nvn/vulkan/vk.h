@@ -39,6 +39,7 @@ typedef struct {
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
     bool custom_border, divisor, host_import;
+    bool mirror_clamp;  // VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE (samplerMirrorClampToEdge; else mirrored repeat)
     bool depth_clamp;   // depthClamp (nvnCommandBufferSetDepthClamp: pipelines with depthClampEnable)
     bool qsparse;       // the queue binds sparse memory (VK_QUEUE_SPARSE_BINDING_BIT)
     bool dmabuf_import;  // the guest heap as dma-bufs in a sparse buffer (exec.c gmem_import_dmabuf)

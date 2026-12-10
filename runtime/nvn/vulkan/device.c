@@ -296,6 +296,14 @@ static void create_device(void) {
 #ifdef VK_KHR_portability_subset
     if (portability) port.pNext = have12.pNext, have12.pNext = &port;
 #endif
+    // (the extensions' features: an extension can be offered without all of them - Adreno's custom border colors want
+    // the image's format, issue #24)
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT have_cbc = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT have_div = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT};
+    VkPhysicalDeviceFaultFeaturesEXT have_fault = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (g_vk.custom_border) have_cbc.pNext = have12.pNext, have12.pNext = &have_cbc;
+    if (g_vk.divisor) have_div.pNext = have12.pNext, have12.pNext = &have_div;
+    if (fault) have_fault.pNext = have12.pNext, have12.pNext = &have_fault;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
     // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c).
     // Not on Intel's GPUs while the host-pointer import is there: issue #22 (Meteor Lake, i915) drew the game's text
@@ -448,6 +456,51 @@ static void create_device(void) {
         b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;
     }
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
+    // Each feature asked for above, held against what the GPU offers: vkCreateDevice refuses the whole device for one
+    // it lacks (issue #24: Adreno 740 and 830, VK_ERROR_FEATURE_NOT_PRESENT). One the renderer can do without is left
+    // off and named in the log; one it can't is named in the FATAL. LARECOMP_VK_HIDE_FEATURES=<name>,<name> (test):
+    // those count as not offered.
+    {
+        const struct { const char *name; VkBool32 *want; VkBool32 have; bool required, asked; } feat[] = {
+            {"dynamicRendering", &f13.dynamicRendering, have13.dynamicRendering, true, true},
+            {"synchronization2", &f13.synchronization2, have13.synchronization2, true, true},
+            {"shaderDemoteToHelperInvocation", &f13.shaderDemoteToHelperInvocation, have13.shaderDemoteToHelperInvocation, true, true},
+            {"shaderTerminateInvocation", &f13.shaderTerminateInvocation, have13.shaderTerminateInvocation, false, true},
+            {"maintenance4", &f13.maintenance4, have13.maintenance4, false, true},
+            {"timelineSemaphore", &f12.timelineSemaphore, have12.timelineSemaphore, true, true},
+            {"shaderInt8", &f12.shaderInt8, have12.shaderInt8, false, true},
+            {"samplerMirrorClampToEdge", &f12.samplerMirrorClampToEdge, have12.samplerMirrorClampToEdge, false, true},
+            {"uniformAndStorageBuffer8BitAccess", &f12.uniformAndStorageBuffer8BitAccess, have12.uniformAndStorageBuffer8BitAccess, false, true},
+            {"storageBuffer8BitAccess", &f12.storageBuffer8BitAccess, have12.storageBuffer8BitAccess, false, true},
+            {"scalarBlockLayout", &f12.scalarBlockLayout, have12.scalarBlockLayout, false, true},
+            {"storageBuffer16BitAccess", &f11.storageBuffer16BitAccess, have11.storageBuffer16BitAccess, false, true},
+            {"customBorderColors", &cbc.customBorderColors, have_cbc.customBorderColors, false, g_vk.custom_border},
+            {"customBorderColorWithoutFormat", &cbc.customBorderColorWithoutFormat, have_cbc.customBorderColorWithoutFormat, false, g_vk.custom_border},
+            {"vertexAttributeInstanceRateDivisor", &div.vertexAttributeInstanceRateDivisor, have_div.vertexAttributeInstanceRateDivisor, false, g_vk.divisor},
+            {"deviceFault", &ff.deviceFault, have_fault.deviceFault, false, g_fault_ext},
+        };
+        const char *hide = getenv("LARECOMP_VK_HIDE_FEATURES");
+        char off[512] = "", missing[512] = "";
+        for (size_t i = 0; i < sizeof feat / sizeof *feat; i++) {
+            size_t ln = strlen(feat[i].name);
+            bool hidden = false;
+            for (const char *p = hide; p && (p = strstr(p, feat[i].name)); p += ln)
+                hidden |= (p == hide || p[-1] == ',') && (p[ln] == ',' || !p[ln]);
+            if (!feat[i].asked || !*feat[i].want || (feat[i].have && !hidden)) continue;
+            *feat[i].want = VK_FALSE;
+            char *list = feat[i].required ? missing : off;
+            size_t at = strlen(list);
+            snprintf(list + at, 512 - at, "%s%s", at ? ", " : "", feat[i].name);
+        }
+        // (what the renderer does without them: textures.c - border colors other than black / white drawn transparent
+        // black, mirror-clamp sampling as mirrored repeat; exec.c - instance divisors as without the extension)
+        if (g_vk.custom_border && !(cbc.customBorderColors && cbc.customBorderColorWithoutFormat)) g_vk.custom_border = false;
+        if (g_vk.divisor && !div.vertexAttributeInstanceRateDivisor) g_vk.divisor = false;
+        if (g_fault_ext && !ff.deviceFault) g_fault_ext = false;
+        g_vk.mirror_clamp = f12.samplerMirrorClampToEdge;
+        if (*off) LOG("[vk] features this GPU doesn't offer, left off: %s\n", off);
+        if (*missing) FATAL("this GPU's Vulkan driver lacks features 3DNewWorld needs: %s\n", missing);
+    }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
                                   .queueCount = 1, .pQueuePriorities = &prio};
