@@ -17,6 +17,7 @@
 
 #include "../paths.h"
 #include "../platform.h"
+#include "../log.h"
 #include "posix.h"
 
 static mach_timebase_info_data_t tb;
@@ -90,9 +91,11 @@ bool plat_exe_path(char *buf, size_t size) {
 }
 
 void plat_exec(char *const argv[]) {
-    if (argv) { execv(argv[0], argv); return; }
+    log_handover();  // (the new program goes on in this session's log: runtime/log.c)
+    if (argv) { execv(argv[0], argv); log_resume(); return; }
     char path[4096];
     if (plat_exe_path(path, sizeof path)) execv(path, *_NSGetArgv());
+    log_resume();
 }
 
 void plat_print_backtrace(void) {

@@ -1317,11 +1317,11 @@
     ],
     "logs": [
       {
-        "path": "{install}",
+        "path": "{install}/logs",
         "if": "{install}/3dnewworld.exe"
       },
       {
-        "path": "{local}/3dnewworld"
+        "path": "{local}/3dnewworld/logs"
       }
     ],
     "data": [
@@ -1343,7 +1343,7 @@
     {
       "id": "logs",
       "label": "Log folder",
-      "help": "3dnewworld.log holds the latest run, 3dnewworld.previous.log the one before.",
+      "help": "One log for each start, named by its date and time; the newest 10 are kept.",
       "open": "logs"
     },
     {

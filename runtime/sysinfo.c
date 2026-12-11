@@ -10,6 +10,7 @@
 #include "platform.h"
 #include "rt.h"
 #include "sysinfo.h"
+#include "log.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -89,7 +90,7 @@ static int jex(JNIEnv *env) {
 }
 
 // ApplicationExitInfo (Android 11+) for this app's last process: why it ended. Logged here, and added to the end of
-// 3dnewworld.previous.log when it is that session's (its time at or after the log's last write), so the log a
+// the session before's log when it is that session's (its time at or after the log's last write), so the log a
 // player attaches says it.
 static void last_exit(void) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -140,11 +141,8 @@ static void last_exit(void) {
              r >= 0 && r < (int)(sizeof why / sizeof *why) ? why[r] : "reason ?", sig, d, kb / 1048576.0,
              im <= 100 ? "in the foreground" : im <= 230 ? "visible" : "in the background");
     LOG("[last session] %s", line);
-    const char *lp = plat_log_path();  // (.../3dnewworld.log -> .../3dnewworld.previous.log)
-    size_t n = lp ? strlen(lp) : 0;
-    if (n < 4 || strcmp(lp + n - 4, ".log")) goto out;
-    char prev[1100];
-    snprintf(prev, sizeof prev, "%.*s.previous.log", (int)(n - 4), lp);
+    char prev[1100];  // (the session before's log: runtime/log.c)
+    if (!log_previous(prev, sizeof prev)) goto out;
     struct stat sb;
     if (stat(prev, &sb) || (long long)sb.st_mtime > ts / 1000 + 5) goto out;  // (an older session's: not that log's)
     FILE *f = fopen(prev, "a");

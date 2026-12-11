@@ -22,6 +22,7 @@
 #include "../dlss.h"
 #include "../fsr.h"
 #include "../renderer.h"
+#include "../../log.h"
 
 VkG g_vk;
 static SDL_Window *window;
@@ -1156,7 +1157,7 @@ void backend_present(NvnTexture *t) {
         g_shot_async = false;
         if (player) { extern void menu_screenshot_saved(void); menu_screenshot_saved(); }  // ("Screenshot saved")
         vk_astc_gpu_check_run();  // (LARECOMP_ASTC_CHECK)
-        if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { fflush(stderr); _exit(0); }
+        if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { log_finish("test: the shot was taken"); _exit(0); }
     } else {
         renderer_submit();
     }
@@ -1242,7 +1243,7 @@ void backend_present(NvnTexture *t) {
                  (unsigned long long)total_frames);
         renderer_save_texture_tex(b, path);
         // a series (SCREENSHOT_FROM) runs on until LARECOMP_WINDOW_SHOT exits
-        if (getenv("LARECOMP_EXIT_AFTER_SHOT") && !shot_from) { fflush(stderr); _exit(0); }
+        if (getenv("LARECOMP_EXIT_AFTER_SHOT") && !shot_from) { log_finish("test: the shot was taken"); _exit(0); }
     }
     double now = SDL_GetTicks() / 1000.0;
     static double fps_iv = -1, prev_present, max_gap;
@@ -1281,6 +1282,7 @@ static void quick_exit_handler(void) {
         vk_preload_exit();
     }
     if (trace) LOG("[vk] exit: terminating\n");
+    log_finish(NULL);  // (the [exit] line, every line in the file: runtime/log.c)
     fflush(stdout);
     fflush(stderr);
     plat_terminate();
@@ -1446,6 +1448,7 @@ int ui_run(void) {
         if (got) do {
             if (e.type == SDL_EVENT_QUIT) {
                 LOG("window closed\n");
+                log_exit_reason("the window was closed");
                 exit(0);
             }
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED)

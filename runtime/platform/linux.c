@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "../platform.h"
+#include "../log.h"
 #include "../launcher_cli.h"
 #include "posix.h"
 
@@ -298,10 +299,12 @@ void plat_exec(char *const argv[]) {
     (void)argv;  // (an app's process is forked from the zygote: there is no command line to start again)
     return;
 #endif
-    if (argv) { execv(argv[0], argv); return; }
+    log_handover();  // (the new program goes on in this session's log: runtime/log.c)
+    if (argv) { execv(argv[0], argv); log_resume(); return; }
     char path[4096];
     char **av = self_argv();
     if (av && plat_exe_path(path, sizeof path)) execv(path, av);
+    log_resume();
 }
 
 // ---- diagnostics

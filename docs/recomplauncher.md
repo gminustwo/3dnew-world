@@ -71,9 +71,10 @@ These tests don't prove a real setup, a launch, controllers or save sync: those 
 - The settings of the F1 menu on the game's page and in Big Picture, grouped (Video, Audio, Controls, Gameplay, Cheats,
   Mods, Updates). The HDR sliders, the GPU clocks and texture dumping are under Show Advanced Options.
 - Save backups and cloud saves for the `save` folder.
-- The log folder, so a crash report carries the newest `3dnewworld.log`, and buttons to open the save and log folders
-  and to clear the shader cache (`cache/`; it's built again on the next start). On Windows the game writes
-  `3dnewworld.log` even though the launcher gives it a file for its output (`RECOMPLAUNCHER` is set).
+- The log folder (`logs/`), so a crash report carries the newest log, and buttons to open the save and log folders
+  and to clear the shader cache (`cache/`; it's built again on the next start). The game writes its log (one for
+  each start, named by its date and time) even though the launcher gives it a file for its output, which gets the
+  same lines.
 - Looks (ReShade filters) are told the game draws with Vulkan.
 
 To change something, edit `recomplauncher.json` and run `python tools/test_recomplauncher.py --schema <schema>`. A new

@@ -5,8 +5,8 @@
 // them of the replies, and they can add screenshots to it. The sign-in is kept in memory only, until 3DNewWorld
 // closes: nothing of it is written anywhere (the log doesn't name the account either).
 //
-// A report always carries its log, so a bug report sent from here can't come without one: the log chosen (this run's
-// 3dnewworld.log or the run before's 3dnewworld.previous.log) goes up first, as a secret gist on the player's
+// A report always carries its log, so a bug report sent from here can't come without one: the log chosen (this run's,
+// or one of the runs before's: logs/3dnewworld_<date>_<time>.log) goes up first, as a secret gist on the player's
 // account, and only then the issue, laid out as the Bug report form lays one out, linking it (the repository's log
 // triage reads it from there: tools/log_triage.py). If the issue can't be made, the gist is deleted again. In the log
 // sent, the home folder is written ~ (%USERPROFILE% on Windows), so the account's name on this computer isn't in it.
@@ -20,6 +20,7 @@
 // SM3DW_GITHUB_CLIENT_ID overrides it. Tests: SM3DW_REPORT_REPO=<owner>/<repo> sends to another repository.
 #include "gamever.h"
 #include "report.h"
+#include "log.h"
 
 #include <SDL3/SDL.h>
 #include <pthread.h>
@@ -414,35 +415,13 @@ void report_sent_done(void) {
 }
 
 // ------------------------------------------------------------------ the logs
-int report_logs(ReportLog out[2]) {
-    const char *cur = plat_log_path();
-    char dir[1024];
-    if (cur && *cur) {
-        snprintf(dir, sizeof dir, "%s", cur);
-        char *s = strrchr(dir, '/'), *b = strrchr(dir, '\\');
-        if (b > s) s = b;
-        if (s) *s = 0;
-    } else {  // (what this run prints goes elsewhere: the logs of earlier runs, where they're written)
-#ifdef _WIN32
-        if (!plat_exe_path(dir, sizeof dir)) return 0;
-        char *s = strrchr(dir, '\\'), *f = strrchr(dir, '/');
-        if (f > s) s = f;
-        if (s) *s = 0;
-#else
-        snprintf(dir, sizeof dir, "%s", rt_data_root());
-#endif
-    }
-    static const char *const names[2] = {"3dnewworld.log", "3dnewworld.previous.log"};
-    int n = 0;
-    for (int i = 0; i < 2; i++) {
-        ReportLog *l = &out[n];
-        snprintf(l->path, sizeof l->path, "%s/%s", dir, names[i]);
-        struct stat st;
-        if (stat(l->path, &st) != 0 || st.st_size <= 0) continue;
-        snprintf(l->name, sizeof l->name, "%s", names[i]);
-        l->this_run = i == 0 && cur && *cur;
-        l->size = st.st_size, l->modified = st.st_mtime;
-        n++;
+int report_logs(ReportLog out[REPORT_LOGS]) {
+    LogFile f[REPORT_LOGS];
+    int n = log_files(f, REPORT_LOGS);
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i].path, sizeof out[i].path, "%s", f[i].path);
+        snprintf(out[i].name, sizeof out[i].name, "%s", f[i].name);
+        out[i].this_run = f[i].this_run, out[i].size = f[i].size, out[i].modified = f[i].modified;
     }
     return n;
 }
@@ -639,8 +618,8 @@ static void *send_thread(void *arg) {
     str_cat(&body, f->setup[0] ? f->setup : "_No response_");
     str_printf(&body, "\n\n### Screenshots, video or a capture\n\n_No response_\n\n### Before you send it\n\n"
                "- [X] I'm playing my own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch, version 1.0.0 or 1.2.2\n"
-               "- [X] The log I attached is from the run where the problem happened, not from a later start of "
-               "3DNewWorld (if I started it again since, I attached 3dnewworld.previous.log)\n"
+               "- [X] The log I attached is from the run where the problem happened (its file is named by that run's "
+               "date and time), not from a later start of 3DNewWorld\n"
                "- [%c] I looked at the open issues, and this one isn't there yet\n\n"
                "<sub>Sent from 3DNewWorld's Report a bug tab.</sub>\n", f->checked_issues ? 'X' : ' ');
     Str issue = {0};

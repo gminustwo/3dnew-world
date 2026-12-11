@@ -76,8 +76,8 @@ On a device with USB debugging on, or in the emulator:
 
 installs the APK, copies the game code library and the game files (`exefs`, `romfs`: about 7 GB the first time) into
 the app's folder on the shared storage (`/sdcard/Android/data/io.github.sm3dwrecomp/files`, the data root: saves,
-settings and `3dnewworld.log` live there too), starts the game, and after a minute saves `3dnewworld.log` and
-`logcat.txt` next to the script. The game folder defaults to this checkout's `private/game`, else the macOS / Linux
+settings and the logs in `logs/` live there too), starts the game, and after a minute saves the session's log as
+`3dnewworld.log` and `logcat.txt` next to the script. The game folder defaults to this checkout's `private/game`, else the macOS / Linux
 version's own `extracted/`.
 
 ## The emulator on an Apple Silicon Mac

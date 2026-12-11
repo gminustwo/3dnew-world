@@ -58,8 +58,8 @@ void plat_init(void);                                // first thing in main()
 bool plat_exe_path(char *buf, size_t size);
 void plat_exec(char *const argv[]);  // replace the process (NULL = same command line); returns only on failure
 void plat_terminate(void);  // end the process now, skipping DLL teardown (exit status 0)
-// The log file this run writes (3dnewworld.log; the run before's is 3dnewworld.previous.log beside it), or "" when
-// what it prints goes elsewhere (a terminal, a pipe, a file of a script's)
+// The log file this session writes (logs/3dnewworld_<date>_<time>.log in the data folder: runtime/log.c), or "" when
+// it writes none (its folder couldn't be written)
 const char *plat_log_path(void);
 
 // Child processes (seed generator, game-file extraction). stdout + stderr go to log_path (NULL = /dev/null).

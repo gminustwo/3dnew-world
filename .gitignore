@@ -40,3 +40,4 @@ nextendo_account.json.tmp
 # save sync (runtime/savesync.h): this device's token for the save server, and what it last synced
 save_server.json
 /save-sync/
+/logs/

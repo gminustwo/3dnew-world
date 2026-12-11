@@ -149,7 +149,7 @@ GENARCH  ?= -march=x86-64-v3  # AVX2 + FMA for the lifted FP/SIMD code (simd.h);
 GENFLAGS += -D_FILE_OFFSET_BITS=64 $(GENARCH)
 LDFLAGS  := -fuse-ld=lld -Wl,--stack,16777216 $(if $(DEPS),-L$(DEPS)/lib) -lSDL3 -lavformat -lavcodec -lavutil -lswscale \
             -lvulkan-1 -lwinmm -lole32 -lshell32 -lcomdlg32 -luuid -lshaderc_shared -lcfgmgr32 -lws2_32 \
-            $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (log -> 3dnewworld.log)
+            $(if $(RELEASE),-Wl$(comma)--subsystem$(comma)windows)  # release: no console window (the log: logs/)
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 BACKEND_OBJ += $(B)/rt/platform/windows_rc.o  # the .exe's icon (Explorer, taskbar)
@@ -255,6 +255,15 @@ $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/shader_list.inc
 $(B)/rt/nvn/inflate.o: $(wildcard third_party/miniz/*.h) third_party/miniz/miniz_tinfl.c
 # the QR encoder (Project Nayuki's, third_party/qrcodegen) in qrcode.c: the Nextendo phone sign-in's code
 $(B)/rt/qrcode.o: third_party/qrcodegen/qrcodegen.c third_party/qrcodegen/qrcodegen.h
+# the build's commit in the log's [start] line (runtime/log.c), a "+" after it when runtime/ has changes not committed;
+# log.o is built again when it changes
+BUILD_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD -- runtime 2>/dev/null || echo +)
+$(B)/rt/log.o: RTFLAGS += -DRT_BUILD_COMMIT='"$(BUILD_COMMIT)"'
+$(B)/rt/log.o: $(B)/inc/build_commit.txt
+$(B)/inc/build_commit.txt: build-commit-check
+	@mkdir -p $(dir $@); [ "$$(cat $@ 2>/dev/null)" = "$(BUILD_COMMIT)" ] || echo "$(BUILD_COMMIT)" > $@
+.PHONY: build-commit-check
+build-commit-check:
 
 $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
 	@mkdir -p $(dir $@)
@@ -337,7 +346,7 @@ dmg: app
 # tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the exe's import library)
 # and the DLLs they load (runs without MSYS2). No game code. The exe is a release build in $(WIN_B):
 # linked against the LGPL FFmpeg from `make deps-windows` (MSYS2's is a GPLv3 build) and without a console window
-# (RELEASE=1: the log goes to 3dnewworld.log next to the exe, fatal errors show a message box). Its DLLs are looked up
+# (RELEASE=1: no console window - the log is in logs/ next to the exe -, fatal errors show a message box). Its DLLs are looked up
 # with build/deps-win/bin first (the FFmpeg DLL names are the same as MSYS2's GPL ones). vulkan-1.dll is left
 # out: every Vulkan driver installs the loader in System32. Saves and game files go next to the exe at run time.
 # The zip's exe is stripped (strip -s: no DWARF or COFF symbol table - 12 MB down to 3 MB, and no data appended after
