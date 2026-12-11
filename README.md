@@ -23,8 +23,9 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 > **Bug reports:**
 >
 > Use the **Bug report** form on [Issues](https://github.com/gminustwo/3dnew-world/issues/new/choose) and attach the
-> log of the run where the problem happened: `3dnewworld.log`, or `3dnewworld.previous.log` if you've started
-> 3DNewWorld again since (`3dworldrecomp.log` / `3dworldrecomp.previous.log` in v1.3.0 and earlier). [Reporting a problem](#reporting-a-problem) says where it is on each platform.
+> log of the run where the problem happened: each start writes a new one in the `logs` folder, named by its date and
+> time (`3dnewworld_2026-12-10_19-30-05.log`). [Reporting a problem](#reporting-a-problem) says where it is on each
+> platform.
 
 ## Features
 
@@ -159,11 +160,11 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
 first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
 something looks wrong, please report it on the [Issues page](https://github.com/gminustwo/3dnew-world/issues) with
-`3dnewworld.log`. It is in the same folder as
-`extracted`, `Android/data/io.github.sm3dwrecomp/files`, which the phone's own file manager usually hides: connect
-the phone to the computer with USB (File transfer) as in step 3 and copy it from there (or `adb pull
-/sdcard/Android/data/io.github.sm3dwrecomp/files/3dnewworld.log`). The next start renames it to
-`3dnewworld.previous.log` and the one after that loses it, so copy it before opening the app again. More in
+its log: the newest file in `logs`, in the same folder as `extracted`, `Android/data/io.github.sm3dwrecomp/files`,
+which the phone's own file manager usually hides: connect the phone to the computer with USB (File transfer) as in
+step 3 and copy it from there (or `adb pull /sdcard/Android/data/io.github.sm3dwrecomp/files/logs`). Each start writes
+a new log named by its date and time and keeps the newest 10, so the one of the problem is still there after you open
+the app again. More in
 [docs/android.md](docs/android.md).
 
 ### Updating
@@ -298,23 +299,24 @@ have at hand:
   or 1.2.2, under the start screen's status). A newer version may already fix it: the start screen offers it.
 - **What happened and where**: the world and course (or the menu, map, cutscene or start screen), the moment, whether
   it happens every time, and how to get there.
-- **The log (required)**: a bug report needs the log of the run where the problem happened. 3DNewWorld writes it to
-  `3dnewworld.log`, and each start renames the last one to `3dnewworld.previous.log` and begins a new one. So if
-  you started 3DNewWorld again after the problem, attach `3dnewworld.previous.log`; after a second start the log
-  of the problem is gone, so copy it somewhere before you play again. Drag it into the issue. Both are in
-  3DNewWorld's folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder /
-  Show in Finder):
-  - Windows: next to `3dnewworld.exe`
-  - Linux and Steam Deck: `~/.local/share/3dnewworld`
+- **The log (required)**: a bug report needs the log of the run where the problem happened. Each start of
+  3DNewWorld writes a new log in the `logs` folder, named by the date and time it started
+  (`3dnewworld_2026-12-10_19-30-05.log`), and keeps the newest 10, so starting it again doesn't overwrite the one you
+  need: attach the one from the run with the problem. Drag it into the issue. The `logs` folder is in 3DNewWorld's
+  folder (on the start screen, **Settings > Prelaunch > Game files**: Show in Explorer / Open folder / Show in
+  Finder):
+  - Windows: `logs` next to `3dnewworld.exe`
+  - Linux and Steam Deck: `~/.local/share/3dnewworld/logs`
 
-  (Before v1.3.1, when it was called 3DWorldRecomp: `3dworldrecomp.log` and `3dworldrecomp.previous.log`, next to
-  `3dworldrecomp.exe`, and `~/.local/share/3dworldrecomp` on Linux.)
-  - macOS: `~/Library/Application Support/io.github.sm3dwrecomp`
-  - Android: `Android/data/io.github.sm3dwrecomp/files`
+  - macOS: `~/Library/Application Support/io.github.sm3dwrecomp/logs`
+  - Android: `Android/data/io.github.sm3dwrecomp/files/logs`
+
+  Before v1.3.4 there was one log, `3dnewworld.log` (`3dnewworld.previous.log` for the run before; `3dworldrecomp.log`
+  before v1.3.1), in that folder itself: v1.3.4 moves those into `logs` the first time it starts.
 
   It notes your build, your PC and graphics card, your settings and what you change, each course you load, the frame
-  rate, and how the run ended. Nothing leaves your PC unless you attach it; it shows the folders 3DNewWorld uses,
-  which can include your user name.
+  rate, and how the run ended, each line with the time. Nothing leaves your PC unless you attach it, and your home
+  folder is written as `~` (`%USERPROFILE%` on Windows), so your user name isn't in it.
 - **Your setup**: the controller (and whether you start 3DNewWorld through Steam or another launcher), your display,
   aspect ratio and frame rate, mods or a texture pack, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it

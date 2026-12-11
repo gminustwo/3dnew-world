@@ -4,3 +4,4 @@
 #pragma once
 
 void sysinfo_log(void);
+void sysinfo_memory(double *proc_gb, double *free_gb);  // (this process's memory, the system's free memory; GB)

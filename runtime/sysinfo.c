@@ -10,9 +10,11 @@
 #include "platform.h"
 #include "rt.h"
 #include "sysinfo.h"
+#include "log.h"
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <psapi.h>
 #elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
@@ -88,7 +90,7 @@ static int jex(JNIEnv *env) {
 }
 
 // ApplicationExitInfo (Android 11+) for this app's last process: why it ended. Logged here, and added to the end of
-// 3dnewworld.previous.log when it is that session's (its time at or after the log's last write), so the log a
+// the session before's log when it is that session's (its time at or after the log's last write), so the log a
 // player attaches says it.
 static void last_exit(void) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -139,11 +141,8 @@ static void last_exit(void) {
              r >= 0 && r < (int)(sizeof why / sizeof *why) ? why[r] : "reason ?", sig, d, kb / 1048576.0,
              im <= 100 ? "in the foreground" : im <= 230 ? "visible" : "in the background");
     LOG("[last session] %s", line);
-    const char *lp = plat_log_path();  // (.../3dnewworld.log -> .../3dnewworld.previous.log)
-    size_t n = lp ? strlen(lp) : 0;
-    if (n < 4 || strcmp(lp + n - 4, ".log")) goto out;
-    char prev[1100];
-    snprintf(prev, sizeof prev, "%.*s.previous.log", (int)(n - 4), lp);
+    char prev[1100];  // (the session before's log: runtime/log.c)
+    if (!log_previous(prev, sizeof prev)) goto out;
     struct stat sb;
     if (stat(prev, &sb) || (long long)sb.st_mtime > ts / 1000 + 5) goto out;  // (an older session's: not that log's)
     FILE *f = fopen(prev, "a");
@@ -153,6 +152,31 @@ out:
     (*env)->PopLocalFrame(env, NULL);
 }
 #endif
+
+// This process's memory in use and the system's free memory, in GB (0 where unknown): for progress lines that must
+// show whether memory ran out (issue #35: a phone's shader pre-load ended by a kill signal at 98%, twice)
+void sysinfo_memory(double *proc_gb, double *free_gb) {
+    *proc_gb = *free_gb = 0;
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pm = {.cb = sizeof pm};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm)) *proc_gb = pm.WorkingSetSize / 1073741824.0;
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    if (GlobalMemoryStatusEx(&ms)) *free_gb = ms.ullAvailPhys / 1073741824.0;
+#elif defined(__APPLE__)
+    mach_task_basic_info_data_t ti;
+    mach_msg_type_number_t cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&ti, &cnt) == KERN_SUCCESS)
+        *proc_gb = ti.resident_size / 1073741824.0;
+    vm_statistics64_data_t vs;
+    cnt = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vs, &cnt) == KERN_SUCCESS)
+        *free_gb = (double)(vs.free_count + vs.inactive_count) * vm_page_size / 1073741824.0;
+#else
+    char v[64];
+    if (file_value("/proc/self/status", "VmRSS", v, sizeof v)) *proc_gb = strtod(v, NULL) / 1048576.0;  // (kB)
+    *free_gb = meminfo_gb("MemAvailable");
+#endif
+}
 
 // The environment variables that change what runs: 3DNewWorld's own switches and the graphics drivers' (Mesa, Intel,
 // RADV, the Vulkan loader). A report's log then shows whether a variable the player was asked to set reached the game

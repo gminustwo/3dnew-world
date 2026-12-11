@@ -22,6 +22,7 @@
 #include "../dlss.h"
 #include "../fsr.h"
 #include "../renderer.h"
+#include "../../log.h"
 
 VkG g_vk;
 static SDL_Window *window;
@@ -319,10 +320,22 @@ static void create_device(void) {
     if (g_vk.divisor) have_div.pNext = have12.pNext, have12.pNext = &have_div;
     if (fault) have_fault.pNext = have12.pNext, have12.pNext = &have_fault;
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
-    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c)
+    // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c).
+    // Not on Intel's GPUs while the host-pointer import is there: issue #22 (Meteor Lake, i915) drew the game's text
+    // garbled and its particles as huge haze, as if draws read vertex data from before the CPU's writes reached memory -
+    // most likely i915 mapping an imported dma-buf without snooping the CPU's caches (a GPU that shares no last-level
+    // cache with the CPU), where its host-pointer imports (userptr) are snooped. The reporter's v1.3.3 test confirmed it
+    // (2026-12-10): LARECOMP_VK_NO_DMABUF=1, the same host-pointer import, cleared the text and the haze; turning off the
+    // driver's image compression (INTEL_DEBUG=noccs) didn't. LARECOMP_VK_DMABUF=1 uses dma-bufs anyway.
+    static int dmabuf_force = -1;
+    if (dmabuf_force < 0) dmabuf_force = getenv("LARECOMP_VK_DMABUF") != NULL;
     g_vk.dmabuf_import = have.features.sparseBinding && g_vk.qsparse &&
                          has_ext(ep, ne, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                          has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    if (g_vk.dmabuf_import && g_vk.props.vendorID == 0x8086 && g_vk.host_import && !dmabuf_force) {
+        g_vk.dmabuf_import = false;
+        LOG("[vk] guest heap as dma-bufs: not on an Intel GPU (not kept coherent with the CPU there): host-pointer import\n");
+    }
     if (g_vk.dmabuf_import) {
         ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
@@ -1144,7 +1157,7 @@ void backend_present(NvnTexture *t) {
         g_shot_async = false;
         if (player) { extern void menu_screenshot_saved(void); menu_screenshot_saved(); }  // ("Screenshot saved")
         vk_astc_gpu_check_run();  // (LARECOMP_ASTC_CHECK)
-        if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { fflush(stderr); _exit(0); }
+        if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) { log_finish("test: the shot was taken"); _exit(0); }
     } else {
         renderer_submit();
     }
@@ -1230,7 +1243,7 @@ void backend_present(NvnTexture *t) {
                  (unsigned long long)total_frames);
         renderer_save_texture_tex(b, path);
         // a series (SCREENSHOT_FROM) runs on until LARECOMP_WINDOW_SHOT exits
-        if (getenv("LARECOMP_EXIT_AFTER_SHOT") && !shot_from) { fflush(stderr); _exit(0); }
+        if (getenv("LARECOMP_EXIT_AFTER_SHOT") && !shot_from) { log_finish("test: the shot was taken"); _exit(0); }
     }
     double now = SDL_GetTicks() / 1000.0;
     static double fps_iv = -1, prev_present, max_gap;
@@ -1269,6 +1282,7 @@ static void quick_exit_handler(void) {
         vk_preload_exit();
     }
     if (trace) LOG("[vk] exit: terminating\n");
+    log_finish(NULL);  // (the [exit] line, every line in the file: runtime/log.c)
     fflush(stdout);
     fflush(stderr);
     plat_terminate();
@@ -1434,6 +1448,7 @@ int ui_run(void) {
         if (got) do {
             if (e.type == SDL_EVENT_QUIT) {
                 LOG("window closed\n");
+                log_exit_reason("the window was closed");
                 exit(0);
             }
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED)

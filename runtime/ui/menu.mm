@@ -1410,7 +1410,7 @@ static void tab_report(bool in_game) {
     }
     ReportState rs;
     report_state(&rs);
-    ReportLog logs[2];
+    ReportLog logs[REPORT_LOGS];
     int nlogs = report_logs(logs);
     if (log_sel < 0 || log_sel >= nlogs) log_sel = !in_game && nlogs > 1 ? 1 : 0;  // (the start screen: the run before)
     // the code shown: GitHub's page opens; on the start screen the code goes on the clipboard too, to paste there (SDL's
@@ -1446,21 +1446,21 @@ static void tab_report(bool in_game) {
         if (logs[i].this_run)
             snprintf(label, sizeof label, "This run's log  (%lld KB)", kb);
         else
-            snprintf(label, sizeof label, "%s  (%s, %lld KB)", i == 0 ? "An earlier run's log" : "The run before's log",
+            snprintf(label, sizeof label, "%s  (%s, %lld KB)",
+                     i == (logs[0].this_run ? 1 : 0) ? "The run before's log" : "An earlier run's log",
                      when_text(logs[i].modified).c_str(), kb);
         std::string which = logs[i].this_run ? "the log of the run you're in now"
                                              : "last written " + when_text(logs[i].modified);
         snprintf(desc, sizeof desc, "%s - %s. Send the log of the run where the problem happened: each start of "
-                 "3DNewWorld renames the last log to 3dnewworld.previous.log and begins a new one, so after a crash or "
+                 "3DNewWorld writes a new log, named by its date and time, and keeps the newest 10, so after a crash or "
                  "a freeze it's the run before's. It's sent along with the report, always, with your home folder written "
                  "as ~ in it.", logs[i].name, which.c_str());
         if (opt_radio(label, log_sel == i, desc)) log_sel = i;
     }
     if (!nlogs) {
         opt_disable_next();
-        opt_action("No log found", "", "3DNewWorld writes no log file in this run (it was started from a terminal, or "
-                   "with what it prints sent elsewhere), and there's none from an earlier run. A report can't be sent "
-                   "without one: start 3DNewWorld the usual way, make the problem happen, then report it.");
+        opt_action("No log found", "", "3DNewWorld couldn't write a log in this run (its logs folder can't be written), "
+                   "and there's none from an earlier run. A report can't be sent without one.");
     } else if (opt_action("Open the log", "", "Opens the chosen log, so you can see what's sent.")) {
         open_file(logs[log_sel].path);
     }

@@ -17,55 +17,41 @@
 #include <unistd.h>
 
 #include "../platform.h"
+#include "../log.h"
 #include "../launcher_cli.h"
 #include "posix.h"
 
 // ---- log
-// Started without a terminal (Finder, a desktop, Steam) stdout / stderr go to 3dnewworld.log in the data folder. The
-// folder is chosen as runtime/paths.c does (rt_paths_init runs later): LARECOMP_DATA_ROOT, the starting folder in dev
-// mode (it has extracted/: stderr stays where it goes), else data_dir. The run before stays readable as
-// 3dnewworld.previous.log; processes started by this one (the start screen re-executing itself) append to the same log.
-static char g_log_path[1024];
-const char *plat_log_path(void) { return g_log_path; }
-
+// The session's log (runtime/log.c) goes in logs/ of the data folder, chosen as runtime/paths.c does (rt_paths_init
+// runs later): LARECOMP_DATA_ROOT, the starting folder in dev mode (it has extracted/), else data_dir. Always, also
+// from a terminal (which gets the same lines) - until v1.3.4 a terminal start wrote none (issue #22's tests).
 void posix_log_to_file(const char *data_dir) {
     if (app_headless) return;  // keep the setup progress pipe on every POSIX host
-    if (isatty(STDERR_FILENO)) return;
     char dir[900];
     const char *env = getenv("LARECOMP_DATA_ROOT");
     struct stat st;
-    if (env && *env) snprintf(dir, sizeof dir, "%s", env);
-    else if (stat("extracted", &st) == 0 && S_ISDIR(st.st_mode)) return;
-    else snprintf(dir, sizeof dir, "%s", data_dir);
-    for (char *c = dir + 1; *c; c++)
-        if (*c == '/') { *c = 0; mkdir(dir, 0755); *c = '/'; }
-    mkdir(dir, 0755);
-    snprintf(g_log_path, sizeof g_log_path, "%s/3dnewworld.log", dir);
-    bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
-    if (!append) {
-        char prev[1024], old[1024];
-        snprintf(prev, sizeof prev, "%s/3dnewworld.previous.log", dir);
-        rename(g_log_path, prev);
-        // (3dworldrecomp.log until v1.3.1, when 3DWorldRecomp became 3DNewWorld: the last one of those becomes the
-        // previous log once)
-        snprintf(old, sizeof old, "%s/3dworldrecomp.log", dir);
-        if (rename(old, prev) == 0) {
-            snprintf(old, sizeof old, "%s/3dworldrecomp.previous.log", dir);
-            remove(old);
+    if (env && *env) snprintf(dir, sizeof dir, "%s/logs", env);
+    else if (stat("extracted", &st) == 0 && S_ISDIR(st.st_mode)) snprintf(dir, sizeof dir, "logs");
+    else snprintf(dir, sizeof dir, "%s/logs", data_dir);
+    if (dir[0] != '/') {  // (an absolute path: the working directory changes later - rt_paths_init)
+        char cwd[600];
+        if (getcwd(cwd, sizeof cwd)) {
+            char rel[900];
+            snprintf(rel, sizeof rel, "%s", dir);
+            snprintf(dir, sizeof dir, "%s/%s", cwd, rel);
         }
     }
-    if (!freopen(g_log_path, append ? "a" : "w", stderr)) { g_log_path[0] = 0; return; }
-    dup2(STDERR_FILENO, STDOUT_FILENO);
-    setenv("LASRECOMP_LOG_APPEND", "1", 1);
+    log_start(dir);
 }
 
 // Fatal error without a terminal: the last FATAL / signal line of the log in a message box rather than vanishing
 // (as on Windows).
 void plat_fatal_notice(void) {
-    if (!g_log_path[0]) return;  // (a terminal shows it)
-    fflush(stderr);
+    const char *lp = log_path();
+    if (!lp[0] || log_tee_kind() == 1) return;  // (a terminal shows it)
+    log_crash_sync();
     char text[1200] = "3DNewWorld stopped because of an error.";
-    FILE *f = fopen(g_log_path, "rb");
+    FILE *f = fopen(lp, "rb");
     if (f) {
         static char tail[16384];
         fseek(f, 0, SEEK_END);
@@ -93,7 +79,7 @@ void plat_fatal_notice(void) {
         }
     }
     size_t l = strlen(text);
-    snprintf(text + l, sizeof text - l, "\n\nDetails: %s", g_log_path);
+    snprintf(text + l, sizeof text - l, "\n\nDetails: %s", lp);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "3DNewWorld", text, NULL);
 }
 

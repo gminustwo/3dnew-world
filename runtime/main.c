@@ -15,6 +15,7 @@
 #include "savesync.h"
 #include "settings.h"
 #include "sysinfo.h"
+#include "log.h"
 #include "hle.h"
 #include "kernel.h"
 
@@ -115,7 +116,7 @@ void backend_clear_window(void);      // a black frame while the game is down
 static void reboot_idle(void) {  // (main thread, while guest threads stop) keep the window alive
     SDL_Event e;
     while (SDL_PollEvent(&e))
-        if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); exit(0); }
+        if (e.type == SDL_EVENT_QUIT) { LOG("window closed\n"); log_exit_reason("the window was closed"); exit(0); }
 }
 
 static void teardown(void) {
@@ -239,6 +240,16 @@ int main(int argc, char **argv) {
     const char *arch = "x86-64";
 #endif
     LOG("[version] 3DNewWorld %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
+    log_start_lines();
+    if (getenv("LARECOMP_RESTART_TEST")) {  // (test) the process starts again in its own place once, as after an update
+#ifdef _WIN32
+        _putenv("LARECOMP_RESTART_TEST=");
+#else
+        unsetenv("LARECOMP_RESTART_TEST");
+#endif
+        LOG("[log] (test) starting again in this process's place\n");
+        plat_exec(NULL);
+    }
     sysinfo_log();
 #ifdef __ANDROID__
     if (!g_guest_reserved) {  // (no re-exec here: what took the range, then out)

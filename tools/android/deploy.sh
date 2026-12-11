@@ -9,7 +9,7 @@
 #                                      make PLATFORM=android build/android/build/3dwgame.so
 # The APK: next to this script, else the newest build/android/3DNewWorld-*-android.apk (tools/android/apk.sh).
 # --no-game: the APK and library only (adb push skips unchanged files anyway). --launch: start the app; --log: then
-# follow the runtime's log (3dnewworld.log) and the app's logcat, and save both next to this script.
+# follow the runtime's log (the newest in logs/) and the app's logcat, and save both next to this script.
 # bash 3.2 (macOS) compatible.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -62,7 +62,8 @@ fi
 if [ -n "$LOG" ]; then
     echo "following the log for 60 s (saved as 3dnewworld.log and logcat.txt next to this script)"
     sleep 60
-    "$ADB" shell cat "$ROOT/3dnewworld.log" > "$HERE/3dnewworld.log" 2>/dev/null || true
+    NEWEST=$("$ADB" shell "ls -t $ROOT/logs/3dnewworld_*.log 2>/dev/null | head -1" | tr -d '\r')
+    "$ADB" shell cat "$NEWEST" > "$HERE/3dnewworld.log" 2>/dev/null || true
     "$ADB" logcat -d > "$HERE/logcat.txt" 2>/dev/null || true
     tail -30 "$HERE/3dnewworld.log"
     echo "--- logcat (errors) ---"

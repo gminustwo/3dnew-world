@@ -38,8 +38,8 @@ momentarily black object; later runs use the caches (`cache/` in the data folder
 Needs: a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer, and about 8 GB of free disk space.
 
 Everything the app writes lives in `~/Library/Application Support/io.github.sm3dwrecomp`: game files (`extracted/`),
-the game code library, saves, settings (`3dnewworld.ini`), shader caches. Started from Finder the log is
-`3dnewworld.log` there (the run before is `3dnewworld.previous.log`): attach it to bug reports. "Delete game files"
+the game code library, saves, settings (`3dnewworld.ini`), shader caches, and the logs in `logs/`: one for each
+start, named by its date and time, the newest 10 kept. Attach the one of the run with the problem to bug reports. "Delete game files"
 on the start screen removes the copied game files again. `LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 The renderer is the same Vulkan renderer as on Windows and Linux, on MoltenVK (Vulkan on Metal, bundled), so the

@@ -30,16 +30,17 @@ typedef struct {
     char error[400];         // the last failure, "" if none (stays until the next attempt)
 } ReportState;
 
-// The logs that can be sent: this run's (3dnewworld.log, while 3DNewWorld writes it) and the run before's
-// (3dnewworld.previous.log), those of them that are there
+// The logs that can be sent: this run's, while 3DNewWorld writes it, and the newest of the runs before
+// (logs/3dnewworld_<date>_<time>.log: runtime/log.c), newest first
+#define REPORT_LOGS 4
 typedef struct {
     char path[1024];
-    char name[64];           // "3dnewworld.log"
+    char name[96];           // "3dnewworld_2026-12-10_19-30-05.log"
     bool this_run;           // the log this run writes
     int64_t size;            // bytes
     int64_t modified;        // time(NULL) seconds: when it was last written (the run before's: about when it ended)
 } ReportLog;
-int report_logs(ReportLog out[2]);
+int report_logs(ReportLog out[REPORT_LOGS]);
 
 typedef struct {
     char title[256];

@@ -10,6 +10,7 @@
 #include <io.h>
 
 #include "../platform.h"
+#include "../log.h"
 #include "../launcher_cli.h"
 
 // ---- guest address space
@@ -223,50 +224,18 @@ void plat_thread_perf_core(int role) {
 }
 
 // ---- process
-// Release builds are GUI-subsystem executables (no console window): stdout / stderr go to 3dnewworld.log next to the
-// exe, and a fatal error shows a message box (plat_fatal_notice) instead of vanishing. Processes started by this one
-// (the start screen re-executing itself for the game) append to the same log.
-// Started from RecompLauncher it writes the log too, although the launcher hands it a file for what it prints
-// (issues #93 / #94): the launcher's crash report takes the newest .log in the game's folder, which was then one of
-// the code build's (empty) logs, and its "Log folder" says 3dnewworld.log holds the latest run. A console, a pipe
-// or a file of anyone else's (scripts, tests: `2> file`) keeps what it prints, as before. (A process this one starts
-// again, after an update, inherits the launcher's handle, not the log's: it appends to the log by its name.)
-static char g_log_path[MAX_PATH];
-const char *plat_log_path(void) { return g_log_path; }
-
-static void log_to_file_without_console(void) {
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (err && err != INVALID_HANDLE_VALUE && (!getenv("RECOMPLAUNCHER") || GetFileType(err) == FILE_TYPE_CHAR))
-        return;  // console / pipe / redirected
-    char exe[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, exe, sizeof exe);
-    if (!n || n >= sizeof exe) return;
-    char *slash = strrchr(exe, '\\');
+// Release builds are GUI-subsystem executables (no console window): what they print goes to the session's log in
+// logs/ next to the exe (runtime/log.c), and a fatal error shows a message box (plat_fatal_notice) instead of
+// vanishing. A console, a pipe or a file it was given (scripts, tests: `2> file`; RecompLauncher's capture) gets the
+// same lines too.
+static void log_to_file(void) {
+    char dir[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, dir, sizeof dir);
+    if (!n || n >= sizeof dir - 8) return;
+    char *slash = strrchr(dir, '\\');
     if (slash) slash[1] = 0;
-    snprintf(g_log_path, sizeof g_log_path, "%s3dnewworld.log", exe);
-    bool append = getenv("LASRECOMP_LOG_APPEND") != NULL;
-    if (!append) {  // the run before this one stays readable (started straight from Steam: no .bat rotates it)
-        char prev[MAX_PATH], old[MAX_PATH];
-        snprintf(prev, sizeof prev, "%s3dnewworld.previous.log", exe);
-        MoveFileExA(g_log_path, prev, MOVEFILE_REPLACE_EXISTING);
-        // (3dworldrecomp.log until v1.3.1, when 3DWorldRecomp became 3DNewWorld: the last one of those becomes the
-        // previous log once)
-        snprintf(old, sizeof old, "%s3dworldrecomp.log", exe);
-        if (MoveFileExA(old, prev, MOVEFILE_REPLACE_EXISTING)) {
-            snprintf(old, sizeof old, "%s3dworldrecomp.previous.log", exe);
-            DeleteFileA(old);
-        }
-        // (the log was lasrecomp.log until 2026-10-25: the last one of those becomes the previous log once)
-        snprintf(old, sizeof old, "%slasrecomp.log", exe);
-        if (MoveFileExA(old, prev, MOVEFILE_REPLACE_EXISTING)) {
-            snprintf(old, sizeof old, "%slasrecomp.previous.log", exe);
-            DeleteFileA(old);
-        }
-    }
-    if (!freopen(g_log_path, append ? "ab" : "wb", stderr)) { g_log_path[0] = 0; return; }
-    setvbuf(stderr, NULL, _IONBF, 0);
-    _dup2(_fileno(stderr), _fileno(stdout));
-    _putenv("LASRECOMP_LOG_APPEND=1");
+    strcat(dir, "logs");
+    log_start(dir);
 }
 
 // The recompiled game code is built for x86-64-v3 (Makefile GENARCH: AVX2, FMA, BMI2), or for x86-64-v2 on a CPU
@@ -282,10 +251,12 @@ static void require_cpu(void) {
 
 // Fatal error (rt_fatal_trace): the last FATAL / exception line of the log in a message box, when there is no console.
 void plat_fatal_notice(void) {
-    if (!g_log_path[0]) return;
-    fflush(stderr);
+    // (a console or a test's redirection shows the error; RecompLauncher's capture doesn't: the box then too)
+    const char *lp = log_path();
+    if (!lp[0] || log_tee_kind() == 1 || (log_tee_kind() == 2 && !getenv("RECOMPLAUNCHER"))) return;
+    log_crash_sync();
     char text[1024] = "3DNewWorld stopped because of an error.";
-    FILE *f = fopen(g_log_path, "rb");
+    FILE *f = fopen(lp, "rb");
     if (f) {
         static char tail[16384];
         fseek(f, 0, SEEK_END);
@@ -315,7 +286,7 @@ void plat_fatal_notice(void) {
         }
     }
     size_t l = strlen(text);
-    snprintf(text + l, sizeof text - l, "\n\nDetails: %s", g_log_path);
+    snprintf(text + l, sizeof text - l, "\n\nDetails: %s", lp);
     MessageBoxA(NULL, text, "3DNewWorld", MB_ICONERROR | MB_OK);
 }
 
@@ -371,7 +342,7 @@ static void access_keys_off(void) {
 
 void plat_init(void) {
     if (app_headless) return;  // stdout must remain the launcher's progress pipe; no dialogs
-    log_to_file_without_console();
+    log_to_file();
     require_cpu();
     access_keys_off();
     _fmode = _O_BINARY;  // fopen/open default to binary (the runtime's "r"/"w" files are binary or LF text)
@@ -418,6 +389,7 @@ void plat_exec(char *const argv[]) {
     BOOL ok;
     fflush(stdout);
     fflush(stderr);
+    log_handover();  // (the new process goes on in this session's log: runtime/log.c)
     if (!argv) {
         ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     } else {
@@ -428,7 +400,7 @@ void plat_exec(char *const argv[]) {
         MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, 32768);
         ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     }
-    if (!ok) return;
+    if (!ok) { log_resume(); return; }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     ExitProcess(0);

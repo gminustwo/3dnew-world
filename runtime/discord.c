@@ -409,7 +409,7 @@ const char *discord_status_text(void) {
     switch (g_state) {
     case ST_CONNECTED: return "Shown on your Discord profile now.";
     case ST_LOOKING: return "Discord isn't running on this computer: it's shown once Discord starts.";
-    case ST_REFUSED: return "The Discord app turned 3DNewWorld away (3dnewworld.log has its reason).";
+    case ST_REFUSED: return "The Discord app turned 3DNewWorld away (the log has its reason).";
     case ST_NO_APP_ID: return "Not available in this build.";
     case ST_TEST: return "Off in test runs.";
     default: return "Off.";

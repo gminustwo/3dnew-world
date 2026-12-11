@@ -6,6 +6,7 @@
 
 #include "hle.h"
 #include "kernel.h"
+#include "log.h"
 #ifdef _WIN32
 #include "platform/windows_threads.h"
 #endif
@@ -196,6 +197,10 @@ static void *thread_main(void *arg) {
     KThread *t = arg;
     t_cur = t;
     crash_handler_install();
+    if (getenv("LARECOMP_CRASH_TEST")) {  // (test) the first game thread crashes: the crash report, the log's end
+        LOG("[log] (test) crashing on purpose\n");
+        *(volatile int *)(uintptr_t)16 = 1;
+    }
     rt_set_fpcr(0);
     if (!setjmp(t->unwind)) guest_call(&t->cpu, t->entry);
     pthread_mutex_lock(&g_klock);
@@ -617,7 +622,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         x[1] = 0;
         break;
-    case 0x07: LOG("ExitProcess\n"); exit(0);
+    case 0x07: LOG("ExitProcess\n"); log_exit_reason("the game ended itself"); exit(0);
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
