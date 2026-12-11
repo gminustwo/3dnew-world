@@ -21,6 +21,7 @@
 #include "../renderer.h"
 #include "../inflate.h"
 #include "../../settings.h"
+#include "../../sysinfo.h"
 
 // Global memory as a window onto the heap, placed by gbase (exec.c gmem_info, translate.c maxwell_gmem_window): on
 // macOS, where an import's pinned pages count against what the GPU may use at once, only the game's memory pools.
@@ -971,13 +972,42 @@ static void run_translate(void (*fn)(void *), void *arg) {
     pthread_mutex_unlock(&tjobs_lock);
 }
 
+// ---- the pre-load's work in progress (issue #35: a Retroid Pocket 6 was killed - signal 9 - at 98% of the shader
+// pre-load on every start, as the shipped shader list brings the same shaders back each time). While the pre-load
+// runs, each thread notes what it is translating, compiling or building in its own slot of cache/preload.inflight,
+// handed to the system at once (it keeps what was written when the process is killed). A start that finds the
+// pre-load unfinished (vk_shader_record_init: pre_suspects) names those in the log and leaves them out of every later
+// pre-load (cache/preload.skip): they're built when the game first draws with them. That start's pre-load also runs
+// on fewer threads (pre_died), so less is built at once and the next note names fewer suspects.
+#define PRE_INFLIGHT "cache/preload.inflight"
+#define PRE_SKIP "cache/preload.skip"
+enum { INFL_NONE, INFL_TRANSLATE, INFL_COMPILE, INFL_BUILD };
+typedef struct { uint32_t kind, slot; uint64_t prog, pipe; } InflSlot;  // (prog: its ckey; pipe: Pipe.rh)
+static FILE *infl_file;  // (open while the pre-load runs)
+static pthread_mutex_t infl_lock = PTHREAD_MUTEX_INITIALIZER;
+static int infl_nslots;
+static _Thread_local int infl_slot = -1;
+static bool pre_died;  // this start found the last pre-load unfinished
+static void infl_note(int kind, uint64_t prog, uint64_t pipe) {
+    pthread_mutex_lock(&infl_lock);
+    if (infl_file) {
+        if (infl_slot < 0) infl_slot = infl_nslots++;
+        InflSlot s = {(uint32_t)kind, (uint32_t)infl_slot, prog, pipe};
+        if (infl_slot < 64 && !fseek(infl_file, infl_slot * (long)sizeof s, SEEK_SET) && fwrite(&s, sizeof s, 1, infl_file) == 1)
+            fflush(infl_file);
+    }
+    pthread_mutex_unlock(&infl_lock);
+}
+
 static void workers_start(void) {
     // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them).
     // LARECOMP_COMPILE_THREADS=<n>: that many (tests: a Steam Deck's 4 on a bigger CPU)
     int n = SDL_GetNumLogicalCPUCores() - 4;
     if (n < 4) n = 4;
     if (n > 16) n = 16;
+    if (pre_died) n = 2;
     if (getenv("LARECOMP_COMPILE_THREADS") && atoi(getenv("LARECOMP_COMPILE_THREADS")) > 0) n = atoi(getenv("LARECOMP_COMPILE_THREADS"));
+    LOG("[shader] %d threads compile shaders%s\n", n, pre_died ? " (2 this time: the last pre-load didn't finish)" : "");
     for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
 }
 
@@ -1884,8 +1914,16 @@ static void override_glsl(char **src, uint64_t addr, const char *suffix) {
     LOG("[shader] %s overridden from %s\n", suffix, path);
 }
 
+static void compile_program_(Prog *p);
 static void compile_program(void *arg) {
     Prog *p = arg;
+    if (!p->pre) { compile_program_(p); return; }
+    infl_note(INFL_COMPILE, p->ckey, 0);
+    compile_program_(p);
+    infl_note(INFL_NONE, 0, 0);
+}
+
+static void compile_program_(Prog *p) {
     size_t nv = 0, nf = 0;
     size_t ng = 0;
     bool arrays = false;  // (bindless texture arrays need non-uniform indexing: g_vk.tex_nonuniform)
@@ -2604,6 +2642,7 @@ typedef struct Pipe {
     VkPipeline pipe;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     bool pre;           // a pre-load's (from the shader record: not recorded again)
+    uint64_t rh;        // (a pre-load's) its record's hash: the same in every run (cache/preload.skip)
 } Pipe;
 // (32768: a pre-loaded program brings every pipeline recorded for it, from all sessions - 8192 could fill up)
 #define PIPE_TAB 32768
@@ -2633,8 +2672,23 @@ static VkPrimitiveTopology topo_class_base(uint8_t c) {
     return c == 0 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : c == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 }
 
+// LARECOMP_PRELOAD_KILL_TEST=<n> (test): the process ends at once, as if killed, as the n-th pre-load pipeline build starts
+static atomic_int kill_test;  // (set by preload_thread)
+static void build_pipeline_(Pipe *pp);
 static void build_pipeline(void *arg) {
     Pipe *pp = arg;
+    if (!pp->pre) { build_pipeline_(pp); return; }
+    infl_note(INFL_BUILD, pp->k.prog->ckey, pp->rh);
+    if (atomic_load(&kill_test) > 0 && atomic_fetch_sub(&kill_test, 1) == 1) {
+        LOG("[shader] (test) the process ends here, building pipeline %016llx of program %016llx\n",
+            (unsigned long long)pp->rh, (unsigned long long)pp->k.prog->ckey);
+        _Exit(137);
+    }
+    build_pipeline_(pp);
+    infl_note(INFL_NONE, 0, 0);
+}
+
+static void build_pipeline_(Pipe *pp) {
     PipeKey *k = &pp->k;
     VkPipelineShaderStageCreateInfo stages[3] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = k->prog->vs, .pName = "main"},
@@ -2790,6 +2844,35 @@ static void rec_note(void *ctx, uint32_t type, const uint8_t *p, uint32_t size) 
 
 static bool rec_ready;  // vk_shader_record_init found or made the record
 
+// The last pre-load never finished: what it was working on then (cache/preload.inflight) is named, and left out of
+// every pre-load from now on (cache/preload.skip, read by preload_thread)
+static void pre_suspects(void) {
+    pre_died = true;
+    size_t n = 0;
+    uint8_t *b = read_file(PRE_INFLIGHT, &n);
+    remove(PRE_INFLIGHT);
+    static const char *const doing[] = {"", "translating program", "compiling program", "building a pipeline of program"};
+    int named = 0;
+    FILE *f = NULL;
+    for (size_t i = 0; b && i + sizeof(InflSlot) <= n; i += sizeof(InflSlot)) {
+        InflSlot s;
+        memcpy(&s, b + i, sizeof s);
+        if (s.kind == INFL_NONE || s.kind > INFL_BUILD || !s.prog || (s.kind == INFL_BUILD && !s.pipe)) continue;
+        if (s.kind == INFL_BUILD)
+            LOG("[shader]   it was %s %016llx (pipeline %016llx)\n", doing[s.kind], (unsigned long long)s.prog,
+                (unsigned long long)s.pipe);
+        else LOG("[shader]   it was %s %016llx\n", doing[s.kind], (unsigned long long)s.prog);
+        if (!f) f = fopen(PRE_SKIP, "a");
+        if (f) fprintf(f, "%s %016llx\n", s.kind == INFL_BUILD ? "pipeline" : "program",
+                       (unsigned long long)(s.kind == INFL_BUILD ? s.pipe : s.prog));
+        named++;
+    }
+    if (f) fclose(f);
+    free(b);
+    if (named) LOG("[shader]   those are left out of the pre-load from now on (%s): built when the game first draws with them\n", PRE_SKIP);
+    else LOG("[shader]   it wasn't working on any shader then (or the version that ran it doesn't say)\n");
+}
+
 // At start (ui_window_init): what the record has, its file opened to append to. A cut-off end (the process ended
 // in a write) is dropped, another build's layout starts a new record.
 void vk_shader_record_init(void) {
@@ -2801,6 +2884,7 @@ void vk_shader_record_init(void) {
             REC_BAD_PATH);
         plat_replace_file(REC_PATH, REC_BAD_PATH);
         remove(REC_MARKER);
+        pre_suspects();
     }
     size_t n;
     uint8_t *b = read_file(REC_PATH, &n);
@@ -3214,12 +3298,39 @@ static void shader_list_seed(void) {
 
 void vk_preload_seed_progress(int *done, int *total) { *done = atomic_load(&seed_done), *total = atomic_load(&seed_total); }
 
+// a line every 5% of the pre-load, with the memory in use (issue #35: a phone's pre-load ended by a kill signal at
+// 98%: these say whether memory ran out and how far it got)
+static void pre_progress(int d, int total, uint64_t t0) {
+    static int last;  // (the last 5% step logged)
+    int step = total > 0 ? (int)((int64_t)d * 20 / total) : 0;
+    if (step <= last || step >= 20) return;  // (the end has its own line)
+    last = step;
+    double mem, mem_free;
+    sysinfo_memory(&mem, &mem_free);
+    LOG("[shader] pre-load %d%% (%d of %d) after %.0f s; memory: the game %.2f GB, free %.1f GB\n", step * 5, d, total,
+        (plat_now_ns() - t0) / 1e9, mem, mem_free);
+}
+
 static void *preload_thread(void *arg) {
     (void)arg;
     uint64_t t0 = plat_now_ns();
     FILE *m = fopen(REC_MARKER, "wb");
     if (m) fclose(m);
+    pthread_mutex_lock(&infl_lock);
+    infl_file = fopen(PRE_INFLIGHT, "wb+");
+    pthread_mutex_unlock(&infl_lock);
     atomic_store(&stall_test, getenv("LARECOMP_PRELOAD_STALL_TEST") ? atoi(getenv("LARECOMP_PRELOAD_STALL_TEST")) : 0);
+    atomic_store(&kill_test, getenv("LARECOMP_PRELOAD_KILL_TEST") ? atoi(getenv("LARECOMP_PRELOAD_KILL_TEST")) : 0);
+    U64Set skip_prog = {0}, skip_pipe = {0};  // (cache/preload.skip: what an unfinished pre-load was working on)
+    {
+        FILE *f = fopen(PRE_SKIP, "r");
+        char what[16];
+        unsigned long long key;
+        while (f && fscanf(f, "%15s %llx", what, &key) == 2)
+            if (key) set_add(!strcmp(what, "pipeline") ? &skip_pipe : &skip_prog, key);
+        if (f) fclose(f);
+    }
+    int nskip_prog = 0, nskip_pipe = 0;
     shader_list_seed();  // (the shipped list's programs this player hasn't seen, into the record: built below too)
     PreParse pp = {0};
     pthread_mutex_lock(&rec_lock);  // (the record as it is now: appends wait for the read)
@@ -3236,9 +3347,10 @@ static void *preload_thread(void *arg) {
     int nold = 0;
     for (int i = 0; i < pp.np; i++) {
         PreProg *o = pp.progs[i];
-        bool old = pre_old_tables(&o->in);
+        bool old = pre_old_tables(&o->in), skip = set_has(&skip_prog, o->in.r.ckey);
         nold += old;
-        if (old || pre_lookup(o->in.r.ckey)) {  // (or recorded twice: two processes at once)
+        nskip_prog += skip && !old;
+        if (old || skip || pre_lookup(o->in.r.ckey)) {  // (or recorded twice: two processes at once)
             for (int k = 0; k < 3; k++) free((void *)o->in.code[k]);
             free(o);
             continue;
@@ -3266,28 +3378,40 @@ static void *preload_thread(void *arg) {
         uint64_t h = hash_words(REC_PIPE_SEED, r, sizeof *r);
         if (!o || !pipe_key_sane(&r->k) || set_has(&seen, h ? h : 1)) continue;
         set_add(&seen, h ? h : 1);
+        if (set_has(&skip_pipe, h ? h : 1)) { nskip_pipe++; continue; }
         Pipe *q = calloc(1, sizeof *q);
         memcpy(&q->k, &r->k, sizeof q->k);
         q->k.prog = o->prog;
         q->hash = hash_words(0xcbf29ce484222325ull, &q->k, sizeof q->k);  // (as draw_ hashes its key)
         if (!q->hash) q->hash = 1;
         q->pre = true;
+        q->rh = h ? h : 1;
         if (o->npipes == o->cap) o->pipes = realloc(o->pipes, (o->cap = o->cap ? o->cap * 2 : 8) * sizeof *o->pipes);
         o->pipes[o->npipes++] = q;
         npipes++;
     }
     free(seen.v);
     free(pp.pipes);
+    free(skip_prog.v), free(skip_pipe.v);
+    if (nskip_prog || nskip_pipe)
+        LOG("[shader] pre-load: %d programs and %d pipelines left out (an unfinished pre-load was working on them: %s); "
+            "they're built when the game first draws with them\n", nskip_prog, nskip_pipe, PRE_SKIP);
     atomic_store(&pre_total, pre_n + npipes);
     atomic_store(&pre_published, true);
     LOG("[shader] pre-loading %d programs, %d pipelines\n", pre_n, npipes);
     // translated here one by one (the translator isn't re-entrant), compiled and built on the workers
     for (int i = 0; i < pre_n; i++) {
         Prog *t = pre_all[i]->prog;
+        infl_note(INFL_TRANSLATE, t->ckey, 0);
         translate_program(t);
+        infl_note(INFL_NONE, 0, 0);
         if (atomic_load(&t->state) == 2)  // (translation failed: no compile, its pipelines go too)
             for (int j = 0; j < pre_all[i]->npipes; j++) atomic_store(&pre_all[i]->pipes[j]->state, 2);
-        if (i % 16 == 0) atomic_store(&pre_done, preload_count());
+        if (i % 16 == 0) {
+            int d = preload_count();
+            atomic_store(&pre_done, d);
+            pre_progress(d, pre_n + npipes, t0);
+        }
     }
     uint64_t t1 = plat_now_ns();
     // Waiting for the workers. An item that never finishes doesn't hold the game back (issue #12: a Pixel 10a's Mali
@@ -3299,6 +3423,7 @@ static void *preload_thread(void *arg) {
     uint64_t moved = plat_now_ns();
     while ((d = preload_count()) < pre_n + npipes) {
         atomic_store(&pre_done, d);
+        pre_progress(d, pre_n + npipes, t0);
         if (d != last) last = d, moved = plat_now_ns();
         else if (plat_now_ns() - moved > PRELOAD_STALL_S * 1000000000ull) {
             LOG("[shader] pre-load: no progress for %d s at %d of %d: the game starts without waiting for the rest\n",
@@ -3324,8 +3449,16 @@ static void *preload_thread(void *arg) {
         bad_progs += atomic_load(&pre_all[i]->prog->state) != 1;
         for (int j = 0; j < pre_all[i]->npipes; j++) built += atomic_load(&pre_all[i]->pipes[j]->state) == 1;
     }
-    LOG("[shader] pre-loaded in %.1f s (translated in %.1f s): %d programs (%d failed), %d of %d pipelines built\n",
-        (plat_now_ns() - t0) / 1e9, (t1 - t0) / 1e9, pre_n, bad_progs, built, npipes);
+    double mem, mem_free;
+    sysinfo_memory(&mem, &mem_free);
+    LOG("[shader] pre-loaded in %.1f s (translated in %.1f s): %d programs (%d failed), %d of %d pipelines built; "
+        "memory: the game %.2f GB, free %.1f GB\n",
+        (plat_now_ns() - t0) / 1e9, (t1 - t0) / 1e9, pre_n, bad_progs, built, npipes, mem, mem_free);
+    pthread_mutex_lock(&infl_lock);
+    if (infl_file) fclose(infl_file);
+    infl_file = NULL;
+    pthread_mutex_unlock(&infl_lock);
+    remove(PRE_INFLIGHT);
     remove(REC_MARKER);
     atomic_store(&pre_running, false);
     atomic_store(&vk_save_soon, true);  // (device.c pc_saver: what it built into the pipeline cache's file)
