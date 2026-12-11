@@ -10,7 +10,8 @@
 statically recompiled; its graphics run on Vulkan. It was called **3DWorldRecomp** until v1.3.1: a copy set up before
 then keeps its files, settings and shortcuts and updates in place.
 
-Bug reports and feature requests go on [Issues](https://github.com/gminustwo/3dnew-world/issues).
+Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), feature requests on
+[Discussions](https://github.com/gminustwo/3dnew-world/discussions/categories/feature-requests).
 
 > [!NOTE]
 > **No game files are included.** You need your own copy of Super Mario 3D World + Bowser's Fury for Nintendo Switch,
@@ -290,8 +291,8 @@ report is yours: GitHub tells you of replies, and you can add screenshots there.
 is written as `~` (`%USERPROFILE%` on Windows).
 
 Or open an issue on the [Issues](https://github.com/gminustwo/3dnew-world/issues/new/choose) page and pick **Bug
-report** (or **Feature request** for an idea): the form asks for what helps. Please check the open issues first, and
-report one problem per issue. What to have at hand:
+report**: the form asks for what helps. Please check the open issues first, and report one problem per issue. What to
+have at hand:
 
 - **The version**: in the lower right corner of the start screen, e.g. "Version 1.0.0", and your game's version (1.0.0
   or 1.2.2, under the start screen's status). A newer version may already fix it: the start screen offers it.
@@ -319,6 +320,10 @@ report one problem per issue. What to have at hand:
 - **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it
   saves a capture of that frame in `build/f9_<frame>/` in 3DNewWorld's folder (zip it up).
 - **Your save** can help too: zip up the `save` folder, in the same folder.
+
+Ideas and feature requests go on
+[Discussions > Feature Requests](https://github.com/gminustwo/3dnew-world/discussions/categories/feature-requests)
+instead, where others can upvote them; if someone asked already, upvote theirs.
 
 ## Credits
 
