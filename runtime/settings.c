@@ -187,7 +187,7 @@ void settings_steam_deck_preset(int fps) {
     g_settings.aniso = fps == 30 ? 4 : 2;
     g_settings.sharpen_native = false;
     g_settings.gpu_max_clocks = false;  // (it costs battery for nothing on a handheld)
-    LOG("[settings] Steam Deck preset: %d fps\n", g_settings.frame_rate);
+    LOG("[settings] Steam Deck preset: %s\n", fps == 30 ? "full resolution" : "60 fps (75% resolution, FSR 1)");
 }
 
 const char *settings_language_name(void) {
@@ -214,7 +214,7 @@ void settings_load(void) {
         LOG("[settings] %s renamed to %s\n", earlier[i], SETTINGS_FILE);
         f = fopen(SETTINGS_FILE, "r");
     }
-    if (!f) {  // (a first start: on a Steam Deck its steady 30 fps preset)
+    if (!f) {  // (a first start: on a Steam Deck its full-resolution preset)
         if (settings_on_steam_deck()) settings_steam_deck_preset(30);
         log_settings(true);
         return;
