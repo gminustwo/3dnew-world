@@ -761,18 +761,21 @@ static void tab_display(void) {
     // (No "Pre-load shaders" any more: the pre-load always runs and the game waits for it - runtime/nvn/vulkan/exec.c
     // vk_preload_start; the user, 2026-11-28: "make sure shaders are compiled mandatory for this game")
     // (texture mods: the Mods tab; LAS Recomp's "Remove blur" and "Hide Hero Mode icon" are gone: Link's Awakening only)
-    // Steam Deck presets (settings.c settings_steam_deck_preset; a Deck's first start takes the 30 fps one)
+    // Steam Deck presets (settings.c settings_steam_deck_preset; a Deck's first start takes the full-resolution one).
+    // Both set 60 fps: 3D World steps once a frame, and drops to its own 30 fps mode, at full speed, when frames don't
+    // fit 60 (exec.c frame pacing) - the "steady 30 fps" name promised a frame rate the preset doesn't set.
     opt_section(settings_on_steam_deck() ? "Steam Deck" : "Steam Deck / handhelds");
-    if (opt_button("Preset: steady 30 fps",
-                   "Sets the options above for a Steam Deck (or a similar handheld): 30 fps at full game speed, "
-                   "rendered at the screen's own resolution (1280 x 720 on the Deck), 4x texture filtering, no "
-                   "anti-aliasing. The smoothest choice when 60 isn't steady."))
+    if (opt_button("Preset: full resolution",
+                   "Sets the options above for a Steam Deck (or a similar handheld): rendered at the screen's own "
+                   "resolution (1280 x 720 on the Deck), 4x texture filtering, no anti-aliasing. 60 fps where the "
+                   "handheld keeps up (World 1-1 does on the Deck); where it doesn't, the game switches to its own "
+                   "30 fps mode, at full game speed. The sharpest picture."))
         settings_steam_deck_preset(30);
     if (opt_button("Preset: 60 fps",
                    "Sets the options above for 60 fps on a Steam Deck: rendered at 75% of the screen's resolution "
                    "(960 x 540 on the Deck) and scaled up with AMD FSR 1, 2x texture filtering, no anti-aliasing. "
-                   "Turn on Show FPS to see whether it holds 60 where you play; if not, the 30 fps preset is "
-                   "smoother."))
+                   "Lighter than the full resolution preset, so 60 holds in more places. Turn on Show FPS to see "
+                   "whether it holds 60 where you play."))
         settings_steam_deck_preset(60);
     opt_end();
 }

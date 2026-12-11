@@ -35,10 +35,11 @@ desktop file dialog, which is why the setup is done in Desktop Mode. The logs ar
 problem to bug reports.
 
 ### Performance on the Deck
-On its first start on a Deck (no `3dnewworld.ini` yet) 3DNewWorld picks its **steady 30 fps** preset: 30 fps at
-full game speed, rendered at 1280 x 720, 4x texture filtering, no anti-aliasing. The Video tab has both presets
-under "Steam Deck": **Preset: steady 30 fps** and **Preset: 60 fps** (960 x 540 scaled up with AMD FSR 1, 2x
-filtering). Either can be changed afterwards like any option.
+On its first start on a Deck (no `3dnewworld.ini` yet) 3DNewWorld picks its **full resolution** preset: rendered
+at 1280 x 720, 4x texture filtering, no anti-aliasing, at 60 fps where the Deck keeps up (World 1-1 does); where it
+doesn't, the game switches to its own 30 fps mode, at full game speed. The Video tab has both presets under "Steam
+Deck": **Preset: full resolution** and **Preset: 60 fps** (960 x 540 scaled up with AMD FSR 1, 2x filtering), the
+lighter one. Either can be changed afterwards like any option.
 
 Video -> **Show FPS** shows the frame rate and, below it, what a frame takes in milliseconds: GAME (the game's world
 update), RENDER (the game's drawing and 3DNewWorld's translation of it to Vulkan, on the CPU) and GPU. The largest is
