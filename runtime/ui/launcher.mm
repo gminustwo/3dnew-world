@@ -65,7 +65,7 @@ extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the lo
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
 // on GitHub Issues (Settings: Report a bug)
-#define DISCORD_INVITE "https://discord.gg/CdwFjGCEGf"
+#define DISCORD_INVITE "https://discord.gg/WaQCam2WfB"
 // The start screen's Buy Me a Coffee: the page where players can support the project (the README's badge)
 #define SUPPORT_URL "https://buymeacoffee.com/rengar"
 
