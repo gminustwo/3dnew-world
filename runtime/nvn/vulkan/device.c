@@ -225,7 +225,10 @@ static void pick_device(void) {
         VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};
         vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
-        LOG("[vk] driver %s: %s\n", dp.driverName, dp.driverInfo);
+        uint32_t dv = g_vk.props.driverVersion;  // (Intel's driverInfo says nothing: "Intel driver")
+        if (dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS)
+            LOG("[vk] driver %s: %s, version %u.%u\n", dp.driverName, dp.driverInfo, dv >> 14, dv & 0x3FFF);
+        else LOG("[vk] driver %s: %s\n", dp.driverName, dp.driverInfo);
         // (RADV names the chip: "(RADV NAVI33)", "(RADV GFX1103_R1)"; RDNA 2 is NAVI2x / VANGOGH, RDNA 4 GFX12xx)
         const char *n = g_vk.props.deviceName;
         g_vk.radv_rdna3 = dp.driverID == VK_DRIVER_ID_MESA_RADV && (strstr(n, "NAVI3") || strstr(n, "GFX11"));
@@ -247,6 +250,23 @@ static void pick_device(void) {
         if (e) maxwell_flow_struct = atoi(e) != 0;
         LOG("[vk] branchy shaders: %s%s\n", maxwell_flow_struct ? "blocks and loops" : "a switch in a loop",
             e ? " (LARECOMP_FLOW_STRUCT)" : "");
+        // NaN and infinity (issue #26): the game's shaders count on the Switch's rule that 0 times infinity is 0 (a glow's
+        // pow of a black channel) and on its clamps' dropping a NaN. A UHD Graphics 620 drew big one-color blocks that
+        // blinked over the World 2 map: one such pixel with a NaN in its red or green, spread by the bloom's blurs into
+        // rectangles where that channel is gone. Vulkan lets a compiler take NaN and infinity as impossible unless the
+        // shader asks otherwise, and the tests for them in translate.c's prelude go with that. So on Intel's Windows
+        // driver the shaders ask (SignedZeroInfNanPreserve), and the tests go by the bits, which no such compiler drops.
+        // (test) LARECOMP_VK_NAN=1 / 0: on / off on any driver.
+        extern bool maxwell_nan_bits;
+        VkPhysicalDeviceVulkan12Properties p12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceProperties2 p3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p12};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p3);
+        e = getenv("LARECOMP_VK_NAN");
+        maxwell_nan_bits = e ? atoi(e) != 0 : dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+        g_vk.nan_preserve = maxwell_nan_bits && p12.shaderSignedZeroInfNanPreserveFloat32;
+        if (maxwell_nan_bits)
+            LOG("[vk] NaN and infinity in shaders: checked by their bits%s\n", g_vk.nan_preserve ? ", and the driver asked to keep "
+                "them" : " (the driver can't be asked to keep them)");
     }
 }
 
