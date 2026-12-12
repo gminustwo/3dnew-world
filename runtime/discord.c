@@ -39,8 +39,9 @@
 #include "settings.h"
 
 // 3DNewWorld's application on Discord (discord.com/developers/applications): its name is what the profile says is
-// being played, its Rich Presence art asset "icon" the picture. LARECOMP_DISCORD_APP_ID overrides it (tests).
-#define DISCORD_APP_ID ""  // (none yet: PrimeRecomp's would name the wrong game on profiles)
+// being played, its Rich Presence art asset "icon" the picture (without that asset the Discord app leaves the picture
+// out of the status and takes the rest). LARECOMP_DISCORD_APP_ID overrides it (tests).
+#define DISCORD_APP_ID "1581425984148742247"
 
 enum { OP_HANDSHAKE = 0, OP_FRAME = 1, OP_CLOSE = 2, OP_PING = 3, OP_PONG = 4 };
 enum { ST_OFF, ST_NO_APP_ID, ST_LOOKING, ST_CONNECTED, ST_REFUSED, ST_TEST };
