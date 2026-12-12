@@ -33,13 +33,14 @@
 
 // Shaders find global memory through gbase (a window placed anywhere in the heap): on macOS (GMEM_WINDOW), and where
 // the heap doesn't fit in one allocation (AMD's Windows driver: 2 GB of the 3.25 GB) - there the window ends at the top
-// of the game's memory pools (gmem_want). (test) LARECOMP_VK_GMEM_WINDOW=0 / 1: off / on whatever the device.
+// of the game's memory pools (gmem_want) - and on an integrated GPU with little memory (g_vk.small_mem: device.c), so
+// that the import leaves room for the rest. (test) LARECOMP_VK_GMEM_WINDOW=0 / 1: off / on whatever the device.
 static bool gmem_windowed(void) {
     static _Atomic int on = -1;  // (the shader translators' threads ask too; the device is made before them)
     int v = atomic_load(&on);
     if (v < 0) {
         const char *e = getenv("LARECOMP_VK_GMEM_WINDOW");
-        v = e ? atoi(e) != 0 : GMEM_WINDOW || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
+        v = e ? atoi(e) != 0 : GMEM_WINDOW || g_vk.small_mem || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
         atomic_store(&on, v);
     }
     return v;
@@ -978,11 +979,19 @@ static void run_translate(void (*fn)(void *), void *arg) {
 // handed to the system at once (it keeps what was written when the process is killed). A start that finds the
 // pre-load unfinished (vk_shader_record_init: pre_suspects) names those in the log and leaves them out of every later
 // pre-load (cache/preload.skip): they're built when the game first draws with them. That start's pre-load also runs
-// on fewer threads (pre_died), so less is built at once and the next note names fewer suspects.
+// on fewer threads (pre_died), so less is built at once and the next note names fewer suspects. The last slot holds the
+// system's free memory: a pre-load that ended with none left (what the phones' turned out to be: pre_mem_init) blames no
+// shader.
 #define PRE_INFLIGHT "cache/preload.inflight"
+#ifdef __ANDROID__  // (v1.3.4 filled preload.skip on phones whose memory had run out: started over)
+#define PRE_SKIP "cache/preload.skip2"
+#define PRE_SKIP_OLD "cache/preload.skip"
+#else
 #define PRE_SKIP "cache/preload.skip"
-enum { INFL_NONE, INFL_TRANSLATE, INFL_COMPILE, INFL_BUILD };
-typedef struct { uint32_t kind, slot; uint64_t prog, pipe; } InflSlot;  // (prog: its ckey; pipe: Pipe.rh)
+#endif
+enum { INFL_NONE, INFL_TRANSLATE, INFL_COMPILE, INFL_BUILD, INFL_MEMORY };
+#define INFL_SLOTS 64
+typedef struct { uint32_t kind, slot; uint64_t prog, pipe; } InflSlot;  // (prog: its ckey - the last slot's: free MB; pipe: Pipe.rh)
 static FILE *infl_file;  // (open while the pre-load runs)
 static pthread_mutex_t infl_lock = PTHREAD_MUTEX_INITIALIZER;
 static int infl_nslots;
@@ -993,9 +1002,17 @@ static void infl_note(int kind, uint64_t prog, uint64_t pipe) {
     if (infl_file) {
         if (infl_slot < 0) infl_slot = infl_nslots++;
         InflSlot s = {(uint32_t)kind, (uint32_t)infl_slot, prog, pipe};
-        if (infl_slot < 64 && !fseek(infl_file, infl_slot * (long)sizeof s, SEEK_SET) && fwrite(&s, sizeof s, 1, infl_file) == 1)
+        if (infl_slot < INFL_SLOTS - 1 && !fseek(infl_file, infl_slot * (long)sizeof s, SEEK_SET) &&
+            fwrite(&s, sizeof s, 1, infl_file) == 1)
             fflush(infl_file);
     }
+    pthread_mutex_unlock(&infl_lock);
+}
+static void infl_memory(double free_gb) {  // (the last slot)
+    InflSlot s = {INFL_MEMORY, INFL_SLOTS - 1, (uint64_t)(free_gb * 1024), 0};
+    pthread_mutex_lock(&infl_lock);
+    if (infl_file && !fseek(infl_file, (INFL_SLOTS - 1) * (long)sizeof s, SEEK_SET) && fwrite(&s, sizeof s, 1, infl_file) == 1)
+        fflush(infl_file);
     pthread_mutex_unlock(&infl_lock);
 }
 
@@ -2640,10 +2657,13 @@ typedef struct Pipe {
     PipeKey k;
     uint64_t hash;
     VkPipeline pipe;
-    _Atomic int state;  // 0 building, 1 ready, 2 failed
+    _Atomic int state;  // 0 building, 1 ready, 2 failed, PIPE_AWAY
     bool pre;           // a pre-load's (from the shader record: not recorded again)
+    bool cached;        // (put away) the pipeline cache has it: built again at once when drawn (pipe_bring_back)
+    bool drawn;         // (a pre-load's, render thread) a draw brought it back: it stays
     uint64_t rh;        // (a pre-load's) its record's hash: the same in every run (cache/preload.skip)
 } Pipe;
+#define PIPE_AWAY 3     // a pre-load's, let go to save memory (pre_mem_init): no pipeline until a draw needs it
 // (32768: a pre-loaded program brings every pipeline recorded for it, from all sessions - 8192 could fill up)
 #define PIPE_TAB 32768
 static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
@@ -2675,9 +2695,46 @@ static VkPrimitiveTopology topo_class_base(uint8_t c) {
 // LARECOMP_PRELOAD_KILL_TEST=<n> (test): the process ends at once, as if killed, as the n-th pre-load pipeline build starts
 static atomic_int kill_test;  // (set by preload_thread)
 static void build_pipeline_(Pipe *pp);
+
+// The pre-load's memory on a phone. Qualcomm's driver takes 1-2 MB for each pipeline, outside the process' own memory:
+// the whole list's 3,400 took all 5 GB an 8 GB phone had free, and Android ended 3DNewWorld on every start before the
+// game ran (issue #35: an AYN Thor and a Retroid Pocket 6, Adreno 740). So once less than pre_keep_gb is free, a pipeline
+// is let go as soon as it's built: what took the time, its compiled code, is in the pipeline cache, and the first draw
+// that needs it makes it again from there (pipe_bring_back). Should memory still fall, below pre_stop_gb the rest aren't
+// built ahead at all: the game starts, and the next start, with this one's in the cache, gets further. Phones only: the
+// other drivers' pipelines are small. LARECOMP_PRELOAD_KEEP_GB / LARECOMP_PRELOAD_STOP_GB=<n> (test): these limits.
+static double pre_keep_gb, pre_stop_gb;  // (0: no limit)
+static atomic_int pre_away, pre_left;    // pipelines built and let go / not built
+static void pre_mem_init(void) {
+    double mem, mem_free;
+    sysinfo_memory(&mem, &mem_free);
+#ifdef __ANDROID__
+    // the game itself needs about 3 GB: the part of its heap the GPU uses (2.1 GB, pinned), textures, render targets
+    pre_keep_gb = mem_free * 0.8 < 4 ? mem_free * 0.8 : 4;
+    pre_stop_gb = mem_free * 0.6 < 3 ? mem_free * 0.6 : 3;
+#endif
+    const char *k = getenv("LARECOMP_PRELOAD_KEEP_GB"), *s = getenv("LARECOMP_PRELOAD_STOP_GB");
+    if (k) pre_keep_gb = atof(k);
+    if (s) pre_stop_gb = atof(s);
+    if (pre_keep_gb > 0 || pre_stop_gb > 0)
+        LOG("[shader] pre-load memory: %.1f GB free; under %.1f GB a pipeline is let go once it's in the pipeline cache, under "
+            "%.1f GB no more are built ahead\n", mem_free, pre_keep_gb, pre_stop_gb);
+}
+static bool mem_under(double gb) {
+    if (gb <= 0) return false;
+    double mem, mem_free;
+    sysinfo_memory(&mem, &mem_free);
+    return mem_free > 0 && mem_free < gb;  // (0: unknown)
+}
+
 static void build_pipeline(void *arg) {
     Pipe *pp = arg;
-    if (!pp->pre) { build_pipeline_(pp); return; }
+    if (!pp->pre || pp->drawn) { build_pipeline_(pp); return; }
+    if (mem_under(pre_stop_gb)) {
+        atomic_fetch_add(&pre_left, 1);
+        atomic_store(&pp->state, PIPE_AWAY);
+        return;
+    }
     infl_note(INFL_BUILD, pp->k.prog->ckey, pp->rh);
     if (atomic_load(&kill_test) > 0 && atomic_fetch_sub(&kill_test, 1) == 1) {
         LOG("[shader] (test) the process ends here, building pipeline %016llx of program %016llx\n",
@@ -2762,7 +2819,36 @@ static void build_pipeline_(Pipe *pp) {
     atomic_fetch_add(&stat_compiles, 1);
     atomic_store(&vk_last_build_ns, plat_now_ns());
     if (r == VK_SUCCESS) record_pipeline(pp);
+    if (r == VK_SUCCESS && pp->pre && !pp->drawn && mem_under(pre_keep_gb)) {
+        vkDestroyPipeline(g_vk.dev, pp->pipe, NULL);
+        pp->pipe = VK_NULL_HANDLE;
+        pp->cached = true;
+        atomic_fetch_add(&pre_away, 1);
+        atomic_store(&pp->state, PIPE_AWAY);
+        return;
+    }
     atomic_store(&pp->state, r == VK_SUCCESS ? 1 : 2);
+}
+
+// (render thread) A draw needs a pipeline the pre-load let go: made again from the pipeline cache, here and now - a
+// draw left out would pop in -, up to 50 ms a frame; past that, or never built, on the workers as any new one.
+static void pipe_bring_back(Pipe *pp) {
+    static uint64_t frame, spent, all, worst;
+    static int n;
+    if (frame != renderer_present_count()) frame = renderer_present_count(), spent = 0;
+    pp->drawn = true;
+    atomic_store(&pp->state, 0);
+    if (!pp->cached || spent > 50000000ull) { run_job(build_pipeline, pp); return; }
+    uint64_t t0 = plat_now_ns();
+    build_pipeline_(pp);
+    uint64_t took = plat_now_ns() - t0;
+    extern __thread uint64_t g_blocked_ns, g_blocked_build_ns;
+    g_blocked_ns += took, g_blocked_build_ns += took;
+    spent += took, all += took;
+    if (took > worst) worst = took;
+    if (++n == 1 || n % 100 == 0)
+        LOG("[shader] pipelines made again from the pipeline cache: %d (%.1f ms each, the slowest %.1f ms)\n", n,
+            all / 1e6 / n, worst / 1e6);
 }
 
 // ---- shader record: pipelines, reading it back, the pre-load
@@ -2851,6 +2937,15 @@ static void pre_suspects(void) {
     size_t n = 0;
     uint8_t *b = read_file(PRE_INFLIGHT, &n);
     remove(PRE_INFLIGHT);
+    if (b && n >= INFL_SLOTS * sizeof(InflSlot)) {
+        InflSlot s;
+        memcpy(&s, b + (INFL_SLOTS - 1) * sizeof s, sizeof s);
+        if (s.kind == INFL_MEMORY && s.prog < 1024) {
+            LOG("[shader]   memory had run out (%llu MB free): no shader is to blame\n", (unsigned long long)s.prog);
+            free(b);
+            return;
+        }
+    }
     static const char *const doing[] = {"", "translating program", "compiling program", "building a pipeline of program"};
     int named = 0;
     FILE *f = NULL;
@@ -2878,6 +2973,9 @@ static void pre_suspects(void) {
 void vk_shader_record_init(void) {
     if (getenv("LARECOMP_NO_SHADER_RECORD")) return;
     mkdir("cache", 0755);
+#ifdef PRE_SKIP_OLD
+    remove(PRE_SKIP_OLD);
+#endif
     struct stat sb;
     if (stat(REC_MARKER, &sb) == 0) {  // (the process ended inside the last pre-load: don't do that again)
         LOG("[shader] the last shader pre-load didn't finish: its record is put aside (%s) and a new one starts\n",
@@ -3302,11 +3400,15 @@ void vk_preload_seed_progress(int *done, int *total) { *done = atomic_load(&seed
 // 98%: these say whether memory ran out and how far it got)
 static void pre_progress(int d, int total, uint64_t t0) {
     static int last;  // (the last 5% step logged)
+    static uint64_t noted;
     int step = total > 0 ? (int)((int64_t)d * 20 / total) : 0;
-    if (step <= last || step >= 20) return;  // (the end has its own line)
-    last = step;
+    bool say = step > last && step < 20, note = plat_now_ns() - noted > 200000000ull;  // (the end has its own line)
+    if (!say && !note) return;
     double mem, mem_free;
     sysinfo_memory(&mem, &mem_free);
+    if (note) noted = plat_now_ns(), infl_memory(mem_free);
+    if (!say) return;
+    last = step;
     LOG("[shader] pre-load %d%% (%d of %d) after %.0f s; memory: the game %.2f GB, free %.1f GB\n", step * 5, d, total,
         (plat_now_ns() - t0) / 1e9, mem, mem_free);
 }
@@ -3396,6 +3498,7 @@ static void *preload_thread(void *arg) {
     if (nskip_prog || nskip_pipe)
         LOG("[shader] pre-load: %d programs and %d pipelines left out (an unfinished pre-load was working on them: %s); "
             "they're built when the game first draws with them\n", nskip_prog, nskip_pipe, PRE_SKIP);
+    pre_mem_init();
     atomic_store(&pre_total, pre_n + npipes);
     atomic_store(&pre_published, true);
     LOG("[shader] pre-loading %d programs, %d pipelines\n", pre_n, npipes);
@@ -3449,11 +3552,16 @@ static void *preload_thread(void *arg) {
         bad_progs += atomic_load(&pre_all[i]->prog->state) != 1;
         for (int j = 0; j < pre_all[i]->npipes; j++) built += atomic_load(&pre_all[i]->pipes[j]->state) == 1;
     }
+    int away = atomic_load(&pre_away), left = atomic_load(&pre_left);
+    built += away;
     double mem, mem_free;
     sysinfo_memory(&mem, &mem_free);
     LOG("[shader] pre-loaded in %.1f s (translated in %.1f s): %d programs (%d failed), %d of %d pipelines built; "
         "memory: the game %.2f GB, free %.1f GB\n",
         (plat_now_ns() - t0) / 1e9, (t1 - t0) / 1e9, pre_n, bad_progs, built, npipes, mem, mem_free);
+    if (away || left)
+        LOG("[shader] pre-load: %d of the pipelines let go to save memory (made again from the pipeline cache when first drawn), "
+            "%d not built (too little memory)\n", away, left);
     pthread_mutex_lock(&infl_lock);
     if (infl_file) fclose(infl_file);
     infl_file = NULL;
@@ -3909,6 +4017,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
 // find it through gbase as on macOS (gmem_windowed) and it is the 2 GB ending at the top of the game's memory pools:
 // the bottom 2 GB, as before, left out every pool above it - Samus' shadow (transform feedback into a buffer ~2.9 GB
 // into the heap: xfb_layout) was missing on AMD cards (issue #40). Vertex / index data outside the window is copied.
+// An integrated GPU with little memory (g_vk.small_mem) imports only the parts of the heap with pools in them: gmem_parts.
 // LARECOMP_VK_NO_GMEM=1: no import, reads return zero.
 // Where the heap is shareable memory (Linux with udmabuf, platform.h plat_guest_shared) it is imported as dma-bufs
 // instead, 64 MB pieces bound into one sparse buffer: a host-pointer import is an amdgpu userptr buffer, whose every
@@ -3924,6 +4033,11 @@ static VkDeviceMemory gmem_piece[HEAP_MAX / GMEM_PIECE + 1];  // (dma-buf import
 static int gmem_npiece;
 static bool gmem_untracked;  // (Linux) a host-pointer import: no write tracking, no vertex cache
 static uint64_t gmem_base, gmem_size;  // the window: heap offsets [gmem_base, gmem_base + gmem_size)
+// (gmem_parts, below) the heap in pieces: the pools over each (the game's threads)
+#define GPART (16ull << 20)
+#define GPARTS (HEAP_MAX / GPART)
+static _Atomic int part_pools[GPARTS];
+static _Atomic uint32_t part_gen;  // moves on when a piece gets its first pool or loses its last one
 // The heap span of the game's memory pools (nvnMemoryPoolInitialize on the game's threads; heap offsets)
 static _Atomic uint64_t pool_lo = UINT64_MAX, pool_hi;
 
@@ -3932,6 +4046,18 @@ void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
     uint64_t lo = addr - HEAP_BASE, hi = lo + size, v;                                                       // other pools' pages)
     for (v = atomic_load(&pool_lo); lo < v && !atomic_compare_exchange_weak(&pool_lo, &v, lo);) {}
     for (v = atomic_load(&pool_hi); hi > v && !atomic_compare_exchange_weak(&pool_hi, &v, hi);) {}
+    for (uint64_t p = lo / GPART; p < GPARTS && p * GPART < hi; p++)
+        if (atomic_fetch_add(&part_pools[p], 1) == 0) atomic_fetch_add(&part_gen, 1);
+}
+
+void backend_pool_finalized(uint64_t addr, uint64_t size, uint32_t flags) {
+    if ((flags & NVN_POOL_VIRTUAL) || !size || addr < HEAP_BASE || addr - HEAP_BASE >= HEAP_MAX) return;
+    uint64_t lo = addr - HEAP_BASE, hi = lo + size;
+    for (uint64_t p = lo / GPART; p < GPARTS && p * GPART < hi; p++) {
+        int v = atomic_load(&part_pools[p]);
+        while (v > 0 && !atomic_compare_exchange_weak(&part_pools[p], &v, v - 1)) {}  // (0: a pool from before a reboot)
+        if (v == 1) atomic_fetch_add(&part_gen, 1);
+    }
 }
 
 // Windows replaced by a larger one: freed once the submissions that may still use them are done.
@@ -3955,7 +4081,144 @@ static void gmem_free_dead(bool all) {
     gmem_ndead = k;
 }
 
+// ---- the heap in pieces (g_vk.small_mem with g_vk.sparse_import)
+// 3D World's pools fill 500-700 MB but lie all over the heap (on the World 1 map from +49 to +3220 MB), so no window leaves
+// much out, and the whole 3.2 GB pinned is more than a small integrated GPU has to spare: an HD Graphics 520 in an 8 GB PC
+// may use 4010 MB in all and ran out of memory as the first level loaded (issue #39). There the window is a sparse buffer
+// of the heap's size, and only its 16 MB pieces with a pool in them are imported and bound: before anything that uses a new
+// pool is recorded (gmem_info), and let go once the pools are gone and the GPU is done with what used them. Elsewhere it
+// reads as zero. Without such sparse buffers (AMD's Windows driver) a small GPU gets a fixed window (gmem_want).
+static bool gmem_parts;  // gmem_buf is one
+static struct { VkDeviceMemory mem; uint64_t idle; bool bad; } part[GPARTS];  // idle: no pools left, free after this submission
+static uint32_t part_seen;   // part_gen when last looked
+static uint64_t part_wait;   // the first of the idle ones' submissions (0: none)
+
+static bool part_import(int i, uint32_t types) {
+    uint64_t off = (uint64_t)i * GPART, len = gmem_size - off < GPART ? gmem_size - off : GPART;
+    void *host = (void *)(uintptr_t)(HEAP_BASE + off);
+    static PFN_vkGetMemoryHostPointerPropertiesEXT props;
+    if (!props) props = (PFN_vkGetMemoryHostPointerPropertiesEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryHostPointerPropertiesEXT");
+    VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &mp) != VK_SUCCESS) return false;
+    static int any = -1;  // (test: device.c LARECOMP_VK_SPARSE_IMPORT)
+    if (any < 0) { const char *e = getenv("LARECOMP_VK_SPARSE_IMPORT"); any = e && atoi(e) != 0; }
+    if (any && !(mp.memoryTypeBits & types)) types = mp.memoryTypeBits;
+    if (!(mp.memoryTypeBits & types)) return false;
+    VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+                                            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                            .pHostPointer = host};
+    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp, .allocationSize = len,
+                               .memoryTypeIndex = (uint32_t)__builtin_ctz(mp.memoryTypeBits & types)};
+    return vkAllocateMemory(g_vk.dev, &ai, NULL, &part[i].mem) == VK_SUCCESS;
+}
+
+// The pieces as the pools are now. (Render thread. Cheap when nothing changed: asked for every draw that uses the heap.)
+static void gmem_parts_update(void) {
+    uint32_t gen = atomic_load(&part_gen);
+    if (gen == part_seen && (!part_wait || vk_completed_seq() < part_wait)) return;
+    part_seen = gen;
+    part_wait = 0;
+    uint64_t t0 = SDL_GetTicksNS(), done = vk_completed_seq();
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g_vk.dev, gmem_buf, &req);
+    static VkSparseMemoryBind b[GPARTS];
+    static VkDeviceMemory old[GPARTS];
+    int n = 0, nold = 0, nnew = 0, have = 0, bad = 0;
+    for (int i = 0; i < (int)GPARTS && (uint64_t)i * GPART < gmem_size; i++) {
+        uint64_t off = (uint64_t)i * GPART, len = gmem_size - off < GPART ? gmem_size - off : GPART;
+        if (atomic_load(&part_pools[i]) > 0) {
+            part[i].idle = 0;
+            if (!part[i].mem && !part[i].bad) {
+                if (part_import(i, req.memoryTypeBits)) b[n++] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = part[i].mem}, nnew++;
+                else part[i].bad = true, bad++;
+            }
+        } else if (part[i].mem && !part[i].idle) {
+            part[i].idle = vk_pending_seq();  // (what's recorded now may still use it)
+        } else if (part[i].mem && done >= part[i].idle) {
+            b[n++] = (VkSparseMemoryBind){.resourceOffset = off, .size = len};
+            old[nold++] = part[i].mem;
+            part[i].mem = VK_NULL_HANDLE;
+            part[i].idle = 0;
+        } else {
+            part[i].bad = false;  // (refused: tried again for its next pools)
+        }
+        if (part[i].idle && (!part_wait || part[i].idle < part_wait)) part_wait = part[i].idle;
+        have += part[i].mem != VK_NULL_HANDLE;
+    }
+    if (n) {
+        VkSparseBufferMemoryBindInfo bb = {.buffer = gmem_buf, .bindCount = (uint32_t)n, .pBinds = b};
+        VkBindSparseInfo bs = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .bufferBindCount = 1, .pBufferBinds = &bb};
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence;
+        VK_CHECK(vkCreateFence(g_vk.dev, &fi, NULL, &fence));
+        VK_CHECK(vkQueueBindSparse(g_vk.queue, 1, &bs, fence));  // (not ordered with submissions: waited for)
+        VK_CHECK(vkWaitForFences(g_vk.dev, 1, &fence, VK_TRUE, UINT64_MAX));
+        vkDestroyFence(g_vk.dev, fence, NULL);
+    }
+    for (int i = 0; i < nold; i++) vkFreeMemory(g_vk.dev, old[i], NULL);
+    static int nlog;
+    if ((n || bad) && nlog++ < 60)
+        LOG("[vk] guest heap: %d MB of %llu MB imported (the pieces with memory pools: %d new, %d let go%s), %.1f ms\n",
+            have * (int)(GPART >> 20), (unsigned long long)(gmem_size >> 20), nnew, nold, bad ? ", some refused" : "",
+            (SDL_GetTicksNS() - t0) / 1e6);
+}
+
+static void gmem_release(void);
+static bool gmem_parts_make(void) {
+    uint64_t size = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
+    if (size > HEAP_MAX) size = HEAP_MAX;
+    if (!size || atomic_load(&pool_lo) >= atomic_load(&pool_hi)) return false;  // (no heap or pools yet)
+    VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+                                           .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb,
+                             .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+                             .size = size, .usage = GMEM_USAGE};
+    VkBuffer buf;
+    VkResult r = vkCreateBuffer(g_vk.dev, &bi, NULL, &buf);
+    VkMemoryRequirements req = {0};
+    if (r == VK_SUCCESS) vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
+    if (r != VK_SUCCESS || GPART % req.alignment || size % req.alignment) {
+        LOG("[vk] guest heap in pieces: not possible here (%d, alignment %llu): a fixed window instead\n", r,
+            (unsigned long long)req.alignment);
+        if (r == VK_SUCCESS) vkDestroyBuffer(g_vk.dev, buf, NULL);
+        g_vk.sparse_import = false;
+        return false;
+    }
+#ifdef __linux__
+    plat_guest_untrack();  // (as gmem_import)
+    gmem_untracked = true;
+#endif
+    gmem_buf = buf;
+    gmem_base = 0;
+    gmem_size = size;
+    gmem_parts = true;
+    part_seen = atomic_load(&part_gen) - 1;
+    gmem_parts_update();
+    for (int i = 0; i < (int)GPARTS; i++)
+        if (part[i].mem) return true;
+    LOG("[vk] guest heap in pieces: the driver refuses them: a fixed window instead\n");
+    gmem_release();
+    gmem_base = gmem_size = 0;
+    g_vk.sparse_import = false;
+    return false;
+}
+
+// [addr, addr + size) can be read from gmem_buf (at addr - HEAP_BASE - gmem_base)
+static bool gmem_covers(uint64_t addr, uint64_t size) {
+    if (!gmem_buf || addr < HEAP_BASE + gmem_base || addr + size > HEAP_BASE + gmem_base + gmem_size) return false;
+    if (!gmem_parts) return true;
+    for (uint64_t p = (addr - HEAP_BASE) / GPART, e = (addr - HEAP_BASE + (size ? size - 1 : 0)) / GPART; p <= e; p++)
+        if (!part[p].mem || atomic_load(&part_pools[p]) <= 0) return false;  // (its pools gone: about to be let go)
+    return true;
+}
+
 static void gmem_release(void) {  // (nothing submitted may still use it)
+    for (int i = 0; i < (int)GPARTS; i++) {
+        if (gmem_parts && part[i].mem) vkFreeMemory(g_vk.dev, part[i].mem, NULL);
+        part[i].mem = VK_NULL_HANDLE, part[i].idle = 0, part[i].bad = false;
+    }
+    gmem_parts = false;
+    part_wait = 0;
     gmem_free(gmem_buf, gmem_mem, gmem_piece, gmem_npiece);
     gmem_buf = VK_NULL_HANDLE;
     gmem_mem = VK_NULL_HANDLE;
@@ -4101,18 +4364,28 @@ static bool gmem_import(uint64_t base, uint64_t size) {
 // macOS window was 2 GB in the Chozo Ruins (issue #75: +1024 to +3072 MB in its 64 MB steps). So the top is the pools'
 // top + 16 MB rounded up to 64 MB: +3072 MB, the window +1024 to +3072 MB. Ending at the heap's top (+1280 MB up)
 // would leave pools out already after the intro.
+// A small integrated GPU (g_vk.small_mem) without the pieces above: the heap's first 2176 MB of 3D World's 3220 MB, made
+// once - the game's own pools end at +2081 MB, a level's at +2136 MB. (The pools' top then would be too low: the first draw
+// may come before the last of them is made.) The world map's pools are higher, up to the heap's top: vertex data there is
+// copied, shaders read zero, as with AMD's Windows driver.
+// Not where a single allocation is smaller still (AMD's): there as without small_mem.
+#define SMALL_WINDOW (2176ull << 20)
+static bool small_window(void) {
+    uint64_t cap = g_vk.max_alloc & ~0xFFFFull;
+    return g_vk.small_mem && !GMEM_WINDOW && (!cap || cap >= SMALL_WINDOW);
+}
 static bool gmem_want(uint64_t *lo, uint64_t *hi) {
-    uint64_t l = 0, h = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull;
+    uint64_t l = 0, h = (kernel_heap_size() + 0xFFFF) & ~0xFFFFull, cap = g_vk.max_alloc & ~0xFFFFull;
     if (h > HEAP_MAX) h = HEAP_MAX;
     if (gmem_windowed()) {
         uint64_t pl = atomic_load(&pool_lo), ph = atomic_load(&pool_hi);
         if (pl >= ph) return false;  // (no pools yet: nothing the GPU can address)
         uint64_t top = (ph + (GMEM_WINDOW ? 0 : 16ull << 20) + GMEM_PIECE - 1) / GMEM_PIECE * GMEM_PIECE;
+        if (small_window() && top < SMALL_WINDOW) top = SMALL_WINDOW;
         if (top < h) h = top;
         if (GMEM_WINDOW) l = pl & ~(GMEM_PIECE - 1);
     }
     if (h <= l) return false;  // (no heap yet, or pools past it)
-    uint64_t cap = g_vk.max_alloc & ~0xFFFFull;
     if (cap && h - l > cap) {
         // (windowed, not macOS) the top: the pools; else the bottom (shaders address the heap from its start; macOS
         // as before: a window there only grows, from the top down - gmem_grow keeps the old one past this size)
@@ -4133,9 +4406,13 @@ static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
     if (off < 0) off = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import);
     if (gmem_ndead) gmem_free_dead(false);
+    if (gmem_parts || (!off && !gmem_buf && g_vk.sparse_import && gmem_parts_make())) {
+        gmem_parts_update();
+        return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_size};
+    }
     uint64_t lo, hi;
     // (macOS: only the first window is made here, with draws recorded - gmem_grow grows it, between command lists)
-    if (!off && !(GMEM_WINDOW && gmem_buf) && gmem_want(&lo, &hi) && (!gmem_buf || lo < gmem_base || hi > gmem_base + gmem_size)) {
+    if (!off && !((GMEM_WINDOW || small_window()) && gmem_buf) && gmem_want(&lo, &hi) && (!gmem_buf || lo < gmem_base || hi > gmem_base + gmem_size)) {
         if (gmem_buf) {  // (a window only grows: what it covered stays covered)
             if (gmem_base < lo) lo = gmem_base;
             if (gmem_base + gmem_size > hi) hi = gmem_base + gmem_size;
@@ -4239,7 +4516,7 @@ static void gfast_prepare(VkCommandBuffer cb) {
     int n = 0;
     for (int i = 0; i < 16; i++) {  // heap offsets of the bound storage buffers, 256-aligned
         uint64_t a = st.sbuf[5][i].addr, sz = st.sbuf[5][i].size;
-        if (!a || !sz || a < HEAP_BASE + gmem_base || a - HEAP_BASE + sz > gmem_base + gmem_size) continue;
+        if (!a || !sz || !gmem_covers(a, sz)) continue;
         uint64_t lo = (a - HEAP_BASE) & ~255ull, hi = (a - HEAP_BASE + sz + 255) & ~255ull;
         if (lo < gmem_base) lo = gmem_base;
         if (hi > gmem_base + gmem_size) hi = gmem_base + gmem_size;
@@ -4430,7 +4707,7 @@ static bool xfb_layout(const NvnProgram *np, uint32_t out[4 + XFB_WORDS]) {
                             (unsigned long long)np->stages[2].code_addr, n, stride);
         return false;
     }
-    if (a < HEAP_BASE + gmem_base || a + sz > HEAP_BASE + gmem_base + gmem_size || (a & 3)) {
+    if (!gmem_covers(a, sz) || (a & 3)) {
         if (nlog++ < 3) LOG("[xfb] buffer %llx+%llx outside the heap window: not captured\n", (unsigned long long)a,
                             (unsigned long long)sz);
         return false;
@@ -4484,8 +4761,7 @@ static void xfb_begin(bool resume) {
 // caller wrote it 0), on the GPU after the draws. False: no capture to count.
 static bool xfb_report(uint32_t type, uint64_t *out) {
     uint64_t a = (uint64_t)(uintptr_t)out;
-    if (!xfb_counted || !xfb_cnt || !gmem_buf || a < HEAP_BASE + gmem_base || a + 8 > HEAP_BASE + gmem_base + gmem_size)
-        return false;
+    if (!xfb_counted || !xfb_cnt || !gmem_covers(a, 8)) return false;
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
@@ -4611,12 +4887,12 @@ static bool guest_direct(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSi
     static int copy = -1;
     if (copy < 0) copy = getenv("LARECOMP_VK_COPY_VERTICES") != NULL;
     if (copy || addr < HEAP_BASE) return false;
-    bool in = addr >= HEAP_BASE + gmem_base && addr + size <= HEAP_BASE + gmem_base + gmem_size;
+    bool in = gmem_covers(addr, size);
     if (!in) {  // (the window made / grown: a new pool's data)
         gmem_info();
-        in = addr >= HEAP_BASE + gmem_base && addr + size <= HEAP_BASE + gmem_base + gmem_size;
+        in = gmem_covers(addr, size);
     }
-    if (!gmem_buf || !in) return false;
+    if (!in) return false;
     if (vcache_lookup(addr, size, buf, off)) return true;
     *buf = gmem_buf;
     *off = addr - HEAP_BASE - gmem_base;
@@ -4642,6 +4918,7 @@ void vk_exec_reset(void) {
     gmem_free_dead(true);
     gmem_base = gmem_size = gmem_tried_lo = gmem_tried_hi = 0;
     atomic_store(&pool_lo, UINT64_MAX), atomic_store(&pool_hi, 0);  // (guest threads stopped: the next boot's pools)
+    for (int i = 0; i < (int)GPARTS; i++) atomic_store(&part_pools[i], 0);
     gmem_untracked = false;
     for (int i = 0; i < VC_TAB; i++)  // (the vertex cache: copies of the old pages)
         if (vc_tab[i].buf) vmaDestroyBuffer(g_vk.vma, vc_tab[i].buf, vc_tab[i].mem);
@@ -5910,6 +6187,7 @@ static void draw_(CmdRec *r, bool indexed) {
         pipe_n++;
         run_job(build_pipeline, pp);
     }
+    if (atomic_load(&pp->state) == PIPE_AWAY) pipe_bring_back(pp);
     if (atomic_load(&pp->state) == 0 && small_targets()) wait_built(&pp->state, pp);
     if (atomic_load(&pp->state) != 1) {
         free(hud_split.idx);

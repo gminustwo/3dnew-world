@@ -162,3 +162,4 @@ void backend_present(NvnTexture *tex);            // show a texture in the windo
 void backend_texture_destroyed(NvnTexture *tex);
 void backend_pool_written(uint64_t addr, uint64_t size);
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags);  // nvnMemoryPoolInitialize
+void backend_pool_finalized(uint64_t addr, uint64_t size, uint32_t flags);  // nvnMemoryPoolFinalize
