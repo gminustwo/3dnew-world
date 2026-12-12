@@ -196,14 +196,32 @@ uint64_t renderer_present_count(void);
 // game's size, that attachment shrank the whole pass to its 1920 x 1080 corner of the scaled targets (the scene in
 // the top-left quarter, magnified after), and the 2D object never saw what was drawn.
 static bool tex_2d_like(const NvnTexture *t) { return t->target == 1 || (t->target == 4 && t->depth <= 1); }
+// The screen's shape: 16:9, and the sizes 3D World's dynamic resolution takes when a frame is slow, each side cut to a
+// multiple of 8 or 16 of its own: 1776x992, 1640x912, 1224x680 - and 1496x824 and 1368x752, 1.816 and 1.819 to 1. Those
+// were left out (1.81 was the most), so they stayed at the game's size whatever the resolution setting: at 25% on a 768p laptop the
+// scene went from 341x192 to 1368x752 just when the GPU was behind, stayed there as that kept it slow, and shrunk to
+// the window drew bright edges around far objects (issue #20); at 4K it was a 752p picture.
+static bool screen_shape(const NvnTexture *t) {
+    float a = (float)t->width / (float)t->height;
+    return a > 1.74f && a < 1.85f;
+}
+// (the log: the sizes the game drew its scene at, once each - what its dynamic resolution did)
+static void note_scene_size(const NvnTexture *t, const TexBackend *b) {
+    static uint32_t seen[24];
+    static int n;
+    if (t->width < 900 || t->format != 0x3F || n == 24) return;  // (R11G11B10: the lit scene)
+    for (int i = 0; i < n; i++) if (seen[i] == (t->width << 16 | t->height)) return;
+    seen[n++] = t->width << 16 | t->height;
+    LOG("[scale] the game draws its scene at %ux%u%s -> %ux%u\n", t->width, t->height,
+        t->width < 1920 ? " (its dynamic resolution)" : "", b->width, b->height);
+}
 static bool tex_scalable(const NvnTexture *t) {
     if (getenv("LARECOMP_NO_SCALE")) return false;
     if (!tex_2d_like(t) || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     static int small = -1;
     if (small < 0) small = getenv("LARECOMP_SCALE_SMALL") != NULL;
     if (t->width < 480 && !small) return false;
-    float a = (float)t->width / (float)t->height;
-    return a > 1.74f && a < 1.81f;
+    return screen_shape(t);
 }
 // 3D World's last targets aren't compressible (flags 0, or 0x1 for the presented one): the tone-mapped scene, its
 // anti-aliasing luma, the HUD's canvas and the image shown are 1920 x 1080 images of their own. Left at the game's size
@@ -215,8 +233,7 @@ static bool tex_screen_target(const NvnTexture *t, bool gpu_write) {
     if (off < 0) off = getenv("LARECOMP_NO_SCALE_SCREEN") != NULL;
     if (off || !gpu_write || getenv("LARECOMP_NO_SCALE")) return false;
     if (!tex_2d_like(t) || t->samples > 1 || t->width < 1280 || t->height < 720 || (t->flags & 0x10)) return false;
-    float a = (float)t->width / (float)t->height;
-    return a > 1.74f && a < 1.81f;
+    return screen_shape(t);
 }
 
 // A presented image the scene was drawn into last frame keeps it (not cleared at its first use this frame): 3D World
@@ -615,6 +632,7 @@ static TexBackend *tex_backend_for(NvnTexture *t, bool gpu_write) {
         extern uint64_t prof_up_ns, prof_img_ns;
         uint64_t pt0 = prof_up_ns != ~0ull ? SDL_GetTicksNS() : 0;
         create_image(t, b, gpu_write || b->scalable);
+        if (gpu_write) note_scene_size(t, b);
         if (pt0) prof_img_ns += SDL_GetTicksNS() - pt0;
         b->refs = 1;
         g_nimages++;

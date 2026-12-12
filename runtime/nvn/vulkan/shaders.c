@@ -183,13 +183,42 @@ static uint32_t *with_nonce(const uint32_t *spv, size_t *nwords) {
     return out;
 }
 
+// (g_vk.nan_preserve) The module with SignedZeroInfNanPreserve for 32-bit floats: the driver's compiler may not take NaN,
+// infinity or -0 as impossible (device.c). Core in the SPIR-V 1.6 these are. NULL: not one to change.
+static uint32_t *with_nan_preserve(const uint32_t *spv, size_t *nwords) {
+    if (!g_vk.nan_preserve || *nwords < 6) return NULL;
+    enum { OP_ENTRY_POINT = 15, OP_EXECUTION_MODE = 16, OP_CAPABILITY = 17, MODE = 4461, CAPABILITY = 4466 };
+    size_t after = 0;
+    uint32_t entry = 0;
+    for (size_t i = 5; i < *nwords;) {
+        uint32_t wc = spv[i] >> 16, op = spv[i] & 0xFFFF;
+        if (!wc || op == 54) break;  // (OpFunction: past the head)
+        if (op == OP_CAPABILITY && spv[i + 1] == CAPABILITY) return NULL;  // (has it)
+        if (op == OP_ENTRY_POINT) entry = spv[i + 2], after = i + wc;
+        i += wc;
+    }
+    if (!entry) return NULL;
+    uint32_t *out = malloc((*nwords + 6) * 4);
+    size_t o = 0;
+    memcpy(out, spv, 5 * 4), o = 5;
+    out[o++] = 2u << 16 | OP_CAPABILITY, out[o++] = CAPABILITY;
+    memcpy(out + o, spv + 5, (after - 5) * 4), o += after - 5;
+    out[o++] = 4u << 16 | OP_EXECUTION_MODE, out[o++] = entry, out[o++] = MODE, out[o++] = 32;
+    memcpy(out + o, spv + after, (*nwords - after) * 4);
+    *nwords += 6;
+    return out;
+}
+
 VkShaderModule vk_module(const uint32_t *spv, size_t nwords) {
+    uint32_t *kept = with_nan_preserve(spv, &nwords);
+    if (kept) spv = kept;
     uint32_t *tagged = with_nonce(spv, &nwords);
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nwords * 4,
                                    .pCode = tagged ? tagged : spv};
     VkShaderModule m;
     VkResult r = vkCreateShaderModule(g_vk.dev, &ci, NULL, &m);
     free(tagged);
+    free(kept);
     return r == VK_SUCCESS ? m : VK_NULL_HANDLE;
 }
 

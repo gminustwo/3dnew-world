@@ -25,6 +25,7 @@
 uint64_t maxwell_gmem_base, maxwell_gmem_size;
 bool maxwell_gmem_window;
 bool maxwell_flow_struct;
+bool maxwell_nan_bits;
 bool maxwell_clip_distances;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
@@ -2437,6 +2438,26 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
            demote ? "#extension GL_EXT_demote_to_helper_invocation : require\n" : "", glsl_prelude + strlen("#version 460\n"));
     else if (!(lib && stage == STAGE_GEOMETRY))  // (gs_lib: inside the host's source, after its prelude)
         sp(&s, "%s", glsl_prelude);
+    // the prelude's NaN rules again, on the bits (the macros: for what follows only)
+    if (maxwell_nan_bits && !(lib && stage == STAGE_GEOMETRY))
+        sp(&s, "bool nan_b(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }\n"
+               "bvec4 nan_b(vec4 x) { return greaterThan(floatBitsToUint(x) & uvec4(0x7FFFFFFFu), uvec4(0x7F800000u)); }\n"
+               "bool zero_b(float x) { return (floatBitsToUint(x) & 0x7F800000u) == 0u; }\n"  // (denormals too: flushed)
+               "float fmz_mul_b(float a, float b) { return (zero_b(a) || zero_b(b)) ? 0.0f : a * b; }\n"
+               "float fmz_fma_b(float a, float b, float c) { return (zero_b(a) || zero_b(b)) ? c : fma(a, b, c); }\n"
+               "float sat_b(float x) { return nan_b(x) ? 0.0f : clamp(x, 0.0f, 1.0f); }\n"
+               "vec2 sat_b(vec2 x) { return vec2(sat_b(x.x), sat_b(x.y)); }\n"
+               "float min_b(float a, float b) { return nan_b(a) ? b : (nan_b(b) ? a : min(a, b)); }\n"
+               "float max_b(float a, float b) { return nan_b(a) ? b : (nan_b(b) ? a : max(a, b)); }\n"
+               "#define isnan nan_b\n#define fmz_mul fmz_mul_b\n#define fmz_fma fmz_fma_b\n#define saturate sat_b\n"
+               "#define fminnm min_b\n#define fmaxnm max_b\n");
+    // (test) LARECOMP_FASTMATH_TEST=1: as a compiler that takes NaN and infinity as impossible would have it (Intel's
+    // Windows driver: issue #26): .FMZ a plain multiply, the NaN checks gone; =2: only the .FMZ part
+    static int fast = -1;
+    if (fast < 0) fast = getenv("LARECOMP_FASTMATH_TEST") ? atoi(getenv("LARECOMP_FASTMATH_TEST")) : 0;
+    if (fast) sp(&s, "#define fmz_mul(a, b) ((a) * (b))\n#define fmz_fma(a, b, c) fma(a, b, c)\n");
+    if (fast == 1) sp(&s, "#define isnan(x) false\n#define saturate(x) clamp(x, 0.0f, 1.0f)\n#define fminnm(a, b) min(a, b)\n"
+                          "#define fmaxnm(a, b) max(a, b)\n");
     for (int i = 0; i < 18; i++) {
         if (!(info->cbuf_mask & (1u << i))) continue;
         uint32_t n = info->cbuf_size[i] / 16;
@@ -2644,6 +2665,11 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                 r++;
             }
         }
+        // a NaN in a color output written as 0, so a pass that made or read one doesn't hand it on: one in the bloom's
+        // chain became blocks of one color (maxwell_nan_bits: Intel's Windows driver, issue #26)
+        for (int rt = 0; maxwell_nan_bits && rt < 8; rt++)
+            if (((c->omap_target >> (rt * 4)) & 0xF) && !(key && key->rt_kind[rt]))
+                sp(&s, "  c%d = mix(c%d, vec4(0.0f), nan_b(c%d));\n", rt, rt, rt);
         static int scrub = -1;  // (debug) LARECOMP_NAN_SCRUB: NaN / inf colour outputs written as 0
         if (scrub < 0) scrub = getenv("LARECOMP_NAN_SCRUB") != NULL;
         for (int rt = 0; scrub && rt < 8; rt++)
