@@ -297,6 +297,7 @@ NVN(nvnMemoryPoolFinalize) {
         if (pool_log()) LOG("[pool] finalize %llx +%llx\n", (unsigned long long)p->storage, (unsigned long long)p->size);
         extern void nvn_texture_release_pool(NvnPool *p);  // (its textures go with it: below)
         nvn_texture_release_pool(p);
+        backend_pool_finalized(p->storage, p->size, p->flags);
         free(p->pages);
         free(p);
     }

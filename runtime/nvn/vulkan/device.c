@@ -184,6 +184,26 @@ static void pick_device(void) {
         const char *e = getenv("LARECOMP_VK_MAX_ALLOC_MB");  // (test: a smaller device's limit - AMD's Windows driver: 2048)
         if (e && atoi(e) > 0 && ((uint64_t)atoi(e) << 20) < g_vk.max_alloc) g_vk.max_alloc = (uint64_t)atoi(e) << 20;
     }
+    {   // An integrated GPU whose memory is the computer's own, and little of it: less than 1.5 GB over the guest heap
+        // (Intel's Windows driver lets one use half the RAM: 4010 MB in an 8 GB PC, issue #39), or 8 GB of RAM in all (a
+        // phone). The whole heap imported would leave too little for the rest: exec.c gmem_parts. Not on macOS, which has
+        // its own way (GMEM_WINDOW). LARECOMP_VK_SMALL_MEM=0 / 1 (test)
+        VkPhysicalDeviceMemoryProperties mp;
+        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+        uint64_t local = 0;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+            if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > local)
+                local = mp.memoryHeaps[i].size;
+        int ram = SDL_GetSystemRAM();  // (MB)
+        const char *e = getenv("LARECOMP_VK_SMALL_MEM");
+#ifndef __APPLE__
+        g_vk.small_mem = e ? atoi(e) != 0 : g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+                                            (local < HEAP_MAX + (1536ull << 20) || (ram > 0 && ram < 9 * 1024));
+#else
+        (void)e;
+#endif
+        LOG("[vk] memory: %llu MB for the GPU (its largest heap), %d MB of RAM\n", (unsigned long long)(local >> 20), ram);
+    }
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq, sizeof *qp);
@@ -336,6 +356,27 @@ static void create_device(void) {
         g_vk.dmabuf_import = false;
         LOG("[vk] guest heap as dma-bufs: not on an Intel GPU (not kept coherent with the CPU there): host-pointer import\n");
     }
+    if (g_vk.dmabuf_import) g_vk.small_mem = false;  // (Linux: the whole heap, as it always was there)
+    if (!g_vk.host_import && !g_vk.dmabuf_import)  // (Qualcomm's driver on phones, Wine: discussion #36)
+        LOG("[vk] warning: no VK_EXT_external_memory_host: shaders can't read the game's memory, so its text and HUD are missing\n");
+    // (test) LARECOMP_VK_SPARSE_IMPORT=0: never, the fixed window instead; =1: whatever the driver says (NVIDIA's and AMD's
+    // on Windows take it, though they don't say so: 2026-12-12)
+    const char *si_env = getenv("LARECOMP_VK_SPARSE_IMPORT");
+    if (g_vk.small_mem && g_vk.host_import && !g_vk.dmabuf_import && g_vk.qsparse && have.features.sparseBinding &&
+        have.features.sparseResidencyBuffer && (!si_env || atoi(si_env) != 0)) {
+        VkPhysicalDeviceExternalBufferInfo bi = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+            .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+        VkExternalBufferProperties bp = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        vkGetPhysicalDeviceExternalBufferProperties(g_vk.phys, &bi, &bp);
+        g_vk.sparse_import = si_env || (bp.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+    }
+    if (g_vk.small_mem && g_vk.host_import)
+        LOG("[vk] little memory for the GPU: only part of the guest heap is imported (%s)\n",
+            g_vk.sparse_import ? "in pieces, where its memory pools are" : "a fixed window");
     if (g_vk.dmabuf_import) {
         ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
@@ -454,7 +495,8 @@ static void create_device(void) {
         g_vk.depth_clamp = b->depthClamp;
     }
     b->largePoints = h->largePoints;
-    b->sparseBinding = g_vk.dmabuf_import;
+    b->sparseBinding = g_vk.dmabuf_import || g_vk.sparse_import;
+    b->sparseResidencyBuffer = g_vk.sparse_import;
     b->wideLines = h->wideLines;
     b->imageCubeArray = h->imageCubeArray;
     b->sampleRateShading = h->sampleRateShading;

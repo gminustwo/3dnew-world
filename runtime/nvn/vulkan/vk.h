@@ -44,6 +44,8 @@ typedef struct {
     bool qsparse;       // the queue binds sparse memory (VK_QUEUE_SPARSE_BINDING_BIT)
     bool dmabuf_import;  // the guest heap as dma-bufs in a sparse buffer (exec.c gmem_import_dmabuf)
     uint64_t max_alloc;  // largest single allocation / buffer (maxMemoryAllocationSize, maxBufferSize)
+    bool small_mem;      // an integrated GPU with little memory: not the whole guest heap is imported (exec.c gmem_parts)
+    bool sparse_import;  // host memory can be imported into a sparse buffer (exec.c gmem_parts)
     bool output_layer;  // vertex shaders may write gl_Layer (shaderOutputLayer)
     bool tex_nonuniform;  // sampler arrays indexed per pixel (shaderSampledImageArrayNonUniformIndexing: the translator's
                           // bindless texture arrays; without it those programs are left out)
