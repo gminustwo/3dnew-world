@@ -5016,8 +5016,9 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
                 t->height, (unsigned long long)t->addr);
         }
     }
-    // A full-screen pass drawing the scene into a presented image (a scaled picture of the screen's shape, half its
-    // size or more): noted, so the image keeps what it holds into the next frame (textures.c frame_fresh)
+    // A full-screen pass drawing the scene into a presented image (a render target of the screen's shape, half its
+    // size or more): noted, so the image keeps what it holds into the next frame (textures.c frame_fresh). Scalable, not
+    // scaled: rendered at exactly 1920x1080 the scale is 1, and the pause backdrop stayed the HUD on black (issue #38).
     if (st.rt.ncolor && st.rt.color[0] && r->x[2] <= 6 && renderer_texture_presented(st.rt.color[0]) &&
         st.viewport[0][0] == 0 && st.viewport[0][1] == 0 && st.viewport[0][2] >= st.rt.color[0]->width &&
         st.viewport[0][3] >= st.rt.color[0]->height) {
@@ -5025,9 +5026,8 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
         int ntex = pr->fi->ntex < 64 ? pr->fi->ntex : 64;
         for (int i = 0; i < ntex; i++) {
             NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
-            float sx = 1, sy = 1;
-            if (t) renderer_texture_scale(t, &sx, &sy);
-            if (!t || (sx == 1 && sy == 1) || t == rt || t->width > rt->width || t->height > rt->height ||
+            TexBackend *tb = t ? (TexBackend *)t->backend : NULL;
+            if (!tb || !tb->scalable || t == rt || t->width > rt->width || t->height > rt->height ||
                 t->width * 2 < rt->width || t->height * 2 < rt->height ||
                 fabsf((float)t->width * rt->height - (float)t->height * rt->width) > 0.03f * rt->width * t->height)
                 continue;
