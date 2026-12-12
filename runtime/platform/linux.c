@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -195,7 +196,75 @@ void plat_thread_realtime(uint64_t period_ns) {
 
 // A lower priority (per thread on Linux; raising one's nice needs no privileges): shader builds after entering a room
 // shared a Steam Deck's 8 hardware threads with the game's at equal weight.
-void plat_thread_background(void) { setpriority(PRIO_PROCESS, (id_t)gettid(), 10); }
+
+// ---- performance cores (as windows.c's; not on Android, whose scheduler places an app's threads itself)
+// On a hybrid Intel CPU (performance + efficiency cores) the kernel may leave the game's update, graphics and vsync
+// threads on efficiency cores, where they run far slower (Windows got this from LAS Recomp's f7731d3, Linux had nothing).
+// Issue #23: a Core Ultra 9 185H (6 + 10 cores), its graphics thread at 15-23 ms a frame in Bowser's Fury's fight -
+// whether it sat on the slow cores isn't known.
+// Each of those threads is kept to the performance cores' logical CPUs (all of them: the kernel picks) that the process
+// may use; a thread it starts inherits that, so the shader builds go back to every CPU (plat_thread_background). The
+// kernel names both kinds in /sys/devices/cpu_core/cpus and cpu_atom/cpus, on such CPUs only. LARECOMP_PCORE=0: off;
+// (test) LARECOMP_PCORE_LIST=<cpus, "0-3,8">: those are the performance ones.
+#ifndef __ANDROID__
+static pthread_once_t pcore_once = PTHREAD_ONCE_INIT;
+static cpu_set_t pcore_all, pcore_set;  // what the process may use; the performance ones among them
+static bool pcore_on;
+
+static int cpu_list(const char *s, cpu_set_t *out) {  // "0-11,16": how many
+    CPU_ZERO(out);
+    while (*s >= '0' && *s <= '9') {
+        char *e;
+        long a = strtol(s, &e, 10), b = a;
+        if (*e == '-') b = strtol(e + 1, &e, 10);
+        for (; a <= b && a < CPU_SETSIZE; a++) CPU_SET((int)a, out);
+        s = *e == ',' ? e + 1 : e;
+    }
+    return CPU_COUNT(out);
+}
+
+static void pcore_init(void) {
+    const char *e = getenv("LARECOMP_PCORE"), *list = getenv("LARECOMP_PCORE_LIST");
+    if (e && *e && atoi(e) == 0) {
+        fprintf(stderr, "[pcore] off (LARECOMP_PCORE=0): default scheduling\n");
+        return;
+    }
+    char buf[256] = "";
+    FILE *f = list ? NULL : fopen("/sys/devices/cpu_core/cpus", "r");
+    if (f) {
+        if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+        fclose(f);
+    }
+    cpu_set_t perf;
+    int np = cpu_list(list ? list : buf, &perf);
+    if (!np || sched_getaffinity(0, sizeof pcore_all, &pcore_all)) {
+        fprintf(stderr, "[pcore] CPU not hybrid (%ld logical processors): default scheduling\n", sysconf(_SC_NPROCESSORS_ONLN));
+        return;
+    }
+    CPU_AND(&pcore_set, &pcore_all, &perf);
+    int all = CPU_COUNT(&pcore_all), ok = CPU_COUNT(&pcore_set);
+    pcore_on = ok >= 4 && ok < all;  // (fewer, or no choice: the affinity it was started with decides)
+    fprintf(stderr, "[pcore] hybrid CPU: %d performance logical processors, %d of the %d this process may use%s\n", np, ok, all,
+            pcore_on ? "; game/graphics/vsync threads run on them" : ": default scheduling");
+}
+
+void plat_thread_perf_core(int role) {
+    pthread_once(&pcore_once, pcore_init);
+    if (!pcore_on) return;
+    bool ok = sched_setaffinity(0, sizeof pcore_set, &pcore_set) == 0;
+    static _Atomic int logged;  // (once per role)
+    static const char *const names[] = {"game update", "graphics", "vsync"};
+    if (role < 0 || role > 2 || (atomic_fetch_or(&logged, 1 << role) & (1 << role))) return;
+    fprintf(stderr, "[pcore] %s thread: %s\n", names[role], ok ? "on the performance cores" : "affinity refused");
+}
+#endif
+
+void plat_thread_background(void) {
+    setpriority(PRIO_PROCESS, (id_t)gettid(), 10);
+#ifndef __ANDROID__
+    if (pcore_on) sched_setaffinity(0, sizeof pcore_all, &pcore_all);  // (started by a thread kept to the performance cores)
+#endif
+}
 
 // ---- process
 #if defined(__x86_64__)
