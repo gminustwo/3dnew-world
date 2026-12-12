@@ -272,8 +272,11 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
         if (!cq_calibrated || cand < cq_offset) cq_offset = cand, cq_calibrated = true;
         static int log = -1;  // LARECOMP_LOG_COUNTER=1: the host (provisional) and GPU times of each counter
         if (log < 0) log = getenv("LARECOMP_LOG_COUNTER") != NULL;
-        for (uint32_t k = 0; k < q->n; k++) {
+        static double slow = -1;  // (test) LARECOMP_VK_COUNTER_SCALE=<x>: the GPU takes x times as long, as the game sees
+        if (slow < 0) slow = getenv("LARECOMP_VK_COUNTER_SCALE") ? atof(getenv("LARECOMP_VK_COUNTER_SCALE")) : 1;  // it
+        for (uint32_t k = 0; k < q->n; k++) {                      // (3D World's dynamic resolution on a fast GPU)
             uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)t[k] * per) + cq_offset));
+            if (slow != 1) gpu = (uint64_t)((double)gpu * slow);
             if (log) LOG("[counter] seq %llu #%u at %llx host %.3f gpu %.3f ms\n", (unsigned long long)q->seq, k,
                          (unsigned long long)(uintptr_t)q->out[k], q->out[k][1] * 625.0 / 384 / 1e6, gpu * 625.0 / 384 / 1e6);
             q->out[k][1] = pace_end_counter(k ? q->out[k - 1] : NULL, q->out[k], gpu);
