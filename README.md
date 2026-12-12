@@ -67,6 +67,9 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - Shaders built on the start screen before the game starts, so nothing hitches the first time it's drawn: the first
   start builds the whole game's (about 1,800 shader programs, read from your own game files): a few seconds on a fast
   PC, longer on a Steam Deck or a phone (up to a few minutes, once); later starts are quicker
+- Discord status (Rich Presence): your Discord profile shows that you're playing, where (the course, the world map,
+  Lake Lapcat, an online co-op room) and for how long. Only the Discord app on your computer is told; F1 menu,
+  Gameplay tab turns it off. Windows, macOS and Linux
 - The start screen shows the game's own title pictures (from your files) and checks for updates
 - Report a bug from inside 3DNewWorld (F1 menu: Report a bug): your answers and the log go to
   [Issues](https://github.com/gminustwo/3dnew-world/issues) under your own GitHub account
