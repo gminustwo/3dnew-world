@@ -240,8 +240,9 @@ static void pick_device(void) {
         // Intel's compilers made the switch slow: Bowser's Fury's deep snow (one draw, a ray march through the snow's
         // height) took 6.2 ms of a Radeon 610M's 10.7 ms frame, 1.2 ms as blocks and loops (issues #20 #23: Intel
         // laptops slowed down there). Not on NVIDIA (its compiler crashed on one of TTYDRecomp's), Apple, phones, or
-        // RADV yet (World 1-1 showed patches on a Steam Deck in an earlier try: unchecked). (test) LARECOMP_FLOW_STRUCT=
-        // 1 / 0: on / off on any driver.
+        // RADV, whose compiler has no trouble with the switch: on a Steam Deck (v1.3.5, two runs each) World 1-1's GPU time
+        // was the same and the snow's 7.5 ms went to 7.2, not worth building every shader again. The picture is fine there
+        // too. (test) LARECOMP_FLOW_STRUCT=1 / 0: on / off on any driver.
         extern bool maxwell_flow_struct;
         maxwell_flow_struct = dp.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || dp.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
                               dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS ||
