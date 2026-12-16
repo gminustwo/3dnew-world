@@ -51,6 +51,20 @@ describe("routes", () => {
         const other = await open(`/v1/host?game=0100000000010000&proto=1`);
         expect(await other.next()).toEqual({ t: "error", why: "game" });
     });
+    it("keeps each game's public rooms apart", async () => {
+        const ff = "000400000016e300";
+        const host = await open(`/v1/host?game=${ff}&proto=1`);
+        expect((await host.next()).t).toBe("hello");
+        host.json({ t: "create", scene: 0, max: 6, name: "FF", public: true, info: INFO });
+        const created = await host.next();
+        expect(created.t).toBe("created");
+        const own = await open(`/v1/lobby?game=${ff}&proto=1`);
+        own.json({ t: "list" });
+        expect((await own.next()).rooms.map((r) => r.code)).toContain(created.code);
+        const other = await open(`/v1/lobby?game=${GAME}&proto=1`);
+        other.json({ t: "list" });
+        expect((await other.next()).rooms.map((r) => r.code)).not.toContain(created.code);
+    });
     it("refuses an unknown room", async () => {
         const p = await open("/v1/join/AAAAAA?proto=1");
         expect(await p.next()).toEqual({ t: "error", why: "no-room" });

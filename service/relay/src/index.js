@@ -67,7 +67,7 @@ export default {
     async fetch(request, env) {
         const url = new URL(request.url);
         const parts = url.pathname.split("/").filter(Boolean);
-        if (parts[0] !== "v1") return new Response("3DWorldRecomp online co-op service\n", { status: 404 });
+        if (parts[0] !== "v1") return new Response("Online play room service\n", { status: 404 });
         if (request.headers.get("Upgrade") !== "websocket") return new Response("WebSocket only\n", { status: 426 });
         if (url.searchParams.get("proto") !== String(env.PROTO || "1")) return refuse("update");
 
