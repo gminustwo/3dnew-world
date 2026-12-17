@@ -21,8 +21,8 @@
   "triggers": { "crons": ["17 * * * *"] },
   "vars": {
     // the games served (title ids): Super Mario 3D World + Bowser's Fury (Switch), Metroid Prime: Federation Force (3DS,
-    // USA)
-    "GAMES": "010028600ebda000,000400000016e300",
+    // USA), New Super Mario Bros. U Deluxe (Switch)
+    "GAMES": "010028600ebda000,000400000016e300,0100ea80032ea000",
     "PROTO": "1",
     "CREATE_LIMIT": "500",
     "TURN_LIMIT": "2000",
