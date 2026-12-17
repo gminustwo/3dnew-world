@@ -22,8 +22,8 @@
   "vars": {
     // the games served (title ids): Super Mario 3D World + Bowser's Fury (Switch), Metroid Prime: Federation Force (3DS,
     // USA), New Super Mario Bros. U Deluxe (Switch), The Legend of Zelda: A Link Between Worlds (3DS: its USA and European
-    // copies both use the USA id, so they meet)
-    "GAMES": "010028600ebda000,000400000016e300,0100ea80032ea000,00040000000ec300",
+    // copies both use the USA id, so they meet), Super Mario 3D Land (3DS, USA)
+    "GAMES": "010028600ebda000,000400000016e300,0100ea80032ea000,00040000000ec300,0004000000054000",
     "PROTO": "1",
     "CREATE_LIMIT": "500",
     "TURN_LIMIT": "2000",
