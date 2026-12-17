@@ -22,7 +22,7 @@ import { Budget, monthOf } from "./budget.js";
 export { Room, Directory, Budget };
 
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";  // (no I, L, O, 0, 1: read aloud or typed from a screenshot)
-export const CODE_LEN = 6;
+const CODE_LEN = 6;  // (not exported: wrangler dev takes only functions and handlers from the main module)
 
 export function isCode(s) {
     if (typeof s !== "string" || s.length !== CODE_LEN) return false;

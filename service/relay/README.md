@@ -1,8 +1,10 @@
 # Online co-op room service
 
 A Cloudflare Worker that lets copies of a game port find each other's online rooms and connect: 3DWorldRecomp's
-online co-op, recomp-force's Local Play (Metroid Prime: Federation Force) and Reluxe's online co-op (New Super Mario
-Bros. U Deluxe), each game with its own rooms and public list (`GAMES`). It never carries play: each player's copy connects to the host's copy over WebRTC, directly or through Cloudflare's TURN relay.
+online co-op, recomp-force's Local Play (Metroid Prime: Federation Force), Reluxe's online co-op (New Super Mario Bros.
+U Deluxe) and A Link Between Screens' online co-op (The Legend of Zelda: A Link Between Worlds), each game with its own
+rooms and public list (`GAMES`). It never carries play: each player's copy connects to the host's copy over WebRTC,
+directly or through Cloudflare's TURN relay.
 The service hands out the relay's short-lived credentials, lists public rooms, and passes the few connection-setup
 messages between a host and its players. The message formats are at the top of `src/room.js` and `src/directory.js`.
 
