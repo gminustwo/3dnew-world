@@ -2,8 +2,7 @@
 # Online co-op's transport (runtime/hle/netplay.c: WebRTC data channels, and the WebSocket to the room service):
 # libdatachannel with libjuice (ICE), usrsctp (SCTP) and plog, over Mbed TLS (DTLS, and TLS for wss://) - static
 # libraries from pinned sources (SHA-256 checked) into <prefix>/lib and <prefix>/include, their license texts into
-# <prefix>/licenses/netplay for the packages. Mbed TLS's headers go into <prefix>/include too (the Nextendo client's
-# TLS and HTTPS, runtime/hle/nxtls.c, use it directly). Licenses: libdatachannel and libjuice MPL-2.0 (the package points at
+# <prefix>/licenses/netplay for the packages. Licenses: libdatachannel and libjuice MPL-2.0 (the package points at
 # these sources), usrsctp BSD-3-Clause, plog MIT, Mbed TLS Apache-2.0.
 #   tools/build_netdeps.sh windows            MSYS2 UCRT64 shell (clang, cmake, ninja) -> build/deps-win
 #   tools/build_netdeps.sh linux <arch> <P>   tools/linux/build_deps.sh, inside the build container -> its deps

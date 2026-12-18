@@ -204,15 +204,7 @@ $(NET_OBJ): CXXFLAGS += -DNET_WEBRTC -DRTC_STATIC -I$(NETDEPS)/include
 NET_LIBS := -L$(NETDEPS)/lib -ldatachannel -ljuice -lusrsctp -lmbedtls -lmbedx509 -lmbedcrypto \
             $(if $(filter windows,$(PLATFORM)),-lws2_32 -liphlpapi -lbcrypt -lcrypt32)
 endif
-# Online Play through Nextendo Network (runtime/hle/nextendo.c, nxtls.c, hostnet.c): Mbed TLS from the same netdeps,
-# its headers there too (tools/build_netdeps.sh adds them to an older prefix). Without them: no Nextendo.
-NET_TLS  := $(if $(NET_WEBRTC),$(wildcard $(NETDEPS)/include/mbedtls/ssl.h))
-NX_OBJ   := $(B)/rt/hle/nextendo.o $(B)/rt/hle/nxtls.o $(B)/rt/hle/hostnet.o
-$(NX_OBJ) $(B)/rt/hle/netplay.o $(B)/rt/ui/menu.o: runtime/hle/nextendo.h
-ifneq ($(NET_TLS),)
-$(NX_OBJ) $(B)/rt/hle/netplay.o: RTFLAGS += -DNET_TLS -I$(NETDEPS)/include
-$(NX_OBJ): $(NET_TLS)
-endif
+$(B)/rt/hle/netplay.o $(B)/rt/hle/netmenu.o $(B)/rt/services/fs.o $(B)/rt/ui/menu.o: runtime/hle/netmenu.h
 # Save sync with the player's own save server (runtime/savesync.c): the shared engine in runtime/sync/ (C++17 and the
 # standard library only, the same files in every port), its HTTP over plain sockets (Windows: ws2_32, linked already)
 SYNC_OBJ := $(B)/rt/sync/recomp_saves_client.o $(B)/rt/sync/recomp_saves_sync.o
@@ -253,8 +245,6 @@ $(B)/rt/nvn/smaa_data.o: RTFLAGS += -I$(B)/inc -Ithird_party/smaa/Textures
 # the shipped shader list (tools/shader_list.py) is in exec.c; the inflater (miniz's tinfl, third_party/miniz) in inflate.c
 $(B)/rt/nvn/vulkan/exec.o: runtime/nvn/shader_list.inc
 $(B)/rt/nvn/inflate.o: $(wildcard third_party/miniz/*.h) third_party/miniz/miniz_tinfl.c
-# the QR encoder (Project Nayuki's, third_party/qrcodegen) in qrcode.c: the Nextendo phone sign-in's code
-$(B)/rt/qrcode.o: third_party/qrcodegen/qrcodegen.c third_party/qrcodegen/qrcodegen.h
 # the build's commit in the log's [start] line (runtime/log.c), a "+" after it when runtime/ has changes not committed;
 # log.o is built again when it changes
 BUILD_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD -- runtime 2>/dev/null || echo +)

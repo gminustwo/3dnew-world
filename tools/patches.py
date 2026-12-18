@@ -20,19 +20,67 @@ def entry_hook(hook):
     return emit
 
 
+# The network menu (runtime/hle/netmenu.c rt_netmenu: the game's Connect and Play menu as the online one). Each hook
+# calls rt_netmenu(c, what, arg) around one instruction; the numbers are netmenu.c's NM_* (keep them in step).
+NM_LOCAL_BUTTON, NM_SELF_LINK, NM_ADD_CLOSED, NM_MAIN_SHOWN, NM_FRIEND_MODE, NM_HOST_PICK, NM_JOIN_PICK, NM_JOIN_HOW = range(1, 9)
+_NM = 'extern int rt_netmenu(Cpu *, int, uint64_t); '
+
+
+def _plain(gen, a):
+    ins = gen.lift(a)
+    assert ins.kind in ('op', 'asm'), f'{a:#x}: a network menu hook needs a plain instruction, not {ins.kind}'
+    return ' '.join(gen.render_single(ins, a, None, set()))
+
+
+def nm_before(what, arg='0'):
+    """rt_netmenu, then the instruction"""
+    return lambda gen, a: f'{{ {_NM}rt_netmenu(c, {what}, {arg}); }} {_plain(gen, a)}'
+
+
+def nm_after(what):
+    """the instruction, then rt_netmenu (it may change the registers the instruction set)"""
+    return lambda gen, a: f'{_plain(gen, a)} {{ {_NM}rt_netmenu(c, {what}, 0); }}'
+
+
+def nm_before_call(what):
+    """rt_netmenu (it may change the arguments), then the bl"""
+    def emit(gen, a):
+        ins = gen.lift(a)
+        assert ins.kind == 'bl', f'{a:#x}: not a bl'
+        return (f'{{ {_NM}rt_netmenu(c, {what}, 0); }} c->x[30] = {a + 4:#x}ull; c->pc = {ins.target:#x}ull; '
+                f'rt_dispatch(c);')
+    return emit
+
+
+def nm_tail_call(what):
+    """a tail call (b) that rt_netmenu may do itself (1: the function returns)"""
+    def emit(gen, a):
+        ins = gen.lift(a)
+        assert ins.kind == 'b', f'{a:#x}: not a b'
+        return (f'{{ {_NM}if (rt_netmenu(c, {what}, 0)) return; }} '
+                f'c->pc = {ins.target:#x}ull; __attribute__((musttail)) return rt_dispatch(c);')
+    return emit
+
+
 BUILDS = {
     '635fe25c7cb69847': dict(  # 1.2.2
         projection_set=0x7000738630, projection_ctor=0x7000738550,
         pane_matrix_stores=(0x700069d310, 0x700069d4d0, 0x700069d57c), layout_projection=0x70009702cc,
         smooth=(0x700096bd40, 0x7000735e40, 0x7000418930,
                 0x7000874c10, 0x7000876b60, 0x7000876e40, 0x7000877120, 0x70008772c0, 0x7000877900, 0x7000877d40,
-                0x7000878260, 0x70008785c0)),
+                0x7000878260, 0x70008785c0),
+        netmenu=dict(local_button=0x700018dd5c, online_link=0x700018dd78, add_closed=0x700018de84,
+                     main_shown=(0x700018e650, 0x700018e748), friend_mode=0x700018e964, host_pick=0x700018f5c4,
+                     join_pick=0x700018f6f0, join_how=0x700018fa20)),
     '9f7efc2fb9653e5c': dict(  # 1.0.0
         projection_set=0x70007327e0, projection_ctor=0x7000732700,
         pane_matrix_stores=(0x70006974f0, 0x70006976b0, 0x700069775c), layout_projection=0x70009693dc,
         smooth=(0x7000964e80, 0x700072fff0, 0x7000412f00,
                 0x700086ead0, 0x7000870a20, 0x7000870d00, 0x7000870fe0, 0x7000871180, 0x70008717c0, 0x7000871c60,
-                0x7000872180, 0x70008724e0)),
+                0x7000872180, 0x70008724e0),
+        netmenu=dict(local_button=0x700018c94c, online_link=0x700018c968, add_closed=0x700018ca74,
+                     main_shown=(0x700018d0c0, 0x700018d1b4), friend_mode=0x700018d2dc, host_pick=0x700018d854,
+                     join_pick=0x700018d980, join_how=0x700018dc90)),
 }
 
 
@@ -72,6 +120,24 @@ def patches_for(build):
     # game's step (GameSystem::movement) and nine of al::ModelDrawer's draws, in smooth.c's HOOK_* order.
     for i, a in enumerate(v['smooth']):
         p[a] = entry_hook(i)
+    # The game's Connect and Play menu as the online one (runtime/hle/netmenu.c). Its setup (1.2.2: 0x700018dbc0)
+    # makes each button and links the cursor between them: after Local Wireless Play is made (x25: it), Online Play's
+    # link (up and down to itself: the cursor stays on it - with no link at all the game's cursor code fails), after
+    # the Online Play box's two buttons (the third one added). Connect and Play's appearing (after its cursor is set) and its wait's first frame (Local
+    # Wireless Play grayed out); Online Play picked: its mode, `mov w8, #1` (0 makes it Local Wireless Play's). The
+    # Online Play box's wait: the Create buttons' check (add x1 = "Host": Create Closed Room's name instead when it's
+    # the one) and Join Game's next nerve (add x1 = the room list's: the Join Game box's instead). The Join Game box
+    # (the game's password box) picked: its tail call to start hosting (b), done by rt_netmenu instead.
+    m = v['netmenu']
+    p[m['local_button']] = nm_before(NM_LOCAL_BUTTON, 'c->x[25]')
+    p[m['online_link']] = nm_before_call(NM_SELF_LINK)
+    p[m['add_closed']] = nm_before(NM_ADD_CLOSED)
+    for a in m['main_shown']:
+        p[a] = nm_before(NM_MAIN_SHOWN)
+    p[m['friend_mode']] = lambda gen, a: f'{{ {_NM}c->x[8] = (uint32_t)rt_netmenu(c, {NM_FRIEND_MODE}, 0); }}'
+    p[m['host_pick']] = nm_after(NM_HOST_PICK)
+    p[m['join_pick']] = nm_after(NM_JOIN_PICK)
+    p[m['join_how']] = nm_tail_call(NM_JOIN_HOW)
     return p
 
 

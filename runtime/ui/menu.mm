@@ -161,6 +161,8 @@ static ImGuiKey key_from_pad(SDL_JoystickID which, Uint8 b) {
 static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[96];
+static char g_kbd_title[64] = "Enter your name";
+static bool g_kbd_code;  // (a room code: letters and digits, upper case - runtime/hle/netmenu.c)
 static int g_kbd_max = 8;
 static bool capturing() { return g_open.load() || g_kbd.load() == 1; }
 // The game gets no input while this is true (runtime/hle/input.c): menu or name entry up.
@@ -483,7 +485,7 @@ extern "C" float vk_hdr_ui_nits(void);  // (the same: HUD brightness in nits)
 extern "C" void renderer_frame_times(float out[3]);  // runtime/nvn/vulkan/exec.c (Vulkan only)
 extern "C" void output_scale_render_size(double *w, double *h);
 extern "C" bool netplay_view_locked(void);  // runtime/hle/netplay.c: 16:9 while in an online room
-// In an online room (online co-op's or Nextendo's Online Play) the options that change how the game steps are the
+// In an online room the options that change how the game steps are the
 // game's own: their rows show that value, grayed out, until the room ends - the player's own choice stays saved.
 // room_row: the row's value to show (the setting itself, or the game's own in a room)
 template <typename T> static T *room_row(T *setting, T *own) {
@@ -783,7 +785,7 @@ static void tab_display(void) {
 extern "C" bool motion_available(void);  // runtime/hle/motion.c
 extern "C" const char *motion_direct(void);
 #include "../hle/netplay.h"
-#include "../hle/nextendo.h"
+#include "../hle/netmenu.h"
 extern "C" void upnp_status(char *line, size_t n, char *addr, size_t an);  // runtime/hle/upnp.c
 
 extern "C" const char *discord_status_text(void);  // runtime/discord.c
@@ -840,98 +842,11 @@ static void tab_gameplay(void) {
     opt_end();
 }
 
-// The phone sign-in's panel (in place of the Online tab's description while it waits): Nextendo's sign-in page as a QR
-// code (Project Nayuki's encoder: runtime/qrcode.c), black on white with the 4-module margin readers need, and what to
-// do. LARECOMP_LOG_QR=1 (testing) logs the code's modules once per text, to check the drawing against.
-#include "../../third_party/qrcodegen/qrcodegen.h"
-static void draw_phone_qr(float scale) {
-    static std::string text;
-    static std::vector<uint8_t> qr(qrcodegen_BUFFER_LEN_MAX);
-    static bool ok;
-    char url[1200];
-    if (!nextendo_phone_url(url, sizeof url)) return;
-    if (text != url) {
-        text = url;
-        std::vector<uint8_t> tmp(qrcodegen_BUFFER_LEN_MAX);
-        ok = qrcodegen_encodeText(url, tmp.data(), qr.data(), qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
-                                  qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true);
-        if (ok && getenv("LARECOMP_LOG_QR")) {
-            int n = qrcodegen_getSize(qr.data());
-            std::string rows;
-            for (int y = 0; y < n; y++, rows += '/')
-                for (int x = 0; x < n; x++) rows += qrcodegen_getModule(qr.data(), x, y) ? '1' : '0';
-            LOG("[qr] %d modules: %s\n", n, rows.c_str());
-        }
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::navy));
-    ImGui::TextUnformatted("Scan with your phone");
-    ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(0, 6 * scale));
-    const char *after = "Sign in on the page that opens and allow 3DNewWorld. This finishes by itself, even with the "
-                        "menu closed; Cancel stops it.";
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    float text_h = ImGui::CalcTextSize(after, NULL, false, avail.x).y + 24 * scale;
-    if (!ok) { ImGui::TextUnformatted("The code couldn't be made: use Sign in (the browser) instead."); return; }
-    int n = qrcodegen_getSize(qr.data()), total = n + 8;  // (+ the margin)
-    float side = fminf(avail.x, avail.y - text_h), m = floorf(side / total);  // (whole pixels a module: crisp)
-    if (m < 1) m = 1;
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    p.x = floorf(p.x + (avail.x - m * total) * 0.5f), p.y = floorf(p.y);
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + m * total, p.y + m * total), IM_COL32(255, 255, 255, 255), 12 * scale);
-    for (int y = 0; y < n; y++)
-        for (int x = 0; x < n; x++)
-            if (qrcodegen_getModule(qr.data(), x, y)) {
-                ImVec2 a(p.x + (x + 4) * m, p.y + (y + 4) * m);
-                dl->AddRectFilled(a, ImVec2(a.x + m, a.y + m), IM_COL32(0, 0, 0, 255));
-            }
-    ImGui::Dummy(ImVec2(avail.x, m * total + 12 * scale));
-    ImGui::TextUnformatted(after);
-}
-
-// Online: online co-op (runtime/hle/netplay.c - the game's Local Wireless Play carried over the internet), its own tab
+// Online: online co-op (runtime/hle/netplay.c - the game's Local Wireless Play carried over the internet, its menu's
+// Online Play: runtime/hle/netmenu.c), its own tab
 // since v1.1.0's Gameplay tab had it at the bottom (user 2026-12-02)
 static void tab_online(void) {
     opt_begin("##online", ImGui::GetFontSize() / 34);
-    if (nextendo_built()) {
-        // (runtime/hle/nextendo.h: the game's own Online Play - Local/Online > Online Play - through Nextendo Network)
-        opt_section("Nextendo Network");
-        char st[200], d[2000];
-        nextendo_status(st, sizeof st);
-        snprintf(d, sizeof d,
-                 "The game's own Online Play - Local/Online > Online Play: join a friend's game or make a room - "
-                 "through Nextendo Network, a community-run service that stands in for Nintendo's retired servers. "
-                 "Nintendo's servers are never contacted.\n\n"
-                 "It needs a free Nextendo account (nextendo.network) with its e-mail confirmed and Discord linked. "
-                 "Sign in opens Nextendo's page in your browser; your password goes only to Nextendo, and this "
-                 "computer keeps the sign-in in nextendo_account.json next to your settings - don't share that file. "
-                 "Your friends there are the friends you can play with.\n\n"
-                 "Local Wireless Play below is separate and needs no account.\n\nNow: %s.", st);
-        bool in = nextendo_signed_in(), busy = nextendo_busy();
-        char qr[8];
-        bool phone = nextendo_phone_url(qr, sizeof qr);  // (the phone sign-in waits: its QR code in the panel)
-        if (!in && !nextendo_has_client_id()) opt_disable_next();
-        if (opt_action("Account", busy ? "Cancel" : in ? "Sign out" : "Sign in", d, false)) {
-            if (busy) nextendo_cancel();
-            else if (in) nextendo_sign_out();
-            else nextendo_sign_in();
-        }
-        if (!in) {  // (a Steam Deck's browser is a bother: user 2026-12-05)
-            if (!nextendo_has_client_id() || (busy && !phone)) opt_disable_next();
-            if (opt_action("Sign in with your phone", phone ? "Cancel" : "Show code",
-                           "Shows a code to scan with your phone's camera: sign in on Nextendo's page there and this "
-                           "computer finishes signing in by itself - no browser needed here (handy on a Steam Deck).\n\n"
-                           "The page comes back through 3DNewWorld's sign-in helper, which passes the one-time code to "
-                           "this copy; the code is useless without a secret that never leaves this computer.", false)) {
-                if (phone) nextendo_cancel();
-                else nextendo_sign_in_phone();
-            }
-            if (phone) opt_desc_custom(draw_phone_qr);  // (closing the menu doesn't stop it: the phone can still finish)
-        }
-        opt_toggle("Online Play", &g_settings.nextendo, true,
-                   "On: the game's Online Play goes to Nextendo Network while you're signed in. Off: the game finds "
-                   "no internet, as before, and the account stays signed in for later.");
-    }
     opt_section("Room");
     {
         // (runtime/hle/netplay.c: the game's Local Wireless Play, carried over the internet - one player hosts; through
@@ -960,8 +875,30 @@ static void tab_online(void) {
         }
         opt_text("Your name", g_settings.net_name, sizeof g_settings.net_name, "Player",
                  "The name the other players see: in the room list and over your character. Up to 10 characters. "
-                 "The game reads it when you go into Local Wireless Play.");
-        if (mode != 2) {
+                 "The game reads it when you go into Online Play.");
+        if (mode != 2 && netmenu_active()) {  // (the game's own menu asks: runtime/hle/netmenu.c)
+            netplay_room_code(code, sizeof code);
+            snprintf(d, sizeof d,
+                     "In the game: Local/Online > Online Play.\n\n"
+                     "Join Game: Join an Open Room puts you in the fullest open room that still has space; Enter a "
+                     "Room Code finds a friend's room, open or closed.\n\n"
+                     "Create Open Room: anyone playing this port can join it. Create Closed Room: only the friends "
+                     "you give its code to - the code shows over the game when the room opens, and below.\n\n"
+                     "Every player's play passes through the host's copy, so the player with the steadiest connection "
+                     "(cable rather than Wi-Fi), the fastest PC and the shortest distance to the others should host."
+                     "\n\nNow: %s.", st);
+            opt_action("Rooms", "Online Play", d);  // (only its description: the game's menu does the rest)
+            static bool show_code2;
+            if (!code[0]) show_code2 = false;
+            else {
+                if (opt_action("Your room code", show_code2 ? code : "Show",
+                               "The code of the room you're hosting, for your friends (Join Game > Enter a Room Code). "
+                               "Hidden until you ask, so it stays out of screenshots and streams.", false))
+                    show_code2 = !show_code2;
+                if (opt_button("Copy my room code", "Copies the room code to the clipboard (it isn't drawn here)."))
+                    SDL_SetClipboardText(code);
+            }
+        } else if (mode != 2) {
             netplay_room_code(code, sizeof code);
             snprintf(d, sizeof d,
                      "To join a friend's room: their room code here, then in the game Local/Online > Local Wireless "
@@ -989,14 +926,15 @@ static void tab_online(void) {
             }
         } else {
             upnp_status(rl, sizeof rl, addr, sizeof addr);
+            const char *menu = netmenu_active() ? "Online Play" : "Local Wireless Play";  // (runtime/hle/netmenu.c)
             snprintf(d, sizeof d,
                      "Host on my own port: no room service.\n\n"
-                     "To host: in the game, Local/Online > Local Wireless Play > Create Room. Your router is asked to "
+                     "To host: in the game, Local/Online > %s > Create %sRoom. Your router is asked to "
                      "open port %d (TCP and UDP) to this PC while the room is open; then \"Copy my address\" here gives "
                      "you what your friends enter. If the router won't, forward that port to this PC by hand - or play "
                      "on one home network, with this PC's local address.\n\n"
-                     "To join: enter the host's address here, then Local/Online > Local Wireless Play > Join Game.\n\n"
-                     "Now: %s.", g_settings.net_port, st);
+                     "To join: enter the host's address here, then Local/Online > %s > Join Game.\n\n"
+                     "Now: %s.", menu, netmenu_active() ? "Open " : "", g_settings.net_port, menu, st);
             opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
             opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
             opt_toggle("Open the port on the router", &g_settings.net_upnp, true,
@@ -1723,7 +1661,7 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
                                     ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    osk_card("Enter your name", g_font_big, scale);
+    osk_card(g_kbd_title, g_font_big, scale);
     static bool was_open, was_pad;
     bool pad = g_last_pad.load(), appearing = !was_open || pad != was_pad;  // (switching device: focus the new one)
     was_open = true, was_pad = pad;
@@ -1732,8 +1670,12 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
         ImGui::SetNextItemWidth(-1);
         ImGui::PushFont(g_font_big);
         ImGui::InputText("##name", g_kbd_text, (size_t)(g_kbd_max * 4 + 1 < (int)sizeof g_kbd_text ? g_kbd_max * 4 + 1 : sizeof g_kbd_text),
-                         ImGuiInputTextFlags_CallbackCharFilter,
-                         [](ImGuiInputTextCallbackData *d) -> int { return d->EventChar < 0x20 ? 1 : 0; });
+                         ImGuiInputTextFlags_CallbackCharFilter | (g_kbd_code ? ImGuiInputTextFlags_CharsUppercase : 0),
+                         [](ImGuiInputTextCallbackData *d) -> int {
+                             ImWchar ch = d->EventChar;
+                             if (g_kbd_code) return !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'));
+                             return ch < 0x20 ? 1 : 0;
+                         });
         ImGui::PopFont();
         if ((int)strlen(g_kbd_text) > g_kbd_max) g_kbd_text[g_kbd_max] = 0;
         ImGui::TextDisabled("Enter  confirm      Esc  cancel      (%d / %d)", (int)strlen(g_kbd_text), g_kbd_max);
@@ -1755,7 +1697,14 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     input_reset();
     g_kbd = 1;
     // (test) LARECOMP_KBD_AUTO=<text>: answer at once
-    if (getenv("LARECOMP_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("LARECOMP_KBD_AUTO")); g_kbd = 2; }
+    if (getenv("LARECOMP_KBD_AUTO")) {  // (=@<file>: the file's first line - a host's room code, LARECOMP_NET_CODE_FILE)
+        const char *v = getenv("LARECOMP_KBD_AUTO");
+        snprintf(g_kbd_text, sizeof g_kbd_text, "%s", v);
+        FILE *f = v[0] == '@' ? fopen(v + 1, "r") : NULL;
+        if (f) { if (!fgets(g_kbd_text, sizeof g_kbd_text, f)) g_kbd_text[0] = 0; fclose(f); }
+        g_kbd_text[strcspn(g_kbd_text, "\r\n")] = 0;
+        g_kbd = 2;
+    }
     while (g_kbd.load() == 1 && !g_rt_unwind) {  // ~60 Hz (a reboot cancels)
         uint64_t t0 = SDL_GetTicks();
         backend_represent();
@@ -1767,6 +1716,15 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
     g_kbd = 0;
     input_reset();
     return ok;
+}
+// ... with a title of its own: a room code (runtime/hle/netmenu.c, the game's Join Game > Enter a Room Code)
+extern "C" int menu_keyboard_titled(const char *title, const char *initial, int max_len, char *out, int cap) {
+    snprintf(g_kbd_title, sizeof g_kbd_title, "%s", title);
+    g_kbd_code = true;
+    int r = menu_keyboard_run(initial, max_len, out, cap);
+    snprintf(g_kbd_title, sizeof g_kbd_title, "%s", "Enter your name");
+    g_kbd_code = false;
+    return r;
 }
 
 // The tab bar and its pages, into the current window: the in-game menu, and the start screen's Settings (in_game
@@ -2026,7 +1984,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool popup = achievements_popup_active(!open && !kbd);  // (one just earned: over the game, not over the menu)
     bool players = netplay_overlay_on();
     char notice[320];
-    bool note = nextendo_notice(notice, sizeof notice);  // (an error the game showed: runtime/hle/nextendo.c)
+    bool note = net_note(notice, sizeof notice);  // (a closed room's code, ...: runtime/hle/netmenu.c)
     bool shotnote = SDL_GetTicks() < g_shot_note_until;  // (menu_screenshot_saved)
     if (!open && !kbd && !g_settings.show_fps && !popup && !players && !note && !shotnote) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }

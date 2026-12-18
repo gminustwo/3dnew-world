@@ -71,7 +71,7 @@ typedef int sock_t;
 #include "../settings.h"
 #include "netplay.h"
 #include "netrelay.h"
-#include "nextendo.h"
+#include "netmenu.h"
 
 #define NET_PORT_DEFAULT 41500
 #define PROTO_VERSION 1                 // the frames over TCP / UDP (Host on my own port)
@@ -210,10 +210,9 @@ static void signal_state(void) {
 // Online play locks the view to 16:9 (runtime/hle/game.c widescreen_allowed): the game runs what's near its camera's
 // view, so a copy with a wider view ran enemies and objects at its sides that a 16:9 one didn't, the games drifted
 // apart and the game's own check ended the session ~8 s into a course (an ultrawide PC with a 16:9 Mac, 2026-11-28).
-// From the room being created or joined until it ends: every player's game sees the same, as on Switches. Online Play
-// through Nextendo too, while the game is connected to its game server (nextendo_in_play).
+// From the room being created or joined until it ends: every player's game sees the same, as on Switches.
 static atomic_bool g_room_view;
-bool netplay_view_locked(void) { return atomic_load(&g_room_view) || nextendo_in_play(); }
+bool netplay_view_locked(void) { return atomic_load(&g_room_view); }
 // Which of the player's settings a room sets aside - only those set otherwise than the game's own - over the game for
 // a few seconds as it starts and as it ends (the menu shows them grayed out at the game's own meanwhile: menu.mm)
 void netplay_lock_note(bool on) {
@@ -235,10 +234,10 @@ void netplay_lock_note(bool on) {
     char head[260];
     if (on) {
         snprintf(head, sizeof head, "Online room: your %s %s the game's own until you leave", list, n > 1 ? "are" : "is");
-        nextendo_show_note(head, "Every player's game has to match, or the session ends", 8000);
+        net_note_show(head, "Every player's game has to match, or the session ends", 8000);
     } else {
         snprintf(head, sizeof head, "You left the online room: your %s %s back", list, n > 1 ? "are" : "is");
-        nextendo_show_note(head, NULL, 5000);
+        net_note_show(head, NULL, 5000);
     }
 }
 static void room_view_update(int s) {
@@ -249,7 +248,7 @@ static void room_view_update(int s) {
     if (widescreen_setting())
         LOG("[net] %s\n", in ? "in a room: the view is 16:9 until it ends (every player's game must see the same)"
                              : "the room ended: the view is as the Video tab has it again");
-    if (!nextendo_in_play()) netplay_lock_note(in);  // (in Online Play already: its note said it)
+    netplay_lock_note(in);
 }
 
 static void mesh_reset_all(void);
@@ -1053,14 +1052,18 @@ static const char *net_service(void) {
     const char *e = getenv("LARECOMP_NET_SERVICE");
     return e && *e ? e : NET_SERVICE_DEFAULT;
 }
+// (the game's own menu, when it's the online one: runtime/hle/netmenu.c - what the player picked there comes first)
 static bool net_public(void) {
     const char *e = getenv("LARECOMP_NET_PUBLIC");
-    return e ? atoi(e) != 0 : g_settings.net_public;
+    if (e) return atoi(e) != 0;
+    if (g_netmenu_public >= 0) return g_netmenu_public != 0;
+    return g_settings.net_public;
 }
+static bool net_any(void) { return g_netmenu_join ? g_netmenu_join == 1 : g_settings.net_any; }
 // the code to join: letters and digits, upper case (a typed "ab3 x7q" is AB3X7Q); empty: none
 static void net_room(char out[8]) {
     const char *e = getenv("LARECOMP_NET_ROOM");
-    const char *s = e ? e : g_settings.net_room;
+    const char *s = e ? e : g_netmenu_join == 2 ? g_netmenu_code : g_netmenu_join == 1 ? "" : g_settings.net_room;
     char filed[16] = "";
     const char *rf = getenv("LARECOMP_NET_ROOM_FILE");  // (tests: the code a host wrote with LARECOMP_NET_CODE_FILE)
     FILE *f = rf ? fopen(rf, "r") : NULL;
@@ -1727,6 +1730,13 @@ static void svc_message(const char *j) {
         S.created = true, S.info_dirty = false, S.info_sent = now_ms();
         LOG("[net] room %s open on the room service (%d ms)%s; relay %s\n", code2(S.code, c2), (int)(now_ms() - S.opened),
             net_public() ? ", listed for everyone" : "", S.relay ? "ready" : S.why[0] ? S.why : "unavailable");
+        if (!net_public() && g_netmenu_public == 0) {  // Create Closed Room: the host needs its code for the friends
+            char head[64];
+            snprintf(head, sizeof head, "Closed room: %s", S.code);
+            net_note_quiet(head, "Your friends join with this code: Online Play > Join Game > Enter a Room Code. "
+                                 "It's also in the menu (F1 or Back + Start) > Online.", 30000);
+            LOG("[net] shown over the game: the closed room's code (%s), for 30 s\n", code2(S.code, c2));
+        }
         const char *f = getenv("LARECOMP_NET_CODE_FILE");  // (tests)
         FILE *cf = f ? fopen(f, "w") : NULL;
         if (cf) fprintf(cf, "%s\n", S.code), fclose(cf);
@@ -1769,19 +1779,6 @@ static void svc_message(const char *j) {
             }
             free(obj);
             p = end;
-        }
-        if (g_settings.net_any && !g_settings.net_room[0]) {  // Join any public room: only the fullest one with space
-            int best = -1;                                       // in the game's list, so one press joins it
-            for (int i = 0; i < S.nrooms; i++)
-                if ((S.rooms[i].max <= 0 || S.rooms[i].players < S.rooms[i].max) && (best < 0 || S.rooms[i].players > S.rooms[best].players)) best = i;
-            static char said[8];
-            if (best >= 0 && strcmp(said, S.rooms[best].code)) {
-                char c[8];
-                LOG("[net] join any public room: %s (%d of %d players), the fullest of %d\n", code2(S.rooms[best].code, c), S.rooms[best].players, S.rooms[best].max, S.nrooms);
-            } else if (best < 0 && said[0] != '-') LOG("[net] join any public room: none has space (%d listed)\n", S.nrooms);
-            snprintf(said, sizeof said, "%s", best >= 0 ? S.rooms[best].code : "-");
-            if (best > 0) S.rooms[0] = S.rooms[best];
-            S.nrooms = best >= 0 ? 1 : 0;
         }
         S.rooms_fresh = true;
     } else if (!strcmp(t, "closed")) {
@@ -1894,10 +1891,25 @@ static int relay_scan(NetworkInfo *out, int cap, const ScanFilter *f) {
     if (S.role != SV_LOBBY || strcmp(S.game, game) || (!S.ws && now_ms() - S.opened > 5000)) svc_lobby(game);
     else if (S.open && now_ms() - S.listed > 2000) svc_send("{\"t\":\"list\"}"), S.listed = now_ms(), S.rooms_fresh = false;
     wait_until(rooms_cond, 1500);
-    int n = 0;
+    int n = 0, best = -1;
     if (S.rooms_fresh) g_nlisted = 0;
+    if (net_any()) {  // Join any public room: in the game's list only the fullest one it takes that has space
+        for (int i = 0; i < S.nrooms; i++)
+            if (filter_ok(&S.rooms[i].info, f) && (S.rooms[i].max <= 0 || S.rooms[i].players < S.rooms[i].max) &&
+                (best < 0 || S.rooms[i].players > S.rooms[best].players))
+                best = i;
+        static char said[8];
+        char c[8];
+        if (best >= 0 && strcmp(said, S.rooms[best].code))
+            LOG("[net] join any public room: %s (%d of %d players), the fullest of %d\n", code2(S.rooms[best].code, c),
+                S.rooms[best].players, S.rooms[best].max, S.nrooms);
+        else if (best < 0 && said[0] != '-')
+            LOG("[net] join any public room: none has space (%d listed)\n", S.nrooms);
+        snprintf(said, sizeof said, "%s", best >= 0 ? S.rooms[best].code : "-");
+    }
     for (int i = 0; i < S.nrooms && n < cap; i++)
-        if (filter_ok(&S.rooms[i].info, f)) {
+        if ((best < 0 && !net_any()) || i == best) {
+            if (!filter_ok(&S.rooms[i].info, f)) continue;
             out[n++] = S.rooms[i].info;
             if (S.rooms_fresh && g_nlisted < (int)(sizeof g_listed / sizeof *g_listed)) {
                 snprintf(g_listed[g_nlisted].code, sizeof g_listed[g_nlisted].code, "%s", S.rooms[i].code);
@@ -2287,10 +2299,10 @@ HLE_FUNC("_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRe
     c->x[0] = 0;
 }
 
-// ================================================================ nn::nifm: local mode granted; the internet when a
-// Nextendo Network account is signed in (Online Play: runtime/hle/nextendo.h), never Nintendo's
+// ================================================================ nn::nifm: local mode granted, never the internet
+// (the game's own Online Play went through Nintendo's servers: its menu's Online Play is this port's rooms now -
+// runtime/hle/netmenu.c)
 static bool g_local_mode;
-static bool inet(void) { return !g_local_mode && nextendo_online(); }  // the game's sockets are internet ones now
 HLE_FUNC("_ZN2nn4nifm10InitializeEv", nifm_init) { c->x[0] = 0; }
 HLE_FUNC("_ZN2nn4nifm19SetLocalNetworkModeEb", nifm_local_mode) {
     g_local_mode = c->x[0] & 1;
@@ -2300,21 +2312,16 @@ HLE_FUNC("_ZN2nn4nifm19SetLocalNetworkModeEb", nifm_local_mode) {
 HLE_FUNC("_ZN2nn4nifm20SubmitNetworkRequestEv", nifm_submit) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm20CancelNetworkRequestEv", nifm_cancel) { (void)c; }
 HLE_FUNC("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", nifm_on_hold) { c->x[0] = 0; }
-HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { c->x[0] = g_local_mode || nextendo_online(); }
-// (On a Switch this shows the system's connection screen; here a note over the game says why and where to sign in -
-// without it the game went straight back to its menu and players didn't know why.)
+HLE_FUNC("_ZN2nn4nifm18IsNetworkAvailableEv", nifm_available) { c->x[0] = g_local_mode; }
 HLE_FUNC("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_handle_error) {
-    if (nextendo_online()) { c->x[0] = 0; return; }
-    LOG("[net] the game asked to connect to the internet: only through Nextendo Network here (Settings > Online: sign "
-        "in), never Nintendo's servers\n");
-    nextendo_offline_notice();
+    LOG("[net] the game asked to connect to the internet: never Nintendo's servers here (online play is the game's "
+        "Online Play menu, runtime/hle/netmenu.c)\n");
     c->x[0] = 110u | (2000u << 9);
 }
 HLE_FUNC("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr", nifm_primary_ip) {
     pthread_mutex_lock(&g_net);
     uint32_t ip = L.my_ip;
     pthread_mutex_unlock(&g_net);
-    if (inet()) ip = hn_local_ip();  // (online: this computer's own address)
     if (!ip) { c->x[0] = 110u | (300u << 9); return; }
     *NPTR(uint32_t, 0) = htonl(ip);
     c->x[0] = 0;
@@ -2323,7 +2330,6 @@ HLE_FUNC("_ZN2nn4nifm22GetCurrentIpConfigInfoEPNS_6socket6InAddrES3_S3_S3_S3_", 
     pthread_mutex_lock(&g_net);
     uint32_t ip = L.my_ip;
     pthread_mutex_unlock(&g_net);
-    if (inet()) ip = hn_local_ip();
     if (!ip) { c->x[0] = 110u | (300u << 9); return; }
     uint32_t v[5] = {htonl(ip), htonl(0xFFFFFF00u), htonl((ip & 0xFFFFFF00u) | 1), 0, 0};
     for (int i = 0; i < 5; i++) if (c->x[i]) *NPTR(uint32_t, i) = v[i];
@@ -2363,11 +2369,8 @@ static void sa_write(uint64_t a, uint64_t lenp, uint32_t ip, uint16_t port) {
     if (lenp) *(uint32_t *)(uintptr_t)lenp = 16;
 }
 
-// hostnet.c's answer (-errno) as a call's
-static int hn_ret(int r) { return r < 0 ? fail(-r) : r; }
 static int s_socket(int domain, int type, int proto) {
     if (domain != 2) return fail(E_AFNOSUPPORT);
-    if (inet()) return hn_ret(hn_socket(type, proto));
     pthread_mutex_lock(&g_net);
     for (int i = 0; i < MAX_VSOCK; i++) {
         if (g_vs[i].used) continue;
@@ -2383,7 +2386,6 @@ static int s_bind(int fd, uint64_t addr) {
     uint32_t ip;
     uint16_t port;
     sa_read(addr, &ip, &port);
-    if (hn_is(fd)) return hn_ret(hn_bind(fd, ip, port));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2400,7 +2402,6 @@ static int s_bind(int fd, uint64_t addr) {
     return 0;
 }
 static int s_sendto(int fd, uint64_t buf, uint64_t len, uint32_t ip, uint16_t port) {
-    if (hn_is(fd)) return hn_ret(hn_send(fd, (const void *)(uintptr_t)buf, len, 0, true, ip, port));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2428,13 +2429,6 @@ static bool fd_ready_cond(void) {
     return !v || pkt_ready(v->head);
 }
 static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t addr, uint64_t alen) {
-    if (hn_is(fd)) {
-        uint32_t ip = 0;
-        uint16_t port = 0;
-        int r = hn_recv(fd, (void *)(uintptr_t)buf, len, flags, &ip, &port);
-        if (r >= 0 && addr) sa_write(addr, alen, ip, port);
-        return hn_ret(r);
-    }
     static int ncall;
     if (ncall < log_net() && ncall++ < 6) LOG("[net] the game reads socket %d (flags %#x, len %llu)\n", fd, flags, (unsigned long long)len);
     pthread_mutex_lock(&g_net);
@@ -2468,7 +2462,6 @@ static int s_recvfrom(int fd, uint64_t buf, uint64_t len, int flags, uint64_t ad
     return n;
 }
 static int s_close(int fd) {
-    if (hn_is(fd)) return hn_ret(hn_close(fd));
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2501,34 +2494,6 @@ static int poll_count(void) {
 }
 static bool poll_cond(void) { return poll_count() > 0; }
 static int s_poll(uint64_t fds, uint64_t n, int timeout) {
-    {   // the internet's sockets: all of them (hostnet.c waits), or some among the virtual ones (looked at in turns)
-        uint8_t *f = (uint8_t *)(uintptr_t)fds;
-        int nh = 0;
-        for (uint64_t i = 0; i < n; i++) {
-            int fd;
-            memcpy(&fd, f + i * 8, 4);
-            nh += hn_is(fd);
-        }
-        if (nh && nh == (int)n) return hn_ret(hn_poll(f, (int)n, timeout));
-        if (nh) {
-            uint64_t end = timeout < 0 ? UINT64_MAX : now_ms() + (uint64_t)timeout;
-            for (;;) {
-                for (uint64_t i = 0; i < n; i++) memset(f + i * 8 + 6, 0, 2);
-                pthread_mutex_lock(&g_net);
-                g_poll_fds = f, g_poll_n = (int)n;
-                int r = poll_count();  // (the virtual ones; the others it marks invalid - set again just below)
-                pthread_mutex_unlock(&g_net);
-                for (uint64_t i = 0; i < n; i++) {
-                    int fd;
-                    memcpy(&fd, f + i * 8, 4);
-                    if (hn_is(fd)) { r -= f[i * 8 + 6] || f[i * 8 + 7]; memset(f + i * 8 + 6, 0, 2); }
-                }
-                r += hn_poll_now(f, (int)n);
-                if (r || now_ms() >= end) return r;
-                plat_sleep_until_ns(plat_now_ns() + 5000000);
-            }
-        }
-    }
     static int ncall;
     if (ncall < log_net() && ncall++ < 6) LOG("[net] the game polls %llu socket(s), timeout %d\n", (unsigned long long)n, timeout);
     pthread_mutex_lock(&g_net);
@@ -2547,7 +2512,6 @@ static int s_poll(uint64_t fds, uint64_t n, int timeout) {
     return r;
 }
 static int s_setsockopt(int fd, int level, int name, uint64_t val, int len) {
-    if (hn_is(fd)) return hn_ret(hn_setsockopt(fd, level, name, (const void *)(uintptr_t)val, (uint32_t)len));
     if (log_net()) LOG("[net] the game sets option %#x/%#x on socket %d (%d bytes)\n", level, name, fd, len);
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
@@ -2561,7 +2525,6 @@ static int s_setsockopt(int fd, int level, int name, uint64_t val, int len) {
     return 0;
 }
 static int s_getsockopt(int fd, int level, int name, uint64_t val, uint64_t lenp) {
-    if (hn_is(fd)) return hn_ret(hn_getsockopt(fd, level, name, (void *)(uintptr_t)val, (uint32_t *)(uintptr_t)lenp));
     if (!vs_get(fd)) return fail(E_BADF);
     if (val && lenp && *(uint32_t *)(uintptr_t)lenp >= 4) {
         int v = level == 0xFFFF && (name == 0x1001 || name == 0x1002) ? 0x40000 : 0;  // (buffer sizes; SO_ERROR 0)
@@ -2571,7 +2534,6 @@ static int s_getsockopt(int fd, int level, int name, uint64_t val, uint64_t lenp
     return 0;
 }
 static int s_fcntl(int fd, int cmd, int arg) {
-    if (hn_is(fd)) return hn_ret(hn_fcntl(fd, cmd, arg));
     if (log_net()) LOG("[net] the game's fcntl %d %#x on socket %d\n", cmd, arg, fd);
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
@@ -2583,13 +2545,6 @@ static int s_fcntl(int fd, int cmd, int arg) {
     return r;
 }
 static int s_getsockname(int fd, uint64_t addr, uint64_t lenp) {
-    if (hn_is(fd)) {
-        uint32_t ip = 0;
-        uint16_t port = 0;
-        int r = hn_sockname(fd, false, &ip, &port);
-        if (r >= 0) sa_write(addr, lenp, ip, port);
-        return hn_ret(r);
-    }
     pthread_mutex_lock(&g_net);
     VSock *v = vs_get(fd);
     if (!v) { pthread_mutex_unlock(&g_net); return fail(E_BADF); }
@@ -2618,7 +2573,6 @@ static void sendto_c(Cpu *c) {
 HLE_FUNC("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", so_sendto) { sendto_c(c); }
 HLE_FUNC("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", so_sendto2) { sendto_c(c); }
 static void send_c(Cpu *c) {
-    if (hn_is((int)c->x[0])) { RET_INT(hn_ret(hn_send((int)c->x[0], (const void *)(uintptr_t)c->x[1], c->x[2], (int)c->x[3], false, 0, 0))); return; }
     VSock *v = vs_get((int)c->x[0]);
     if (!v) { RET_INT(fail(E_BADF)); return; }
     if (!v->peer_ip) { RET_INT(fail(E_NOTCONN)); return; }
@@ -2637,7 +2591,6 @@ HLE_FUNC("nnsocketRecv", so_recv2) { RET_INT(s_recvfrom((int)c->x[0], c->x[1], c
 HLE_FUNC("_ZN2nn6socket5CloseEi", so_close) { RET_INT(s_close((int)c->x[0])); }
 HLE_FUNC("nnsocketClose", so_close2) { RET_INT(s_close((int)c->x[0])); }
 HLE_FUNC("_ZN2nn6socket8ShutdownEii", so_shutdown) {
-    if (hn_is((int)c->x[0])) { RET_INT(hn_ret(hn_shutdown((int)c->x[0], (int)c->x[1]))); return; }
     RET_INT(vs_get((int)c->x[0]) ? 0 : fail(E_BADF));
 }
 HLE_FUNC("_ZN2nn6socket4PollEP6pollfdmi", so_poll) { RET_INT(s_poll(c->x[0], c->x[1], (int)c->x[2])); }
@@ -2656,27 +2609,12 @@ HLE_FUNC("nnsocketFcntl", so_fcntl2) { RET_INT(s_fcntl((int)c->x[0], (int)c->x[1
 HLE_FUNC("_ZN2nn6socket11GetSockNameEiP8sockaddrPj", so_getname) { RET_INT(s_getsockname((int)c->x[0], c->x[1], c->x[2])); }
 HLE_FUNC("nnsocketGetSockName", so_getname2) { RET_INT(s_getsockname((int)c->x[0], c->x[1], c->x[2])); }
 HLE_FUNC("nnsocketGetPeerName", so_getpeer) {
-    if (hn_is((int)c->x[0])) {
-        uint32_t ip = 0;
-        uint16_t port = 0;
-        int r = hn_sockname((int)c->x[0], true, &ip, &port);
-        if (r >= 0) sa_write(c->x[1], c->x[2], ip, port);
-        RET_INT(hn_ret(r));
-        return;
-    }
     VSock *v = vs_get((int)c->x[0]);
     if (!v || !v->peer_ip) { RET_INT(fail(v ? E_NOTCONN : E_BADF)); return; }
     sa_write(c->x[1], c->x[2], v->peer_ip, v->peer_port);
     RET_INT(0);
 }
 static void connect_c(Cpu *c) {
-    if (hn_is((int)c->x[0])) {
-        uint32_t ip;
-        uint16_t port;
-        sa_read(c->x[1], &ip, &port);
-        RET_INT(hn_ret(hn_connect((int)c->x[0], ip, port)));
-        return;
-    }
     VSock *v = vs_get((int)c->x[0]);
     if (!v) { RET_INT(fail(E_BADF)); return; }
     if (!v->dgram) { RET_INT(fail(E_CONNREFUSED)); return; }  // (TCP: nothing to connect to here)
@@ -2685,23 +2623,14 @@ static void connect_c(Cpu *c) {
 }
 HLE_FUNC("_ZN2nn6socket7ConnectEiPK8sockaddrj", so_connect) { connect_c(c); }
 HLE_FUNC("nnsocketConnect", so_connect2) { connect_c(c); }
-HLE_FUNC("_ZN2nn6socket6ListenEii", so_listen) {
-    RET_INT(hn_is((int)c->x[0]) ? hn_ret(hn_listen((int)c->x[0], (int)c->x[1])) : fail(E_INVAL));
-}
-HLE_FUNC("_ZN2nn6socket6AcceptEiP8sockaddrPj", so_accept) {
-    if (!hn_is((int)c->x[0])) { RET_INT(fail(E_INVAL)); return; }
-    uint32_t ip = 0;
-    uint16_t port = 0;
-    int r = hn_accept((int)c->x[0], &ip, &port);
-    if (r >= 0) sa_write(c->x[1], c->x[2], ip, port);
-    RET_INT(hn_ret(r));
-}
+HLE_FUNC("_ZN2nn6socket6ListenEii", so_listen) { RET_INT(fail(E_INVAL)); }  // (no TCP here)
+HLE_FUNC("_ZN2nn6socket6AcceptEiP8sockaddrPj", so_accept) { RET_INT(fail(E_INVAL)); }
 HLE_FUNC("_ZN2nn6socket12GetLastErrnoEv", so_errno) { RET_INT(t_errno); }
 HLE_FUNC("nnsocketGetLastErrno", so_errno2) { RET_INT(t_errno); }
 HLE_FUNC("_ZN2nn6socket12GetLastErrorEv", so_errno3) { RET_INT(t_errno); }
 HLE_FUNC("nnsocketSetLastErrno", so_set_errno) { t_errno = (int)c->x[0]; RET_INT(0); }
-// Name lookups: only online (Nextendo Network: Nintendo's names go to its server, hostnet.c hn_resolve). The answers
-// are in guest memory from a ring of slots, each kept until 64 lookups later (the game reads them right away).
+// Name lookups: none found (no internet for the game: never Nintendo's servers). The answers would be in guest memory
+// from a ring of slots, each kept until 64 lookups later (the game reads them right away).
 enum { NAME_SLOTS = 64, NAME_SLOT = 384 };
 static uint8_t *name_slot(void) {
     static uint8_t *ring;
@@ -2718,10 +2647,10 @@ static bool lookup(const char *name, uint32_t *ip) {
         else full[k++] = name[i];
     }
     full[k] = 0;
-    bool ok = inet() && name && !hn_resolve(full, ip);
+    (void)ip;
     static int nlog;
-    if (nlog++ < 24) LOG("[net] the game looks up %s: %s\n", name ? full : "(none)", ok ? "found" : inet() ? "not found" : "offline");
-    return ok;
+    if (nlog++ < 24) LOG("[net] the game looks up %s: offline\n", name ? full : "(none)");
+    return false;
 }
 // GetAddrInfo(node, service, hints, res **): one IPv4 answer, {int flags, family, socktype, protocol; u32 addrlen; then
 // two pointers - nn::socket::AddrInfo: sockaddr *addr, char *canonname; BSD's addrinfo: canonname, addr - then next}
