@@ -1092,7 +1092,7 @@ static struct {
     int seat;
     bool failed;               // refused (why) or unreachable
     int nrooms;                // lobby: the last list
-    struct { char code[8]; NetworkInfo info; } rooms[16];
+    struct { char code[8]; NetworkInfo info; int players, max; } rooms[16];
     bool rooms_fresh;
     uint64_t listed;
 } S;
@@ -1762,10 +1762,26 @@ static void svc_message(const char *j) {
             if (!obj) break;
             memcpy(obj, o, n), obj[n] = 0;
             if (json_str(obj, "code", S.rooms[S.nrooms].code, sizeof S.rooms[S.nrooms].code) &&
-                json_info(obj, "info", &S.rooms[S.nrooms].info))
+                json_info(obj, "info", &S.rooms[S.nrooms].info)) {
+                S.rooms[S.nrooms].players = (int)json_int(obj, "players", 0);
+                S.rooms[S.nrooms].max = (int)json_int(obj, "max", 0);
                 S.nrooms++;
+            }
             free(obj);
             p = end;
+        }
+        if (g_settings.net_any && !g_settings.net_room[0]) {  // Join any public room: only the fullest one with space
+            int best = -1;                                       // in the game's list, so one press joins it
+            for (int i = 0; i < S.nrooms; i++)
+                if ((S.rooms[i].max <= 0 || S.rooms[i].players < S.rooms[i].max) && (best < 0 || S.rooms[i].players > S.rooms[best].players)) best = i;
+            static char said[8];
+            if (best >= 0 && strcmp(said, S.rooms[best].code)) {
+                char c[8];
+                LOG("[net] join any public room: %s (%d of %d players), the fullest of %d\n", code2(S.rooms[best].code, c), S.rooms[best].players, S.rooms[best].max, S.nrooms);
+            } else if (best < 0 && said[0] != '-') LOG("[net] join any public room: none has space (%d listed)\n", S.nrooms);
+            snprintf(said, sizeof said, "%s", best >= 0 ? S.rooms[best].code : "-");
+            if (best > 0) S.rooms[0] = S.rooms[best];
+            S.nrooms = best >= 0 ? 1 : 0;
         }
         S.rooms_fresh = true;
     } else if (!strcmp(t, "closed")) {
