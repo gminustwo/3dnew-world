@@ -41,14 +41,11 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - Field of view (F1 menu, Gameplay tab)
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected
-- Online co-op: the game's Local Wireless Play carried over the internet. One player makes a room and gets a code,
-  friends join with it (or from the list of public rooms); the copies talk directly when they can and through a
-  relay when they can't, on any home network (or always through the relay, so no one sees another player's internet
-  address). A panel shows each player's frame rate and distance when there's lag. Hosting on your own port, with no
-  server at all, is still there (F1 menu, Online tab; see [Online co-op](#online-co-op))
-- Online Play through Nextendo Network: the game's own Online Play - join a friend's game or make a room - with a free
-  Nextendo account, a community-run service in place of Nintendo's retired servers (F1 menu, Online tab; see
-  [Online Play through Nextendo Network](#online-play-through-nextendo-network))
+- Online co-op in the game's own menu: Local/Online > Online Play. Join an open room, enter a friend's room code, or
+  make an open or closed room; the copies talk directly when they can and through a relay when they can't, on any
+  home network (or always through the relay, so no one sees another player's internet address). A panel shows each
+  player's frame rate and distance when there's lag. Hosting on your own port, with no server at all, is still there
+  (F1 menu, Online tab; see [Online co-op](#online-co-op))
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
   360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
   on player 1's controller, no figure needed
@@ -199,19 +196,20 @@ macOS and Android).
 
 ## Online co-op
 
-The game's Local Wireless Play, over the internet: each player runs their own copy, and the game keeps everyone in
-step as it does with Switches side by side. Settings are in the F1 menu, Online tab. Every way to get online - a room
-code, your own port, and Online Play through Nextendo Network - in two minutes:
+Each player runs their own copy, and the game keeps everyone in step as it does with Switches side by side. It all
+starts in the game's own menu: Local/Online > **Online Play** (the game's Online Play went through Nintendo's
+servers; here it opens this port's rooms, and Local Wireless Play is grayed out).
 
-https://github.com/user-attachments/assets/f8ce242b-5608-4550-9b67-5ae4ec836d0c
+- **Join Game > Join an Open Room** puts you in the fullest open room that still has space: its host is the one name
+  in the room list, and one press joins it.
+- **Join Game > Enter a Room Code** finds a friend's room, open or closed: type its code (with a controller, an
+  on-screen keyboard comes up).
+- **Create Open Room**: anyone playing this port can join it.
+- **Create Closed Room**: only the friends you give its code to. The code shows over the game when the room opens,
+  and the F1 menu's Online tab has it too (**Your room code**, hidden until you ask so it stays out of screenshots and
+  streams, or **Copy my room code**).
 
-- **Host:** in the game, Local/Online > Local Wireless Play > Create Room. The menu's **Your room code** (hidden until
-  you ask, so it stays out of screenshots and streams) or **Copy my room code** gives you the code for your friends.
-  **Show my room to everyone** also lists the room for players who join without a code.
-- **Join:** enter the friend's code as **Room code**, then Local/Online > Local Wireless Play > Join Game. With no code,
-  the game's room list shows the public rooms.
-- **Join any public room** (Settings > Online): with no code, the room list holds only the fullest public room that
-  still has space, so one press joins it.
+The rest of the settings are in the F1 menu, Online tab.
 
 **Connection** picks how the copies reach each other:
 
@@ -222,8 +220,8 @@ https://github.com/user-attachments/assets/f8ce242b-5608-4550-9b67-5ae4ec836d0c
   any home network, including mobile and carrier-shared connections; a little more lag (in a test on one PC, about
   30 ms more there and back than a direct link).
 - **Host on my own port**: no room service. The host's router must let the others in (the port is opened by UPnP when
-  the router allows it, or by hand); the others type the host's address. Copies from before room codes (v1.0.x) play
-  only this way.
+  the router allows it, or by hand); the others type the host's address (Online tab: **Host to join**), then Online
+  Play > Join Game. Copies from before room codes (v1.0.x) play only this way.
 
 Private relay and Direct first meet in one room: between a player on Private relay and any other, play goes through
 the relay. Copies from v1.1.0 had Private relay as the default and keep the setting they have; switch to Direct first
@@ -242,50 +240,19 @@ up when there's lag - a game below full speed, a copy at its limit (its frame ra
 150 ms away - and says which it is.
 
 Private relay and Direct first use this port's room service, a small Cloudflare Worker (its code: `service/relay/`).
-It sees the room code, the game's room details (the player count, and the host's name for a public room) and each
+It sees the room code, the game's room details (the player count, and the host's name for an open room) and each
 connection's address while it puts players in touch; it keeps no addresses. Play itself is encrypted between the
 copies (WebRTC), so the relay passes it on without being able to read it. The relay has a monthly allowance; if it's
 used up, Private relay rooms can't start until the next month, and Direct first or your own port still work.
 
-### Online Play through Nextendo Network
-
-The game's own Online Play (Local/Online > Online Play) works through [Nextendo Network](https://nextendo.network), a
-community-run service that stands in for Nintendo's retired servers. Nintendo's servers are never contacted.
-
-1. Make a free account at nextendo.network, confirm its e-mail and link your Discord account (Nextendo refuses the
-   login otherwise).
-2. F1 menu (or the start screen's Settings), Online tab: **Nextendo Network > Account: Sign in**. Nextendo's page opens
-   in your browser: sign in there and allow the port. Your password goes only to Nextendo.
-   No browser handy (a Steam Deck)? **Sign in with your phone** shows a QR code instead: scan it, sign in on Nextendo's
-   page on the phone and allow "3DNewWorld (phone sign-in)", and the game finishes signing in by itself.
-3. In the game: Local/Online > Online Play. Without a sign-in the game goes back to its menu, and a note over the game
-   says where to sign in.
-
-The sign-in stays on this computer in `nextendo_account.json`, next to your settings (`3dnewworld.ini`): don't
-share that file. **Sign out** deletes it; turning **Online Play** off keeps you signed in but gives the game no
-internet. The friends you play with are your Nextendo friends (add them at nextendo.network).
-
-One Nextendo account is online on one device at a time: to play together on two devices (a PC and a Steam Deck),
-use two accounts that are friends.
-
 Every player's game has to play exactly the same, or the game ends the session ("An error has occurred") as soon as
-someone moves. So while you're in Online Play - as in an online co-op room - the options that change how the game plays
-are the game's own: a 16:9 view, 60 fps, the game's field of view, 360-degree and Wii U movement off, maximum GPU clocks
-off. A note over the game says which of yours were set aside, the menu shows those rows grayed out, and your choices
-come back when you leave. Play with others on 3DNewWorld 1.3.1 or later: older versions don't do this.
+someone moves. So while you're in a room the options that change how the game plays are the game's own: a 16:9 view,
+60 fps, the game's field of view, 360-degree and Wii U movement off, maximum GPU clocks off. A note over the game says
+which of yours were set aside, the menu shows those rows grayed out, and your choices come back when you leave. Play
+with others on 3DNewWorld 1.3.1 or later: older versions don't do this.
 
-When something goes wrong, the game's error code shows over the game for a few seconds and goes into the log:
-2306-0802 means Nextendo refused the login (an e-mail not confirmed, Discord not linked, or the account online
-somewhere else); 2618-0201 means the game's NAT check failed (a VPN, a strict router or firewall); other 2618-xxxx
-codes mean no connection to the other player, from either side's network or firewall. When Nextendo's NAT-check server
-answers on only one of its two ports (it did on 2026-12-05), the port sends the game's NAT check to the one that
-answers - the log says so.
-
-The port sends your Nextendo sign-in only to nextendo.network. The phone sign-in's one-time code comes back through
-the port's small sign-in helper (`service/nxauth`, a Cloudflare Worker), which keeps it at most three minutes for the
-game to pick up; the code is useless without a secret that never leaves your computer, and the helper keeps no logs.
-The game's own traffic goes to Nextendo's servers, over TLS checked against Nextendo's server key. Local Wireless Play
-(above) is separate and needs no account.
+When the game shows an error (2618-xxxx: no connection to the other player, from either side's network or firewall),
+its code shows over the game for a few seconds and goes into the log.
 
 ## Reporting a problem
 
@@ -387,7 +354,6 @@ The Windows release includes these components; their source code for the exact v
 | Baloo 2 font (SemiBold) | 1.640 | SIL OFL 1.1 | https://github.com/EkType/Baloo2 |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 | miniz (its inflater, built in) | 3.1.2 | MIT | https://github.com/richgel999/miniz |
-| QR Code generator (C, built in: the Nextendo phone sign-in) | 1.8.0 | MIT | https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c |
 | AMD FSR SDK runtime: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` (AMD's signed binaries; FSR 3 / 4) | 2.4.0 | AMD's license (binary redistribution; `AMD-FSR-LICENSE.md`) | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0 (`tools/fetch_ffx.sh`) |
 
 The build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_windows.sh`

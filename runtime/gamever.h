@@ -8,6 +8,11 @@
 enum { GAMEVER_122, GAMEVER_100, GAMEVER_COUNT };
 
 typedef struct {
+    uint64_t op_new, button_ctor, group_add, group_link, group_decided, group_end1, group_end2, button_disable,
+        set_nerve, nerve_hoststart, nerve_search;
+} NetMenuAddrs;
+
+typedef struct {
     const char *name;            // "1.2.2"
     uint8_t build_id[8];         // main's NSO build id (its first 8 bytes)
     uint64_t text_size;          // main's text segment
@@ -23,6 +28,10 @@ typedef struct {
     uint64_t pre_draw_graphics, calc_skeleton, calc_shape;
     uint64_t wiiu_physics;       // .bss: a byte, the game's own switch for the Wii U's movement and physics
     uint64_t stick_snap[2];      // .rodata: the stick's snap angles toward the 8 directions (11.7 and 18 degrees)
+    // runtime/hle/netmenu.c: the network menu's (its layout RCS_PauseNetwork) - operator new, a button's constructor,
+    // the button group's add / cursor link / "this button picked" / two that end its turn, a button's Disable,
+    // setNerve, and the nerves of the password box's appearing and the room list's appearing
+    NetMenuAddrs netmenu;
 } GameVer;
 
 extern const GameVer g_game_versions[GAMEVER_COUNT];

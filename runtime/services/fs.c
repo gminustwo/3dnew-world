@@ -15,6 +15,7 @@
 #include "../ipc.h"
 #include "../romfs_build.h"
 #include "../mods.h"
+#include "../hle/netmenu.h"
 #include "../savesync.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -237,7 +238,7 @@ static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const 
 // the end of the image, where reads go to the mod's file), and its files the RomFS doesn't have are added to it, in
 // folders it has (LAS Recomp's randomizer seeds came this way). When two mods have a file, the higher one's is used.
 // Taken as the game opens its RomFS (rom_index): a change is used from the game's next start.
-#define OV_MODS MODS_MAX
+#define OV_MODS (MODS_MAX + 1)  // (+ the online menu's files: runtime/hle/netmenu.c)
 static char ov_root[OV_MODS][1100], ov_name[OV_MODS][256];
 static int ov_nroots, ov_rep[OV_MODS], ov_add[OV_MODS], ov_cov[OV_MODS];
 
@@ -404,7 +405,14 @@ static void rom_index(void) {
     uint64_t h[10];
     if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
     mods_scan();  // (the mods folder as it is now, the Mods tab's order and switches)
-    ov_nroots = mods_romfs_roots(ov_root, ov_name, OV_MODS);
+    ov_nroots = mods_romfs_roots(ov_root, ov_name, OV_MODS - 1);
+    int nmods = ov_nroots;
+    netmenu_build();  // (the online menu's game files, built from the player's: served after every mod's)
+    if (netmenu_romfs_root()) {
+        snprintf(ov_root[ov_nroots], sizeof ov_root[0], "%s", netmenu_romfs_root());
+        snprintf(ov_name[ov_nroots], sizeof ov_name[0], "%s", "(the online menu)");
+        ov_nroots++;
+    }
     memset(ov_rep, 0, sizeof ov_rep), memset(ov_add, 0, sizeof ov_add), memset(ov_cov, 0, sizeof ov_cov);
     // header: size, dir hash (off,size), dir meta (off,size), file hash (off,size), file meta (off,size), data off
     uint64_t doff = h[3], dsz = h[4], foff = h[7], fsz = h[8];
@@ -461,7 +469,8 @@ static void rom_index(void) {
     if (ov_n) LOG("[fs] overlay: %d romfs files replaced\n", ov_n);
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     add_new_files(h, dmeta, dsz, fsz);
-    for (int k = 0; k < ov_nroots; k++) mods_note_romfs(ov_name[k], ov_rep[k], ov_add[k], ov_cov[k]);
+    for (int k = 0; k < nmods; k++) mods_note_romfs(ov_name[k], ov_rep[k], ov_add[k], ov_cov[k]);
+    if (ov_nroots > nmods) netmenu_served(ov_rep[nmods], ov_cov[nmods]);
     qsort(rom_files, rom_nfiles, sizeof *rom_files, rom_cmp);
     free(dmeta);
     free(fmeta);
