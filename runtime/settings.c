@@ -307,6 +307,7 @@ void settings_load(void) {
         else if (!strcmp(key, "nextendo")) g_settings.nextendo = atoi(val) != 0;
         else if (!strcmp(key, "net_room")) snprintf(g_settings.net_room, sizeof g_settings.net_room, "%s", val);
         else if (!strcmp(key, "net_public")) g_settings.net_public = atoi(val) != 0;
+        else if (!strcmp(key, "net_any")) g_settings.net_any = atoi(val) != 0;
         else if (!strcmp(key, "net_overlay")) g_settings.net_overlay = atoi(val) < 0 ? 0 : atoi(val) > 2 ? 2 : atoi(val);
         else if (!strcmp(key, "stick_pointer_speed")) g_settings.stick_pointer_speed = (float)atof(val);
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
@@ -469,6 +470,7 @@ static void write_settings(void *o) {
     put(o, "stick_pointer = %d\nstick_pointer_speed = %g\n", g_settings.stick_pointer, g_settings.stick_pointer_speed);
     put(o, "net_join = %s\nnet_port = %d\nnet_upnp = %d\n", g_settings.net_join, g_settings.net_port, g_settings.net_upnp);
     put(o, "net_name = %s\n", g_settings.net_name);
+    put(o, "net_any = %d\n", g_settings.net_any);
     put(o, "net_mode = %s\nnet_room = %s\nnet_public = %d\nnet_overlay = %d\n", g_settings.net_mode, g_settings.net_room,
         g_settings.net_public, g_settings.net_overlay);
     put(o, "nextendo = %d\n", g_settings.nextendo);

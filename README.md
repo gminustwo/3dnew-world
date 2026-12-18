@@ -210,6 +210,8 @@ https://github.com/user-attachments/assets/f8ce242b-5608-4550-9b67-5ae4ec836d0c
   **Show my room to everyone** also lists the room for players who join without a code.
 - **Join:** enter the friend's code as **Room code**, then Local/Online > Local Wireless Play > Join Game. With no code,
   the game's room list shows the public rooms.
+- **Join any public room** (Settings > Online): with no code, the room list holds only the fullest public room that
+  still has space, so one press joins it.
 
 **Connection** picks how the copies reach each other:
 

@@ -974,6 +974,9 @@ static void tab_online(void) {
             opt_toggle("Show my room to everyone", &g_settings.net_public, false,
                        "A room you host is listed for every player of this port who joins without a code, not only "
                        "for those you give the code to. From the next room you make.");
+            opt_toggle("Join any public room", &g_settings.net_any, false,
+                       "With no room code: the game's Join Game list shows only the fullest public room that still has "
+                       "space, so one press joins it. Off: every public room is listed.");
             static bool show_code;
             if (!code[0]) show_code = false;
             else {
