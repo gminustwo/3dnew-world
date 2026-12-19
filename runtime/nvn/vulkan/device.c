@@ -405,7 +405,8 @@ static void create_device(void) {
     }
     if (g_vk.dmabuf_import) g_vk.small_mem = false;  // (Linux: the whole heap, as it always was there)
     if (!g_vk.host_import && !g_vk.dmabuf_import)  // (Qualcomm's driver on phones, Wine: discussion #36)
-        LOG("[vk] warning: no VK_EXT_external_memory_host: shaders can't read the game's memory, so its text and HUD are missing\n");
+        LOG("[vk] no VK_EXT_external_memory_host: the text's data is copied for each draw; what the GPU computes for the game "
+            "(some of Bowser's Fury's effects) isn't kept\n");
     // (test) LARECOMP_VK_SPARSE_IMPORT=0: never, the fixed window instead; =1: whatever the driver says (NVIDIA's and AMD's
     // on Windows take it, though they don't say so: 2026-12-12)
     const char *si_env = getenv("LARECOMP_VK_SPARSE_IMPORT");

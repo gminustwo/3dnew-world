@@ -1,6 +1,6 @@
 # 3DNewWorld on Android (experimental)
 
-**Status:** the Android build (arm64-v8a; Vulkan 1.3, so Android 13+ in practice) is built and packaged, and the game
+**Status:** the Android build (arm64-v8a; Android 13+ and a graphics driver with Vulkan 1.3, which not every Android 13 phone has) is built and packaged, and the game
 code a computer builds for it links against it, but it hasn't run on a phone yet (the runtime it comes from,
 PrimeRecomp's, reached its title screen in Android's emulator). Expect a phone not to boot the first time: the log
 says why.

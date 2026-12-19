@@ -156,7 +156,8 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DNewWorld on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
+4. Open 3DNewWorld on the phone. It needs a controller, and a graphics driver with Vulkan 1.3: Android 13 alone isn't
+   enough (phones with an Adreno 650, for one, stay at Vulkan 1.1).
 
 It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
 first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
