@@ -193,6 +193,9 @@ typedef struct {
     bool check_updates;  // the start screen asks GitHub for a newer release (runtime/update.c; Settings > Prelaunch)
     bool setup_all_cores;  // setup compiles the game code on every processor core (on by default); off: half of them,
                            // slower but easier on CPUs that fail under full load (launcher.mm build_game_code)
+    char gpu_driver[80];  // Android: the graphics driver the player added and chose, its folder's name ("": the phone's own;
+                          // runtime/nvn/vulkan/gpu_driver.c, Settings > Prelaunch > Graphics driver)
+    bool skip_start_screen;  // Android: the game starts by itself, as --play does on a computer (runtime/ui/launcher.mm)
     bool discord;        // the Discord app on this computer shows the game on the player's profile: the world, the item
                          // percentage, the time played (runtime/discord.c; Gameplay tab "Discord status", issue #96)
 } Settings;

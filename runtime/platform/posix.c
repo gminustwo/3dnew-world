@@ -69,7 +69,13 @@ void plat_fatal_notice(void) {
             char *shown = !strncmp(line, "FATAL: ", 7) ? line + 7 : line;  // (the message itself, as a sentence)
             if (*shown >= 'a' && *shown <= 'z') *shown -= 'a' - 'A';
             snprintf(text, sizeof text, "3DNewWorld stopped because of an error:\n\n%.600s", shown);
-#ifdef __linux__
+#ifdef __ANDROID__
+            if (strstr(line, "Vulkan")) {
+                size_t l = strlen(text);
+                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3. It comes with the "
+                         "phone's software: not every phone with Android 13 or newer has one.");
+            }
+#elif defined(__linux__)
             if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {
                 size_t l = strlen(text);
                 snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3 (Mesa "

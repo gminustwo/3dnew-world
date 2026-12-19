@@ -13,7 +13,11 @@
 #ifdef __APPLE__
 #define VK_ENABLE_BETA_EXTENSIONS  // (VK_KHR_portability_subset: MoltenVK, device.c)
 #endif
+#ifdef USE_VOLK
+#include "../../../third_party/volk/volk.h"  // (Android: every Vulkan function a pointer, loaded by gpu_driver.c)
+#else
 #include <vulkan/vulkan.h>
+#endif
 #if __has_include(<vma/vk_mem_alloc.h>)
 #include <vma/vk_mem_alloc.h>
 #else

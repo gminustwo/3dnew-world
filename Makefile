@@ -110,11 +110,10 @@ CXX      := $(NDK)/toolchains/llvm/prebuilt/$(NDKHOST)/bin/clang++ --target=aarc
 EXE      := $(B)/libmain.so
 DEPINC   := -Ibuild/android/deps/include
 OSFLAGS  := -Wno-format -Wno-nullability-completeness  # (%llx for uint64_t: unsigned long here, the same size; VMA)
-# (--no-undefined: a missing symbol fails here, not as a dlopen error on the device. Vulkan: the API 33 stub, the
-# first with the 1.3 functions the renderer calls - the manifest requires Vulkan 1.3, which only Android 13+ reports)
+# (--no-undefined: a missing symbol fails here, not as a dlopen error on the device. Vulkan isn't linked: VOLK, below)
 LDFLAGS  := -shared -fuse-ld=lld -Wl,-soname,libmain.so -Wl,--no-undefined -Lbuild/android/deps/lib -lSDL3 -lavformat -lavcodec -lavutil \
-            -lswscale -lshaderc_shared -llog -landroid -lm -ldl \
-            $(NDK)/toolchains/llvm/prebuilt/$(NDKHOST)/sysroot/usr/lib/aarch64-linux-android/33/libvulkan.so
+            -lswscale -lshaderc_shared -llog -landroid -lm -ldl
+VOLK     := 1
 BACKEND_SRC := $(wildcard runtime/nvn/vulkan/*.c) $(wildcard runtime/nvn/vulkan/*.cpp)
 BACKEND_OBJ := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(BACKEND_SRC)))
 IMGUI_OBJ += $(B)/imgui/imgui_impl_vulkan.o
@@ -188,6 +187,20 @@ GAMELIB_ID_ANDROID := $(shell (cat $(GAMELIB_SRCS_BASE) tools/gen_window.py; ech
 RT_OBJ   := $(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC))
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(DEPINC) $(OSFLAGS) $(WINDOWFLAG)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(DEPINC) $(WINDOWFLAG)
+# VOLK (third_party/volk): every Vulkan function a pointer loaded at run time, from the system's Vulkan or from a driver the
+# player added (runtime/nvn/vulkan/gpu_driver.c). Android's way; VOLK=1 takes it on a computer too, as a check of it
+# (with a B= of its own).
+ifneq ($(VOLK),)
+VOLKFLAGS := -DUSE_VOLK -DVK_NO_PROTOTYPES -DIMGUI_IMPL_VULKAN_USE_VOLK -Ithird_party/volk \
+             $(if $(filter android,$(PLATFORM)),-DVK_USE_PLATFORM_ANDROID_KHR)
+RTFLAGS  += $(VOLKFLAGS)
+CXXFLAGS += $(VOLKFLAGS)
+BACKEND_OBJ += $(B)/rt/volk.o
+$(B)/rt/volk.o: third_party/volk/volk.c third_party/volk/volk.h
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -fvisibility=hidden $(DEPINC) $(VOLKFLAGS) -c $< -o $@
+$(B)/imgui/imgui_impl_vulkan.o: third_party/volk/volk.h  # (built again in a folder from before VOLK: it would call the pointers)
+endif
 
 .DEFAULT_GOAL := all  # (a plain `make`: the rules below come before all's)
 
@@ -284,6 +297,26 @@ $(GAMELIB): $(GEN_OBJ) | $(EXE)
 	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $^
 	mv -f $@.tmp $@
 	echo $(GAMELIB_ID) > $@.id
+
+# Android: libadrenotools (third_party/libadrenotools), which loads a graphics driver the player added in place of the
+# phone's own. A library apart, opened only for such a driver (runtime/nvn/vulkan/gpu_driver.c): liblinkernsbypass in it
+# patches the system's linker as it loads. Its two hooks keep the names it opens them by.
+ADRENO  := third_party/libadrenotools
+ADRENOB := $(B)/driver
+ADRENOF := -O2 -std=c++20 -fvisibility=hidden -I$(ADRENO)/include -I$(ADRENO)/lib/linkernsbypass -I$(ADRENO)/src
+ADRENOL := -shared -fuse-ld=lld -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,--no-undefined
+ADRENON := $(wildcard $(ADRENO)/lib/linkernsbypass/*.cpp)
+.PHONY: android-driver-libs
+android-driver-libs: $(ADRENOB)/libsm3dw_adrenotools.so $(ADRENOB)/libhook_impl.so $(ADRENOB)/libmain_hook.so
+$(ADRENOB)/libsm3dw_adrenotools.so: $(ADRENO)/src/driver.cpp $(ADRENON)
+	@mkdir -p $(dir $@)
+	echo '{ global: adrenotools_*; local: *; };' > $@.map  # (its own functions only)
+	$(CXX) $(ADRENOF) -fvisibility=default $(ADRENOL) -Wl,--version-script,$@.map -Wl,-soname,$(notdir $@) -o $@ $^ -landroid -ldl -llog
+$(ADRENOB)/libhook_impl.so: $(ADRENO)/src/hook/hook_impl.cpp $(ADRENON)
+	@mkdir -p $(dir $@)
+	$(CXX) $(ADRENOF) $(ADRENOL) -Wl,-soname,$(notdir $@) -o $@ $^ -landroid -ldl -llog
+$(ADRENOB)/libmain_hook.so: $(ADRENO)/src/hook/main_hook.c $(ADRENOB)/libhook_impl.so
+	$(CC) -O2 -I$(ADRENO)/src -shared -fuse-ld=lld -Wl,-soname,$(notdir $@) -Wl,-z,global -o $@ $^
 
 $(B)/rt/ui/%.o: runtime/ui/%.mm $(RT_HDRS)
 	@mkdir -p $(dir $@)

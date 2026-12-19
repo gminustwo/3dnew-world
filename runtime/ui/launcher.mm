@@ -41,6 +41,7 @@ extern "C" {
 #include "savesync.h"
 #include "settings.h"
 #include "update.h"
+#include "nvn/vulkan/gpu_driver.h"
 #include "glyphs.h"
 #include "input_bind.h"
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
@@ -966,6 +967,70 @@ static void update_popup(float) {
     ImGui::EndPopup();
 }
 
+#ifdef __ANDROID__
+// The graphics driver (runtime/nvn/vulkan/gpu_driver.c): what happened to one, in a dialog - a driver added or removed, or
+// why the phone's own is back
+static void driver_popup(void) {
+    char note[400];
+    bool bad;
+    bool any = gpu_driver_note(note, sizeof note, &bad);
+    if (any && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) ImGui::OpenPopup("##driver");
+    float s = layout_scale(ImGui::GetIO().DisplaySize);
+    if (!popup_begin("##driver", 560, s)) return;
+    popup_heading("Graphics driver", 21 * s);
+    ImGui::PushTextWrapPos(0);
+    if (bad) ImGui::TextColored(clean::warn, "%s", note);
+    else ImGui::TextUnformatted(note);
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 12 * s));
+    bool again = !bad && gpu_driver_restart_needed();
+    float bh = 42 * s, gap = 10 * s, w_now = 160 * s, w_ok = 110 * s;
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - w_ok - (again ? w_now + gap : 0));
+    if (again) {
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (popup_button("now", "Restart now", ImVec2(w_now, bh), clean::PRIMARY, s)) gpu_driver_restart();
+        ImGui::SameLine(0, gap);
+    } else if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    if (popup_button("ok", again ? "Later" : "OK", ImVec2(w_ok, bh), again ? clean::SECONDARY : clean::PRIMARY, s) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        gpu_driver_note_clear(), gpu_driver_seen(), ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+static void driver_section(void) {
+    static GpuDriver all[16];
+    static int n = -1, was_busy;
+    int busy = gpu_driver_busy();
+    if (n < 0 || busy != was_busy) n = gpu_driver_list(all, 16), was_busy = busy;
+    opt_section("Graphics driver");
+    const char *now = g_settings.gpu_driver, *chosen = NULL;
+    std::string sel = now;
+    if (opt_radio("This phone's own", sel.empty(), "The driver that came with the phone.")) gpu_driver_choose("");
+    for (int i = 0; i < n; i++) {
+        if (sel == all[i].id) chosen = all[i].name;
+        std::string d = std::string(all[i].version[0] ? all[i].version : all[i].id) + "\n\nUsed from the next start on. If 3DNewWorld "
+                        "can't start with it, it goes back to this phone's own driver by itself.";
+        ImGui::PushID(i);
+        if (opt_radio(all[i].name, sel == all[i].id, d.c_str())) gpu_driver_choose(all[i].id);
+        ImGui::PopID();
+    }
+    if (busy) opt_disable_next();
+    if (opt_action("Add a driver", busy == GPU_DRIVER_INSTALLING ? "Unpacking..." : "Choose .zip",
+                   "Wrong colors, missing things or a black screen are often the phone's graphics driver. This takes another "
+                   "one for phones with an Adreno graphics chip (Snapdragon): a .zip file as Eden and other emulators use them, "
+                   "such as Mesa's Turnip. Download one in your browser first, then choose it here.") && !busy)
+        gpu_driver_pick();
+    if (chosen && opt_action("Remove the chosen driver", "", chosen)) {
+        gpu_driver_remove(sel.c_str());
+        n = -1;
+    }
+    if (gpu_driver_restart_needed() &&
+        opt_action("Restart now", "", "3DNewWorld starts again with the driver chosen above."))
+        gpu_driver_restart();
+    driver_popup();
+}
+#endif
+
 // Save sync (runtime/savesync.h), when it's on: where it stands and, when this device and another both changed the save,
 // the choice - this device's save or the server's, each asked again before it's done. Opens by itself on the main page the
 // first time a conflict shows (by_itself), and from Settings > Prelaunch > Saves.
@@ -1246,10 +1311,12 @@ static void saves_section(float sc) {
         }
     };
     std::string folder_d = std::string("Opens the folder with 3DNewWorld's save:\n") + saves_dir();
+#ifndef __ANDROID__
     if (opt_action("Save folder", "Show", folder_d.c_str())) {
         mkdir(saves_dir(), 0755);
         reveal_folder(saves_dir());
     }
+#endif
     std::string import_d = "Brings over a save from a Switch emulator on this computer (Ryujinx, yuzu, suyu, Sudachi, Citron, Eden, "
                            "torzu), or from a folder: a Switch save backup, such as JKSV's, or a portable emulator's.\n\nThe save "
                            "you have is kept: moved aside, and listed here to go back to.";
@@ -1369,7 +1436,11 @@ static void prelaunch_tab(float sc) {
 #else
     const char *show = "Show in Finder";
 #endif
+#ifdef __ANDROID__  // (no file manager shows the app's folder there)
+    (void)show;
+#else
     if (opt_action(show, "", "Opens the folder with 3DNewWorld's copy of the game files.")) reveal_folder(g_root);
+#endif
     static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
     if (opt_action("Delete game files", gbs, "Frees the space 3DNewWorld's copy of the game files takes. Saves and settings are "
                    "kept, and your own game files aren't touched: you can set the game files up again from them.") || shot_del)
@@ -1402,13 +1473,19 @@ static void prelaunch_tab(float sc) {
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+#ifdef __ANDROID__
+    opt_section("Starting");
+    if (opt_toggle("Skip this start screen", &g_settings.skip_start_screen, false, "Opening 3DNewWorld goes straight into the game. "
+                   "To come back here: Quit to Start Screen in the game's 3DNewWorld menu."))
+        settings_save();
+    if (gpu_driver_offered()) driver_section();
+#else
     {
         bool on = g_settings.setup_all_cores;
         if (opt_toggle("Use all processor cores to set up", &on, true, "Setup finishes sooner. Turn it off if setup fails, or "
                        "your PC freezes or restarts during it."))
             g_settings.setup_all_cores = on, settings_save();
     }
-#ifndef __ANDROID__
     opt_section("Android");
     android_section(sc);
 #endif
@@ -1843,11 +1920,22 @@ extern "C" void launcher_run(const char *root) {
     // (test: PLAY at once - in the first frame, so it waits for the shader pre-load as PLAY does; --play, runtime/main.c:
     // so too, the first time only - a "Quit to Start Screen" lands on the start screen as it is)
     bool autoplay = (ap || (g_cli_play && !runs)) && status.empty() && !(runs && ap && !strcmp(ap, "once"));
+#ifdef __ANDROID__  // (Skip this start screen: not while a graphics driver is new, or just went back to the phone's own)
+    {
+        char note[400];
+        bool bad;
+        if (g_settings.skip_start_screen && !runs && status.empty() && gpu_driver_proven() && !gpu_driver_note(note, sizeof note, &bad))
+            autoplay = true;
+    }
+#endif
     g_fade_instant = autoplay || shot_at;  // (straight into the game: no fading)
     runs++;
     // an update (game files there, the game code not built for this version) or an earlier copy found: set up by itself
     bool auto_setup = !cut_short && ((check_copied_files(g_root).empty() && !status.empty() && status != FILES_INCOMPLETE) ||
                                      !g_earlier.empty());
+#ifdef __ANDROID__  // (a computer makes the game code: the main page says how)
+    auto_setup = false;
+#endif
     if (const char *t = getenv("LARECOMP_LAUNCHER_EXTRACT")) {  // (test) <folder>, or auto: what the start screen
         g_src = strcmp(t, "auto") ? t : "";                     // starts by itself; set the game files up, log, exit
         g_busy = true;
@@ -2046,6 +2134,19 @@ extern "C" void launcher_run(const char *root) {
                 std::string sub, btn;
                 clean::Icon bic = clean::I_PLAY;
                 if (busy) sub = "Setting up the game...", btn = "Show progress", bic = clean::I_NONE;
+#ifdef __ANDROID__  // (no setup on a phone: the computer's Build for Android makes its folder - docs/android.md)
+                else if (!ready && has_files)
+                    sub = "The game code on this phone isn't for this version of the app, or not for these game files. On a computer "
+                          "with 3DNewWorld " LARECOMP_VERSION ", choose Settings > Prelaunch > Build for Android, and copy "
+                          "the \"extracted\" folder it makes into Android/data/io.github.sm3dwrecomp/files on this phone again.",
+                    btn = "Check again", bic = clean::I_NONE;
+                else if (!ready)
+                    sub = std::string(status == FILES_INCOMPLETE ? "Some of the game's files are missing on this phone. "
+                                                                 : "The game isn't on this phone yet. ") +
+                          "On a computer, open 3DNewWorld " LARECOMP_VERSION " with your game set up and choose "
+                          "Settings > Prelaunch > Build for Android. Then copy the \"extracted\" folder it makes into "
+                          "Android/data/io.github.sm3dwrecomp/files on this phone.", btn = "Check again", bic = clean::I_NONE;
+#endif
                 else if (ready) sub = std::string("Recompiled from your own copy (Nintendo Switch, version ") + game_files_version() + ").", btn = "Play";
                 else if (status == FILES_INCOMPLETE)
                     sub = "Some of the game's files are missing from 3DNewWorld's copy: choose your game files again.", btn = "Set up", bic = clean::I_DOWNLOAD;
@@ -2079,7 +2180,12 @@ extern "C" void launcher_run(const char *root) {
                     y += 56 * s;
                 }
                 bool files = false;
-                if (ready && !busy) {  // (3DNewWorld's copy of the game files: how much room, Delete)
+#ifdef __ANDROID__
+                const bool files_page = false;  // (Delete: Settings > Prelaunch)
+#else
+                const bool files_page = true;
+#endif
+                if (files_page && ready && !busy) {  // (3DNewWorld's copy of the game files: how much room, Delete)
                     const char *l = "Game files";
                     float w = clean::measure(clean::f_semibold, 13.5f * s, l).x + 48 * s;
                     files = clean::button("files", l, ImVec2(cx - w * 0.5f, y), ImVec2(w, 30 * s), clean::GHOST, s, clean::I_FOLDER, true, 13.5f * s);
@@ -2089,6 +2195,10 @@ extern "C" void launcher_run(const char *root) {
                     if (ready) {  // the first time ever: how to reach our menu, then the game
                         if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
+#ifdef __ANDROID__
+                    } else if (true) {  // (Check again)
+                        status = check_game_files(g_root, &incomplete);
+#endif
                     } else if (has_files) {  // (its files are there: only the game code to build)
                         g_src.clear(), g_busy = true, page = SETUP;
                         pthread_t th;
@@ -2118,6 +2228,10 @@ extern "C" void launcher_run(const char *root) {
                     if (upd_s == UPD_FAILED && (was_upd == UPD_DOWNLOADING || was_upd == UPD_INSTALLING)) ImGui::OpenPopup("##update");
                     was_upd = upd_s;
                 }
+#ifdef __ANDROID__
+                if (go || settings || discord || coffee || quit || page != MAIN || play) gpu_driver_seen();
+                driver_popup();
+#endif
                 update_popup(s);
                 sync_popup(true);  // (save sync: both saves changed - which to keep)
                 ImGui::PopStyleVar();

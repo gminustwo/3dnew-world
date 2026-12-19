@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)  # (as android/app/build.gradle)
 
 tools/android/build_deps.sh  # (quick when built: it skips each part whose output exists)
-make PLATFORM=android NDK="$NDK" -j"${JOBS:-$(getconf _NPROCESSORS_ONLN)}" build/android/build/libmain.so  # (JOBS=<n>)
+make PLATFORM=android NDK="$NDK" -j"${JOBS:-$(getconf _NPROCESSORS_ONLN)}" build/android/build/libmain.so android-driver-libs  # (JOBS=<n>)
 
 # native libraries (stripped: libmain.so carries 100+ MB of debug info - the unstripped one stays in build/android/build
 # for ndk-stack / addr2line on a crash's offsets)
@@ -20,6 +20,7 @@ J=$A/jniLibs/arm64-v8a
 rm -rf "$A/jniLibs" && mkdir -p "$J"
 for l in "$A"/deps/lib/libSDL3.so "$A"/deps/lib/libavutil.so "$A"/deps/lib/libavcodec.so "$A"/deps/lib/libavformat.so \
          "$A"/deps/lib/libswscale.so "$A"/deps/lib/libshaderc_shared.so "$A"/build/libmain.so \
+         "$A"/build/driver/libsm3dw_adrenotools.so "$A"/build/driver/libhook_impl.so "$A"/build/driver/libmain_hook.so \
          "$NDK/toolchains/llvm/prebuilt/$HOST/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"; do
     "$TC/llvm-strip" --strip-unneeded -o "$J/$(basename "$l")" "$l"
 done
@@ -33,6 +34,11 @@ cp docs/icon/icon_1024.png "$A/assets/icon.png"
 if [ -d "$A/netdeps/licenses/netplay" ]; then  # (in the APK, not copied out: online co-op's libraries' licenses)
     mkdir -p "$A/assets/licenses" && cp "$A/netdeps/licenses/netplay/"* "$A/assets/licenses/"
 fi
+
+mkdir -p "$A/assets/licenses"  # (the graphics driver loader's: third_party/libadrenotools, volk)
+cp third_party/libadrenotools/LICENSE "$A/assets/licenses/libadrenotools.txt"
+cp third_party/libadrenotools/lib/linkernsbypass/LICENSE "$A/assets/licenses/liblinkernsbypass.txt"
+cp third_party/volk/LICENSE.md "$A/assets/licenses/volk.txt"
 
 # Gradle (its wrapper, android/gradlew: what Android Studio's Build > Build APK runs too)
 [ -n "$JDK" ] && export JAVA_HOME="$JDK"

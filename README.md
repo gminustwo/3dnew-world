@@ -159,14 +159,19 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 4. Open 3DNewWorld on the phone. It needs a controller, and a graphics driver with Vulkan 1.3: Android 13 alone isn't
    enough (phones with an Adreno 650, for one, stay at Vulkan 1.1).
 
-It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
-first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
-something looks wrong, please report it on the [Issues page](https://github.com/gminustwo/3dnew-world/issues) with
-its log: the newest file in `logs`, in the same folder as `extracted`, `Android/data/io.github.sm3dwrecomp/files`,
-which the phone's own file manager usually hides: connect the phone to the computer with USB (File transfer) as in
-step 3 and copy it from there (or `adb pull /sdcard/Android/data/io.github.sm3dwrecomp/files/logs`). Each start writes
-a new log named by its date and time and keeps the newest 10, so the one of the problem is still there after you open
-the app again. More in
+**Another graphics driver (after v1.4.0):** wrong colors, missing things or a black screen are often the phone's
+graphics driver. On phones with an Adreno graphics chip (Snapdragon), **Settings > Prelaunch > Graphics driver** on the
+start screen takes another one: a `.zip` driver package, the kind Eden and other emulators use, such as Mesa's Turnip.
+If 3DNewWorld can't start with it, it goes back to the phone's own by itself. A phone whose own driver can't run
+3DNewWorld gets the choice as soon as it's opened.
+
+It's new on phones, and some still have problems. The first start builds all the game's shaders, which takes a few
+minutes on a phone (once). If it doesn't start or something looks wrong, please report it on the [Issues
+page](https://github.com/gminustwo/3dnew-world/issues) with its log: the newest file in `logs`, in the same folder
+as `extracted`, `Android/data/io.github.sm3dwrecomp/files`, which the phone's own file manager usually hides:
+connect the phone to the computer with USB (File transfer) as in step 3 and copy it from there (or `adb pull
+/sdcard/Android/data/io.github.sm3dwrecomp/files/logs`). Each start writes a new log named by its date and time and
+keeps the newest 10, so the one of the problem is still there after you open the app again. More in
 [docs/android.md](docs/android.md).
 
 ### Updating
@@ -321,16 +326,17 @@ in this repository and not in release builds. You must provide your own legally 
 ## License
 
 3DNewWorld's code - LAS Recomp's, PrimeRecomp's and the changes made for Super Mario 3D World + Bowser's Fury - is
-open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT), Vulkan
-Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
-Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
-(MIT), Project Nayuki's QR Code generator (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 and Inter fonts (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
-(LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), online co-op's libdatachannel and libjuice (MPL 2.0),
-usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
-LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
-listed below (Unicorn is under the GPL: the helper is a separate program the setup runs, and its sources are this
-repository plus Unicorn's published sources). The license covers 3DNewWorld's code only - it grants nothing for
-Nintendo's game, which you must supply yourself.
+open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT),
+Vulkan Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in
+the Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT),
+miniz (MIT), volk (MIT) and libadrenotools with liblinkernsbypass (BSD 2-clause) in the Android app, Project
+Nayuki's QR Code generator (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 and Inter fonts
+(SIL OFL 1.1), SDL 3 (zlib), FFmpeg (LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), online co-op's
+libdatachannel and libjuice (MPL 2.0), usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig
+compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with LLVM exceptions; its C library headers keep their own
+licenses) and the game code generator helper's bundled libraries listed below (Unicorn is under the GPL: the helper
+is a separate program the setup runs, and its sources are this repository plus Unicorn's published sources). The
+license covers 3DNewWorld's code only - it grants nothing for Nintendo's game, which you must supply yourself.
 
 ### Source code of bundled third-party components
 
@@ -359,6 +365,8 @@ The Windows release includes these components; their source code for the exact v
 | Inter font (Regular, SemiBold, Bold) | 4.001 | SIL OFL 1.1 | https://github.com/rsms/inter |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 | miniz (its inflater, built in) | 3.1.2 | MIT | https://github.com/richgel999/miniz |
+| volk (Android: loads Vulkan) | 1.3.275 | MIT | https://github.com/zeux/volk |
+| libadrenotools, liblinkernsbypass (Android: loads a graphics driver the player added) | 8fae8ce, aa39758 | BSD 2-clause | https://github.com/bylaws/libadrenotools, https://github.com/bylaws/liblinkernsbypass |
 | AMD FSR SDK runtime: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` (AMD's signed binaries; FSR 3 / 4) | 2.4.0 | AMD's license (binary redistribution; `AMD-FSR-LICENSE.md`) | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0 (`tools/fetch_ffx.sh`) |
 
 The build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_windows.sh`

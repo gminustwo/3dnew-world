@@ -18,6 +18,7 @@
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "vk.h"
+#include "gpu_driver.h"
 #include "../output_scale.h"
 #include "../dlss.h"
 #include "../fsr.h"
@@ -59,8 +60,24 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
     return VK_FALSE;
 }
 
+// The window's surface. With the player's own driver (gpu_driver.c) from that driver's Vulkan: SDL has opened the phone's
+static bool make_surface(void) {
+#ifdef __ANDROID__
+    if (gpu_driver_custom()) {
+        VkAndroidSurfaceCreateInfoKHR ci = {.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+            .window = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL)};
+        PFN_vkCreateAndroidSurfaceKHR f = (PFN_vkCreateAndroidSurfaceKHR)vkGetInstanceProcAddr(g_vk.inst, "vkCreateAndroidSurfaceKHR");
+        if (!ci.window) return SDL_SetError("the window has no surface yet");
+        VkResult r = f ? f(g_vk.inst, &ci, NULL, &g_vk.surface) : VK_ERROR_EXTENSION_NOT_PRESENT;
+        return r == VK_SUCCESS || SDL_SetError("vkCreateAndroidSurfaceKHR: %d", r);
+    }
+#endif
+    return SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface);
+}
+
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
-static void create_instance(void) {
+static char g_no_vulkan[200];  // why create_instance or pick_device returned false
+static bool create_instance(void) {
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
     const char *ext[24];
@@ -126,7 +143,14 @@ static void create_instance(void) {
         validate = false;
         r = vkCreateInstance(&ci, NULL, &g_vk.inst);
     }
-    if (r != VK_SUCCESS) FATAL("vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)\n", r);
+    if (r != VK_SUCCESS) {
+        snprintf(g_no_vulkan, sizeof g_no_vulkan, "vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)", r);
+        g_vk.inst = VK_NULL_HANDLE;
+        return false;
+    }
+#ifdef USE_VOLK
+    volkLoadInstance(g_vk.inst);
+#endif
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT f =
             (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.inst, "vkCreateDebugUtilsMessengerEXT");
@@ -138,6 +162,7 @@ static void create_instance(void) {
             .pfnUserCallback = debug_cb};
         if (f) f(g_vk.inst, &mi, NULL, &messenger);
     }
+    return true;
 }
 
 static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
@@ -146,10 +171,10 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
 }
 
 // Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.3 and a queue that can present.
-static void pick_device(void) {
+static bool pick_device(void) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
-    if (!n) FATAL("no Vulkan device\n");
+    if (!n) { snprintf(g_no_vulkan, sizeof g_no_vulkan, "no Vulkan device"); return false; }
     VkPhysicalDevice *pd = calloc(n, sizeof *pd);
     vkEnumeratePhysicalDevices(g_vk.inst, &n, pd);
     int want = getenv("LARECOMP_GPU") ? atoi(getenv("LARECOMP_GPU")) : -1, best = -1, best_score = -1;
@@ -158,12 +183,18 @@ static void pick_device(void) {
         vkGetPhysicalDeviceProperties(pd[i], &p);
         LOG("[vk] gpu %u: %s (api %u.%u.%u)\n", i, p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
             VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion));
-        if (p.apiVersion < VK_API_VERSION_1_3) continue;
+        if (p.apiVersion < VK_API_VERSION_1_3 || gpu_driver_test_old()) continue;
         int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         if ((int)i == want) score = 100;
         if (score > best_score) { best_score = score; best = (int)i; }
     }
-    if (best < 0) FATAL("no Vulkan 1.3 device\n");
+    if (best < 0) {
+        vkGetPhysicalDeviceProperties(pd[0], &g_vk.props);  // (gpu_driver_offered: whose GPU it is)
+        snprintf(g_no_vulkan, sizeof g_no_vulkan, "no Vulkan 1.3 device (%s has Vulkan %u.%u)", g_vk.props.deviceName,
+                 VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion));
+        free(pd);
+        return false;
+    }
     {   // (tests) LARECOMP_GPU_ONLY=<part of a name>: stop here, before any device is made, unless the chosen GPU is that
         // one - a test that must never run on another GPU (an NVIDIA fault under test on the iGPU, issue #2)
         const char *only = getenv("LARECOMP_GPU_ONLY");
@@ -219,7 +250,7 @@ static void pick_device(void) {
         }
     }
     free(qp);
-    if (g_vk.qfam == UINT32_MAX) FATAL("no graphics+present queue\n");
+    if (g_vk.qfam == UINT32_MAX) { snprintf(g_no_vulkan, sizeof g_no_vulkan, "no graphics+present queue"); return false; }
     LOG("[vk] using %s\n", g_vk.props.deviceName);
     {   // (and its driver: Mesa's version for RADV, which differs per GPU generation - issue #53's map on RDNA3)
         VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -295,6 +326,7 @@ static void pick_device(void) {
             LOG("[vk] discards: %s%s (subgroups of %u to %u)\n", maxwell_kill_last ? "at the shaders' end" : "in place",
                 e ? ", LARECOMP_VK_KILL_LAST" : "", p13.minSubgroupSize, p13.maxSubgroupSize);
     }
+    return true;
 }
 
 // The GPU in use, by its driver's name for it ("" before the device is chosen): the bug report's setup (runtime/report.c)
@@ -614,12 +646,19 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+#ifdef USE_VOLK
+    volkLoadDevice(g_vk.dev);
+#endif
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
     if (dlss_exts) dlss_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetInstanceProcAddr, (void *)vkGetDeviceProcAddr);
     if (fsr_feat) fsr_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetDeviceProcAddr);
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = VK_API_VERSION_1_3};
+#ifdef USE_VOLK  // (the allocator asks these two for the rest)
+    VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
+    ai.pVulkanFunctions = &vf;
+#endif
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
@@ -630,10 +669,10 @@ static void create_device(void) {
                                   .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g_vk.qfam};
     VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &g_vk.pool));
 
-    // pipeline cache: cache/vk_pipelines.bin (written by vk_pipeline_cache_save)
+    // pipeline cache: cache/vk_pipelines.bin (written by vk_pipeline_cache_save; one for each driver: gpu_driver.c)
     size_t sz = 0;
     void *data = NULL;
-    FILE *fp = fopen("cache/vk_pipelines.bin", "rb");
+    FILE *fp = fopen(gpu_driver_cache("cache/vk_pipelines.bin"), "rb");
     if (fp) {
         fseek(fp, 0, SEEK_END);
         sz = (size_t)ftell(fp);
@@ -670,7 +709,7 @@ void vk_pipeline_cache_save(void) {
         if (f) {
             bool ok = fwrite(data, 1, sz, f) == sz;
             ok = fclose(f) == 0 && ok;
-            if (ok && plat_replace_file("cache/vk_pipelines.bin.tmp", "cache/vk_pipelines.bin")) {
+            if (ok && plat_replace_file("cache/vk_pipelines.bin.tmp", gpu_driver_cache("cache/vk_pipelines.bin"))) {
                 LOG("[vk] pipeline cache saved: %.1f MB (was %.1f)\n", sz / 1048576.0, pc_saved_size / 1048576.0);
                 pc_saved_size = sz;
             }
@@ -776,7 +815,7 @@ static bool remake_surface(void) {
     g_vk.swapchain = VK_NULL_HANDLE;
     if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);
     g_vk.surface = VK_NULL_HANDLE;
-    if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) {
+    if (!make_surface()) {
         g_vk.surface = VK_NULL_HANDLE;
         return false;  // (no window surface yet: the next frame tries again)
     }
@@ -1159,6 +1198,7 @@ void backend_represent(void) {
 
 void backend_present(NvnTexture *t) {
     g_last_presented = t;
+    gpu_driver_game_frame();
     TexBackend *b = vk_tex(t, true);
     b->presented = b->shown = true;
     vk_end_pass();
@@ -1432,9 +1472,16 @@ void ui_window_init(void) {
     rt_window_icon(window);
     // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
     if (g_settings.fullscreen && !getenv("LARECOMP_WINDOW") && !getenv("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
-    create_instance();
-    if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
-    pick_device();
+    for (;;) {
+        gpu_driver_open();
+        bool ok = create_instance();
+        if (ok && !make_surface()) ok = false, snprintf(g_no_vulkan, sizeof g_no_vulkan, "SDL_Vulkan_CreateSurface: %s", SDL_GetError());
+        if (ok && pick_device()) break;
+        if (!gpu_driver_fallback(g_no_vulkan)) FATAL("%s\n", g_no_vulkan);
+        if (g_vk.surface) vkDestroySurfaceKHR(g_vk.inst, g_vk.surface, NULL);  // (the player's driver: now the phone's own)
+        if (g_vk.inst) vkDestroyInstance(g_vk.inst, NULL);
+        g_vk.surface = VK_NULL_HANDLE, g_vk.inst = VK_NULL_HANDLE;
+    }
     create_device();
     create_swapchain();
     vk_exec_init();

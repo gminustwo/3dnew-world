@@ -389,6 +389,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "check_updates")) g_settings.check_updates = atoi(val) != 0;
+        else if (!strcmp(key, "gpu_driver")) snprintf(g_settings.gpu_driver, sizeof g_settings.gpu_driver, "%s", strcmp(val, "phone") ? val : "");
+        else if (!strcmp(key, "skip_start_screen")) g_settings.skip_start_screen = atoi(val) != 0;
         else if (!strcmp(key, "setup_all_cores")) g_settings.setup_all_cores = atoi(val) != 0;
         else if (!strcmp(key, "discord_status")) g_settings.discord = atoi(val) != 0;
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
@@ -538,6 +540,10 @@ static void write_settings(void *o) {
     put(o, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     put(o, "check_updates = %d\n", g_settings.check_updates);
     put(o, "setup_all_cores = %d\n", g_settings.setup_all_cores);
+#ifdef __ANDROID__
+    put(o, "gpu_driver = %s\n", g_settings.gpu_driver[0] ? g_settings.gpu_driver : "phone");
+    put(o, "skip_start_screen = %d\n", g_settings.skip_start_screen);
+#endif
     bind_settings_save(put, o);
 }
 
