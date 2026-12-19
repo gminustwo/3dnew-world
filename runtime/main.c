@@ -266,7 +266,6 @@ int main(int argc, char **argv) {
         FATAL("guest address range %llx-%llx is not free in this process\n", GUEST_LO, GUEST_HI);
     }
     LOG("[guest] window %llx-%llx\n", GUEST_LO, GUEST_HI);
-    skip_launcher = true;  // (for now: the start screen's setup builds the game code, which a phone can't)
 #endif
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     if (options.prepare) {
@@ -289,8 +288,8 @@ int main(int argc, char **argv) {
         snprintf(romfs, sizeof romfs, "%s/romfs", root);
         g_romfs_dir = strdup(romfs);
     }
-    // Without the start screen the game still waits for the shader pre-load (runtime/ui/launcher.mm
-    // launcher_wait_shaders: its "Loading shaders" alone): on Android; LARECOMP_SHADER_WAIT=1 tests it elsewhere
+    // Without the start screen (an in-place reboot into the game) it still waits for the shader pre-load (runtime/ui/
+    // launcher.mm launcher_wait_shaders: its "Loading shaders" alone): on Android; LARECOMP_SHADER_WAIT=1 tests it elsewhere
     bool wait_screen = getenv("LARECOMP_SHADER_WAIT") != NULL;
 #ifdef __ANDROID__
     wait_screen = true;

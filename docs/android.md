@@ -4,6 +4,9 @@
 phone has). Players have the game running on phones with a Mali-G715 and an Adreno 830; others still stop while starting
 or show a black screen, and none of it has been tested on a phone here. If yours does, the log says why.
 
+The start screen (Play, Settings, a notice when a new version is out) comes first, as on a computer; **Settings >
+Prelaunch > Skip this start screen** goes straight into the game. (v1.4.0 and older always do.)
+
 What's there: the runtime as `libmain.so` in an APK (SDL3's Java activity around it), with SDL3, FFmpeg and shaderc
 built for Android. What isn't: setup on the phone (it builds the game code with a compiler, which a phone can't run:
 the computer version's **Build for Android** does it, below) and touch controls (a controller or, in an emulator, the
@@ -32,7 +35,25 @@ gets the new APK through the phone's browser, to install over the old one. After
 says when the game code on the phone is from another version: build for Android again with the new version and copy
 `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files stay).
 
-How it's built: the computer's game code generator for Android's guest window (`tools/gen_window.py`, frozen into
+## Another graphics driver
+
+For phones with an Adreno graphics chip (Snapdragon), after v1.4.0. The phone's own driver is often years old, and wrong
+colors, missing things, a black screen or no Vulkan 1.3 can be its fault. **Settings > Prelaunch > Graphics driver > Add
+a driver** takes another one: a `.zip` with `meta.json` and the driver's library, as Eden, Azahar and other emulators
+use them (Mesa's Turnip, for one). None comes with 3DNewWorld: download one in the phone's browser first. It's used from
+the next start on (**Restart now**).
+
+3DNewWorld goes back to the phone's own driver, and says so, when the new one can't be loaded or has no Vulkan 1.3, when
+it crashed or hung before the game had run for 300 frames, or when it was closed before any button was pressed on the
+start screen (what a black screen looks like from here). When the phone's own driver can't run 3DNewWorld at all, a
+message box offers the choice instead of the start screen.
+
+The code: `runtime/nvn/vulkan/gpu_driver.c`, `GpuDrivers.java`, and libadrenotools (`third_party/libadrenotools`), which
+loads the driver. The log's `[driver]` lines say which one runs and why one was left.
+
+## How the game code is built
+
+The computer's game code generator for Android's guest window (`tools/gen_window.py`, frozen into
 `3dwgen`) and the bundled zig, compiling for arm64 against musl's headers (zig has no Android ones; the game code
 uses no C library structures) and linking with zig's lld against stand-ins for `libmain.so` and `libc.so`
 (`runtime/gamebuild.c gamebuild_run_android`). It has the same id as the one `make PLATFORM=android` builds
@@ -95,6 +116,17 @@ RAM 8192 MB, internal storage 32 GB, graphics Hardware; start it, then `deploy.s
 adb in `~/Library/Android/sdk`).
 
 The keyboard works as on the PC (the emulator passes it through); a controller usually doesn't reach the emulator.
+
+## The emulator on a Windows or Linux PC
+
+Android Studio's x86_64 images (tried: Android 17 with Google Play, on Windows) run the arm64 APK through Android's own
+translation, and the game with it: give the virtual device 8 GB of RAM, 24 GB of storage and hardware graphics, then
+`deploy.sh --log`. Building the shaders takes about three minutes the first time. Its Vulkan is the PC's, so it says
+nothing about a phone's driver.
+
+Switches for tests, set with adb before the app starts: `adb shell setprop debug.sm3dw.env "LARECOMP_A=1 LARECOMP_B=2"` (the
+program's `LARECOMP_*` switches), `adb shell setprop debug.sm3dw.adreno 1` (offers the graphics driver choice on any GPU;
+2 and 3: `runtime/nvn/vulkan/gpu_driver.c`).
 
 ## What the first runs will tell
 

@@ -16,6 +16,7 @@
 #include "../../kernel.h"
 #include "shaders.h"
 #include "vk.h"
+#include "gpu_driver.h"
 #include "../dlss.h"
 #include "../fsr.h"
 #include "../renderer.h"
@@ -1050,9 +1051,10 @@ static void run_translate(void (*fn)(void *), void *arg) {
 // on fewer threads (pre_died), so less is built at once and the next note names fewer suspects. The last slot holds the
 // system's free memory: a pre-load that ended with none left (what the phones' turned out to be: pre_mem_init) blames no
 // shader.
-#define PRE_INFLIGHT "cache/preload.inflight"
+// (files of its own for each graphics driver: gpu_driver.c)
+#define PRE_INFLIGHT gpu_driver_cache("cache/preload.inflight")
 #ifdef __ANDROID__  // (v1.3.4 filled preload.skip on phones whose memory had run out: started over)
-#define PRE_SKIP "cache/preload.skip2"
+#define PRE_SKIP gpu_driver_cache("cache/preload.skip2")
 #define PRE_SKIP_OLD "cache/preload.skip"
 #else
 #define PRE_SKIP "cache/preload.skip"
@@ -3075,6 +3077,20 @@ static void rec_note(void *ctx, uint32_t type, const uint8_t *p, uint32_t size) 
 
 static bool rec_ready;  // vk_shader_record_init found or made the record
 
+// The last pre-load never finished because the player closed the app meanwhile (Android says so), and it was getting on:
+// nothing died. Not when its last note was over 20 s old by then: a driver stuck on a shader is closed like that too.
+static bool pre_player_closed(void) {
+#ifdef __ANDROID__
+    extern int sysinfo_last_exit(int *status);  // (runtime/sysinfo.c)
+    extern long long sysinfo_last_exit_time(void);
+    int status, why = sysinfo_last_exit(&status);
+    struct stat sb;
+    return (why == 10 || why == 11) && stat(PRE_INFLIGHT, &sb) == 0 && sysinfo_last_exit_time() - (long long)sb.st_mtime <= 20;
+#else
+    return false;
+#endif
+}
+
 // The last pre-load never finished: what it was working on then (cache/preload.inflight) is named, and left out of
 // every pre-load from now on (cache/preload.skip, read by preload_thread)
 static void pre_suspects(void) {
@@ -3122,7 +3138,10 @@ void vk_shader_record_init(void) {
     remove(PRE_SKIP_OLD);
 #endif
     struct stat sb;
-    if (stat(REC_MARKER, &sb) == 0) {  // (the process ended inside the last pre-load: don't do that again)
+    if (stat(REC_MARKER, &sb) == 0 && pre_player_closed()) {
+        LOG("[shader] the player closed the last session during its shader pre-load\n");
+        remove(PRE_INFLIGHT), remove(REC_MARKER);
+    } else if (stat(REC_MARKER, &sb) == 0) {  // (the process ended inside the last pre-load: don't do that again)
         LOG("[shader] the last shader pre-load didn't finish: its record is put aside (%s) and a new one starts\n",
             REC_BAD_PATH);
         plat_replace_file(REC_PATH, REC_BAD_PATH);

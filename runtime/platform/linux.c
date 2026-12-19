@@ -4,6 +4,7 @@
 #include <errno.h>
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>  // (the app's folders)
+#include <sys/system_properties.h>
 #include <unwind.h>           // (bionic's backtrace() is API 33+)
 #else
 #include <execinfo.h>
@@ -293,6 +294,14 @@ void plat_init(void) {
     if (ext && *ext) {
         setenv("LARECOMP_DATA_ROOT", ext, 0);
         posix_log_to_file(getenv("LARECOMP_DATA_ROOT"));
+    }
+    {   // (tests) the LARECOMP_* switches: adb shell setprop debug.sm3dw.env "K=V K=V" (only adb can set those)
+        char v[PROP_VALUE_MAX] = "", *save = NULL;
+        __system_property_get("debug.sm3dw.env", v);
+        for (char *t = strtok_r(v, " ", &save); t; t = strtok_r(NULL, " ", &save)) {
+            char *eq = strchr(t, '=');
+            if (eq && !strncmp(t, "LARECOMP_", 9)) *eq = 0, setenv(t, eq + 1, 1);
+        }
     }
     return;
 #endif

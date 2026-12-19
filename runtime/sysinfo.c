@@ -92,6 +92,13 @@ static int jex(JNIEnv *env) {
 // ApplicationExitInfo (Android 11+) for this app's last process: why it ended. Logged here, and added to the end of
 // the session before's log when it is that session's (its time at or after the log's last write), so the log a
 // player attaches says it.
+static int g_exit_reason = -1, g_exit_status;
+static long long g_exit_time;
+long long sysinfo_last_exit_time(void) { return g_exit_time; }  // (seconds, as time())
+int sysinfo_last_exit(int *status) {  // (its reason, -1: not known - runtime/nvn/vulkan/gpu_driver.c)
+    *status = g_exit_status;
+    return g_exit_reason;
+}
 static void last_exit(void) {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     if (!env || (*env)->PushLocalFrame(env, 32) < 0) return;
@@ -118,6 +125,7 @@ static void last_exit(void) {
     int r = (*env)->CallIntMethod(env, info, reason), st = (*env)->CallIntMethod(env, info, status);
     long long ts = (*env)->CallLongMethod(env, info, stamp), kb = (*env)->CallLongMethod(env, info, rss);
     int im = (*env)->CallIntMethod(env, info, imp);
+    g_exit_reason = r, g_exit_status = st, g_exit_time = ts / 1000;
     jstring js = (jstring)(*env)->CallObjectMethod(env, info, desc);
     if (jex(env)) goto out;
     char d[200] = "";

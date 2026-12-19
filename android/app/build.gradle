@@ -33,7 +33,10 @@ android {
         }
     }
     packaging {
-        jniLibs { keepDebugSymbols += ['**/*.so'] }  // (stripped by apk.sh already: keep Gradle from doing it again)
+        jniLibs {
+            keepDebugSymbols += ['**/*.so']  // (stripped by apk.sh already: keep Gradle from doing it again)
+            useLegacyPackaging = true  // unpacked when installed: libadrenotools' hooks are opened by their folder
+        }  // (runtime/nvn/vulkan/gpu_driver.c)
     }
     lint { abortOnError = false }
 }
