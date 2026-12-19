@@ -35,18 +35,27 @@
 // the heap doesn't fit in one allocation (AMD's Windows driver: 2 GB of the 3.25 GB) - there the window ends at the top
 // of the game's memory pools (gmem_want) - and on an integrated GPU with little memory (g_vk.small_mem: device.c), so
 // that the import leaves room for the rest. (test) LARECOMP_VK_GMEM_WINDOW=0 / 1: off / on whatever the device.
+// No import at all: Qualcomm's driver on phones has no VK_EXT_external_memory_host (discussion #40: the title screen's
+// buttons without their text). (test) LARECOMP_VK_NO_GMEM=1: as if so on any device, =2: and no copies (gmem_copy)
+static bool gmem_none(void) {
+    static _Atomic int off = -1;
+    int v = atomic_load(&off);
+    if (v < 0) atomic_store(&off, v = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import));
+    return v;
+}
+
 static bool gmem_windowed(void) {
     static _Atomic int on = -1;  // (the shader translators' threads ask too; the device is made before them)
     int v = atomic_load(&on);
     if (v < 0) {
         const char *e = getenv("LARECOMP_VK_GMEM_WINDOW");
-        v = e ? atoi(e) != 0 : GMEM_WINDOW || g_vk.small_mem || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
+        v = e ? atoi(e) != 0 : GMEM_WINDOW || gmem_none() || g_vk.small_mem || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
         atomic_store(&on, v);
     }
     return v;
 }
 
-static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+static uint64_t stat_early, stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 // skipped draws / dispatches by reason (the stats line): compute program not ready, no program, graphics program not
 // ready (translation failed or still compiling), topology, pipeline not ready, skip lists
 enum { SKIP_CS, SKIP_NOPROG, SKIP_PROG, SKIP_TOPO, SKIP_PIPE, SKIP_LIST, SKIP_N };
@@ -78,6 +87,8 @@ void vk_collect_dead(void);
 typedef struct {
     VkCommandBuffer main, upload;
     bool main_begun, upload_begun, ts;  // ts: GPU timestamps written (profiling)
+    bool cont;      // it goes on with the list whose start early_submit handed over
+    uint64_t idle;  // (timestamp ticks) the GPU's waits for our translation since that list's start: ts_resolve
     uint64_t seq;
     VkDescriptorPool pools[16];
     int npools, cur_pool;
@@ -274,12 +285,14 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
         if (log < 0) log = getenv("LARECOMP_LOG_COUNTER") != NULL;
         static double slow = -1;  // (test) LARECOMP_VK_COUNTER_SCALE=<x>: the GPU takes x times as long, as the game sees
         if (slow < 0) slow = getenv("LARECOMP_VK_COUNTER_SCALE") ? atof(getenv("LARECOMP_VK_COUNTER_SCALE")) : 1;  // it
+        static uint64_t *last_out;  // (a pair may start in one submission and end in the next: early_submit)
         for (uint32_t k = 0; k < q->n; k++) {                      // (3D World's dynamic resolution on a fast GPU)
-            uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)t[k] * per) + cq_offset));
+            uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)(t[k] - subs[i].idle) * per) + cq_offset));
             if (slow != 1) gpu = (uint64_t)((double)gpu * slow);
             if (log) LOG("[counter] seq %llu #%u at %llx host %.3f gpu %.3f ms\n", (unsigned long long)q->seq, k,
                          (unsigned long long)(uintptr_t)q->out[k], q->out[k][1] * 625.0 / 384 / 1e6, gpu * 625.0 / 384 / 1e6);
-            q->out[k][1] = pace_end_counter(k ? q->out[k - 1] : NULL, q->out[k], gpu);
+            q->out[k][1] = pace_end_counter(last_out, q->out[k], gpu);
+            last_out = q->out[k];
         }
         stat_counters_gpu += q->n;
     }
@@ -363,10 +376,35 @@ static void rb_complete(uint64_t done) {
     pthread_mutex_unlock(&rb_lock);
 }
 
-static void cq_resolve_done(uint64_t done) {  // every slot whose submission is done
+static void ts_resolve(int i) {  // (cq_lock held) slot i is done: its GPU time, and the waits within its list
+    static uint64_t prev_end;
+    Sub *s = &subs[i];
+    s->ts = false;
+    uint64_t t[2];
+    if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)i * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0])
+        return;
+    double per = g_vk.props.limits.timestampPeriod;
+    if (prev_end > t[1]) prev_end = 0;  // (the timestamps wrapped: 36 bits on Intel's GPUs)
+    static uint64_t idle;
+    if (!s->cont) idle = 0;
+    else if (prev_end && t[0] > prev_end) idle += t[0] - prev_end;
+    s->idle = idle;
+    // (a submission's first timestamp may come while the one before it still runs: that time counts once)
+    uint64_t from = t[0] > prev_end ? t[0] : prev_end, ns = (uint64_t)((double)(t[1] - from) * per);
+    gpu_busy_ns += ns;
+    if (prof) prof_gpu += ns;
+    prev_end = t[1];
+}
+
+static void cq_resolve_done(uint64_t done) {  // every slot whose submission is done, in their order (oldest first)
     pthread_mutex_lock(&cq_lock);
-    for (int i = 0; i < SUBS; i++) if (cq[i].n && cq[i].seq <= done) cq_resolve(i);
-    for (int i = 0; i < SUBS; i++) if (oq[i].nrep && oq[i].seq <= done) oq_resolve(i);
+    // (the slot after the one being recorded, or that one while it still holds its last submission)
+    for (int k = 0, first = cur_sub + (subs[cur_sub].seq > submit_seq); k < SUBS; k++) {
+        int i = (first + k) % SUBS;
+        if (subs[i].ts && subs[i].seq <= done) ts_resolve(i);
+        if (cq[i].n && cq[i].seq <= done) cq_resolve(i);
+        if (oq[i].nrep && oq[i].seq <= done) oq_resolve(i);
+    }
     pthread_mutex_unlock(&cq_lock);
     rb_complete(done);
 }
@@ -382,15 +420,8 @@ static Sub *sub(void) {
         wait_why = "ring slot";
         vk_wait_seq(s->seq);
         cq_resolve_done(s->seq);
-        if (s->ts) {  // GPU time of that submission
-            uint64_t t[2];
-            if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)cur_sub * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0]) {
-                uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * g_vk.props.limits.timestampPeriod);
-                gpu_busy_ns += ns;
-                if (prof) prof_gpu += ns;
-            }
-            s->ts = false;
-        }
+        s->ts = s->cont = false;
+        s->idle = 0;
         for (int i = 0; i < s->npools; i++) vkResetDescriptorPool(g_vk.dev, s->pools[i], 0);
         s->cur_pool = 0;
         s->seq = submit_seq + 1;
@@ -582,7 +613,41 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     vk_collect_dead();
 }
 
+static bool xfb_active;
+static uint64_t submitted_ns;  // when the list being translated began, or its last early submission
 void renderer_submit(void) { vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
+// What this list has recorded so far, handed to the GPU while the rest is still translated. The game submits one list a
+// frame, after waiting for the frame before: submitted only at its end, the GPU sat idle through our whole translation,
+// then the game sat through the GPU's work - each 12 ms, 18 to 23 together (issue #23: an Arc laptop in Bowser's Fury,
+// 43-55 fps at any resolution). Between two commands, where a pass starts anyway, once the GPU has nothing left to do
+// and half a millisecond of translation has gathered; a pass that goes on for 2 ms is cut there (not on a phone's GPU
+// or Apple's: they draw a pass in tiles, loaded and stored again at each cut). Not where the GPU has little to do (under
+// 4 ms a frame: nobody waits for it). LARECOMP_EARLY_SUBMIT=0: never; =1: also with a fast GPU; =3: no pass is cut.
+static void early_submit(bool in_a_pass) {
+    static uint64_t looked;
+    uint64_t now = SDL_GetTicksNS();
+    if (now - submitted_ns < (in_a_pass ? 2000000u : 500000u) || (in_a_pass && now - looked < 200000)) return;
+    looked = now;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_EARLY_SUBMIT"); on = e ? atoi(e) : 2; }
+    static int cut = -1;
+    if (cut < 0) {
+        uint32_t v = g_vk.props.vendorID;
+        cut = on != 3 && v != 0x5143 && v != 0x13B5 && v != 0x1010 && v != 0x106B;  // (Qualcomm, Arm, Imagination, Apple)
+#ifdef __ANDROID__
+        cut = 0;
+#endif
+    }
+    if (in_a_pass && !cut) return;
+    if (!on || oq_counting || xfb_active || g_debug_frame || (on != 1 && g_frame_ms[2] >= 0 && g_frame_ms[2] < 4)) return;
+    if (!subs[cur_sub].main_begun || subs[cur_sub].seq != submit_seq + 1) return;
+    if (vk_completed_seq() < submit_seq) return;
+    renderer_submit();
+    sub()->cont = true;
+    submitted_ns = SDL_GetTicksNS();
+    stat_early++;
+}
 
 void renderer_flush(void) {
     renderer_submit();
@@ -1127,12 +1192,12 @@ const char *renderer_stats(void) {
         LOG("\n");
     }
     snprintf(stats_text, sizeof stats_text,
-             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d",
+             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes (%llu early), wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_skip[SKIP_CS],
              (unsigned long long)stat_skip[SKIP_NOPROG], (unsigned long long)stat_skip[SKIP_PROG],
              (unsigned long long)stat_skip[SKIP_TOPO], (unsigned long long)stat_skip[SKIP_PIPE],
              (unsigned long long)stat_skip[SKIP_LIST], (unsigned long long)stat_passes,
-             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
+             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (unsigned long long)stat_early, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
              vk_live_textures(), vk_live_images());
     {   // (and the game's simulation steps per second: 60 at any frame rate - 90 / 120 at 90 / 120 - and its speed,
@@ -1200,7 +1265,7 @@ const char *renderer_stats(void) {
         prof_tex_checks = prof_tex_samples = prof_tex_full = prof_tex_full_bytes = prof_tex_dyn = 0;
         prof_exec = prof_draw = prof_sets = prof_vtx = prof_submit = prof_pre = prof_key = prof_dyn = prof_tex = prof_up = prof_gpu = 0;
     }
-    stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
+    stat_early = stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     memset(stat_skip, 0, sizeof stat_skip);
     return stats_text;
 }
@@ -2748,6 +2813,78 @@ static void build_pipeline(void *arg) {
     infl_note(INFL_NONE, 0, 0);
 }
 
+// ---- pipelines the graphics driver crashed on (cache/driver_crash.txt: driver version, pipeline, how often)
+// Intel's last driver for the HD Graphics 520 (101.2115) reads a null pointer building one of 3D World's particle
+// pipelines: in the pre-load first, then in play, where the game first drew with it, at every start (issue #39). The
+// call is guarded (plat_guarded, Windows): the pipeline is noted, its draws are left out of this session, the next one
+// has the driver build it without optimizing, and after a second crash not at all. Another driver version starts over.
+#define DRV_CRASH_PATH "cache/driver_crash.txt"
+static struct { uint64_t pipe; int n; } drv_crash[64];
+static int drv_ncrash = -1;
+static pthread_mutex_t drv_crash_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t pipe_record_hash(const Pipe *pp);
+
+static int drv_crashes(uint64_t pipe, bool add) {  // how often the driver has crashed on it (add: once more)
+    int n = 0;
+    pthread_mutex_lock(&drv_crash_lock);
+    if (drv_ncrash < 0) {
+        drv_ncrash = 0;
+        FILE *f = fopen(DRV_CRASH_PATH, "r");
+        unsigned ver;
+        unsigned long long p;
+        while (f && fscanf(f, "%x %llx", &ver, &p) == 2) {
+            if (ver != g_vk.props.driverVersion) continue;
+            int i = 0;
+            while (i < drv_ncrash && drv_crash[i].pipe != p) i++;
+            if (i == drv_ncrash && drv_ncrash < 64) drv_crash[drv_ncrash++].pipe = p;
+            if (i < drv_ncrash) drv_crash[i].n++;
+        }
+        if (f) fclose(f);
+        if (drv_ncrash) LOG("[shader] the graphics driver crashed on %d pipelines before (%s)\n", drv_ncrash, DRV_CRASH_PATH);
+    }
+    for (int i = 0; i < drv_ncrash; i++) if (drv_crash[i].pipe == pipe) n = drv_crash[i].n;
+    if (add) {
+        n++;
+        FILE *f = fopen(DRV_CRASH_PATH, "a");
+        if (f) fprintf(f, "%x %016llx\n", g_vk.props.driverVersion, (unsigned long long)pipe), fclose(f);
+    }
+    pthread_mutex_unlock(&drv_crash_lock);
+    return n;
+}
+
+typedef struct { const VkGraphicsPipelineCreateInfo *pi; VkPipelineCache cache; VkPipeline *out; VkResult r; bool crash; } DrvBuild;
+static void drv_build(void *arg) {
+    DrvBuild *b = arg;
+    if (b->crash) *(volatile int *)(uintptr_t)0x298 = 0;  // (LARECOMP_TEST_DRIVER_CRASH)
+    b->r = vkCreateGraphicsPipelines(g_vk.dev, b->cache, 1, b->pi, NULL, b->out);
+}
+
+static VkResult drv_create(Pipe *pp, VkGraphicsPipelineCreateInfo *pi) {
+    uint64_t h = pp->rh ? pp->rh : pipe_record_hash(pp);
+    int crashed = drv_crashes(h, false);
+    static int nlog;
+    if (crashed >= 2) {
+        if (nlog++ < 20) LOG("[shader] pipeline %016llx left out: the graphics driver crashes on it\n", (unsigned long long)h);
+        return VK_ERROR_UNKNOWN;
+    }
+    static const char *test;
+    if (!test) { test = getenv("LARECOMP_TEST_DRIVER_CRASH"); if (!test) test = ""; }  // (test) <pipeline>[,o]: o - optimized only
+    DrvBuild b = {pi, crashed ? VK_NULL_HANDLE : g_vk.pcache, &pp->pipe, VK_ERROR_UNKNOWN,
+                  *test && strtoull(test, NULL, 16) == h && !(crashed && strstr(test, ",o"))};
+    if (crashed) pi->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    if (plat_guarded(drv_build, &b)) {
+        if (crashed && b.r == VK_SUCCESS && nlog++ < 20)
+            LOG("[shader] pipeline %016llx, which the graphics driver crashed on, built without optimizing\n", (unsigned long long)h);
+        return b.r;
+    }
+    crashed = drv_crashes(h, true);
+    LOG("[shader] the graphics driver crashed building pipeline %016llx of program %016llx: what it draws is missing for now; "
+        "the next start %s\n", (unsigned long long)h, (unsigned long long)pp->k.prog->ckey,
+        crashed < 2 ? "tries it without optimizing" : "leaves it out");
+    pp->pipe = VK_NULL_HANDLE;
+    return VK_ERROR_UNKNOWN;
+}
+
 static void build_pipeline_(Pipe *pp) {
     PipeKey *k = &pp->k;
     VkPipelineShaderStageCreateInfo stages[3] = {
@@ -2806,7 +2943,7 @@ static void build_pipeline_(Pipe *pp) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = k->prog->layout};
     uint64_t t0 = plat_now_ns();
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe);
+    VkResult r = drv_create(pp, &pi);
     uint64_t took = plat_now_ns() - t0;
     if (r != VK_SUCCESS) {
         static int n;
@@ -2858,14 +2995,19 @@ static void pipe_bring_back(Pipe *pp) {
 typedef struct { uint64_t ckey; PipeKey k; } RecPipe;  // a pipeline's record (k.prog NULL)
 #define REC_PIPE_SEED 0x13198A2E03707344ull
 
+static uint64_t pipe_record(const Pipe *pp, RecPipe *r) {  // its record, and the record's hash
+    r->ckey = pp->k.prog->ckey;
+    memcpy(&r->k, &pp->k, sizeof r->k);  // (with its padding: draw_ zeroes it)
+    r->k.prog = NULL;
+    uint64_t h = hash_words(REC_PIPE_SEED, r, sizeof *r);
+    return h ? h : 1;
+}
+static uint64_t pipe_record_hash(const Pipe *pp) { RecPipe r; return pipe_record(pp, &r); }
+
 static void record_pipeline(const Pipe *pp) {
     if (pp->pre || !pp->k.prog->ckey) return;
     RecPipe r;
-    r.ckey = pp->k.prog->ckey;
-    memcpy(&r.k, &pp->k, sizeof r.k);  // (with its padding: draw_ zeroes it)
-    r.k.prog = NULL;
-    uint64_t h = hash_words(REC_PIPE_SEED, &r, sizeof r);
-    if (!h) h = 1;
+    uint64_t h = pipe_record(pp, &r);
     pthread_mutex_lock(&rec_lock);
     if (rec_file && !set_has(&rec_pipes, h)) {
         rec_write(REC_PIPE, &r, sizeof r, NULL);
@@ -3583,7 +3725,8 @@ static void *preload_thread(void *arg) {
 // LARECOMP_NO_LAUNCHER) play beside it. Off with debug options that change translations.
 void vk_preload_start(void) {
     static bool started;
-    if (started || !rec_ready || getenv("LARECOMP_GLSL_OVERRIDE") || getenv("LARECOMP_SAVE_MSL")) return;
+    if (started || !rec_ready || getenv("LARECOMP_GLSL_OVERRIDE") || (getenv("LARECOMP_SAVE_MSL") && atoi(getenv("LARECOMP_SAVE_MSL")) != 2))
+        return;  // (SAVE_MSL=2: the pre-load's translations are saved)
     started = true;
     atomic_store(&pre_running, true);
     pthread_t t;
@@ -4331,16 +4474,20 @@ static bool gmem_import(uint64_t base, uint64_t size) {
                                                 .pHostPointer = host};
         VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp, .allocationSize = size,
                                    .memoryTypeIndex = (uint32_t)__builtin_ctz(mp.memoryTypeBits)};
+#ifdef __linux__
+        // Write tracking would stall on the userptr import (platform/linux.c): off before it. Intel's newer kernel driver,
+        // xe, takes the pages within these calls (i915 waits for the first submission), and on one (issue #41: Arc 140T,
+        // Fedora 45) the game stopped right here, before its first frame - the line before says so if it does.
+        plat_guest_untrack();
+        gmem_untracked = true;
+        LOG("[vk] sharing the guest heap with the GPU (host pointer): %llu MB...\n", (unsigned long long)(size >> 20));
+#endif
         if (vkAllocateMemory(g_vk.dev, &ai, NULL, &mem) != VK_SUCCESS) return false;
         VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size, .usage = GMEM_USAGE};
         if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
         vkBindBufferMemory(g_vk.dev, buf, mem, 0);
-#ifdef __linux__
-        plat_guest_untrack();  // (write tracking would stall on the userptr import: platform/linux.c)
-        gmem_untracked = true;
-#endif
     }
     if (gmem_buf) gmem_retire();  // (the window grew: draws recorded since the last submission may use the old one)
     gmem_buf = buf;
@@ -4407,7 +4554,7 @@ static uint64_t gmem_tried_lo, gmem_tried_hi;  // the window last attempted (gme
 
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
-    if (off < 0) off = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import);
+    if (off < 0) off = gmem_none();
     if (gmem_ndead) gmem_free_dead(false);
     if (gmem_parts || (!off && !gmem_buf && g_vk.sparse_import && gmem_parts_make())) {
         gmem_parts_update();
@@ -4447,6 +4594,35 @@ static VkDescriptorBufferInfo gmem_info(void) {
     static uint32_t zero[1024];
     VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
     return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
+}
+
+// Without an import (gmem_none) a draw's window holds only its storage buffers, copied for it: of the game's 1787
+// programs just two read global memory while drawing - the vertex shaders of its text - always inside storage buffer 0.
+// Shaders find the window through gbase as ever; nothing they'd store is kept (none does). false: nothing bound
+static uint32_t gmem_copy_base, gmem_copy_size;  // (heap offsets) the last one
+static bool gmem_copy(int stage, VkDescriptorBufferInfo *bi) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("LARECOMP_VK_NO_GMEM"); off = e && atoi(e) == 2; }
+    gmem_copy_base = gmem_copy_size = 0;
+    if (off || stage > 1 || !gmem_none()) return false;
+    uint64_t lo = ~0ull, hi = 0;
+    for (int i = 0; i < 16; i++) {
+        uint64_t a = st.sbuf[stage][i].addr, n = st.sbuf[stage][i].size;
+        if (a < HEAP_BASE || !n || a + n > HEAP_BASE + HEAP_MAX) continue;
+        uint64_t l = a < lo ? a : lo, h = a + n > hi ? a + n : hi;
+        if (hi && h - l > (8ull << 20)) continue;  // (far apart: the first ones)
+        lo = l, hi = h;
+    }
+    lo &= ~15ull;
+    if (!hi || hi - lo > g_vk.props.limits.maxStorageBufferRange || hi - lo > CHUNK_SIZE) return false;
+    hi = (hi + 3) & ~3ull;
+    VkSpan s = guest_copy(lo, hi - lo);
+    *bi = (VkDescriptorBufferInfo){s.buf, s.off, hi - lo};
+    gmem_copy_base = (uint32_t)(lo - HEAP_BASE), gmem_copy_size = (uint32_t)(hi - lo);
+    static bool said;
+    if (!said) said = true, LOG("[vk] no shared guest heap: text's storage buffers are copied for each draw (%llu KB)\n",
+                                (unsigned long long)((hi - lo) >> 10));
+    return true;
 }
 
 // (macOS) The window grown where nothing recorded uses the current one: before a command list runs (the game makes
@@ -5074,7 +5250,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
-            bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info() : b->binding == XFB_BUFFER_INDEX ? xfb_cnt_info() : gmem_info();
+            bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info() : b->binding == XFB_BUFFER_INDEX ? xfb_cnt_info() :
+                    gmem_copy(stage, &bi[n]) ? bi[n] : gmem_info();
             w[n].pBufferInfo = &bi[n];
         } else {
             continue;  // rscale: written below, once the textures (and their scales) are known
@@ -5092,6 +5269,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = ubo_span(vk_transient_copy(gmap_tab, sizeof gmap_tab, 256), sizeof gmap_tab);
         } else if (b->binding == GBASE_BUFFER_INDEX) {  // the heap window binding 17 holds (gmem_info, above): where, how big
             uint32_t gb[4] = {(uint32_t)gmem_base, gmem_buf ? (uint32_t)gmem_size : 0, 0, 0};
+            if (gmem_none()) gb[0] = gmem_copy_base, gb[1] = gmem_copy_size;
             bi[n] = ubo_span(vk_transient_copy(gb, sizeof gb, 256), sizeof gb);
         } else if (b->binding == XFB_MAP_INDEX) {  // (transform feedback) the capture's layout: xfb_layout
             bi[n] = ubo_span(vk_transient_copy(xfb_cur, sizeof xfb_cur, 256), sizeof xfb_cur);
@@ -7900,6 +8078,10 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
         case CMD_DRAW_ARRAYS:
         case CMD_DRAW_ELEMENTS: {
+            early_submit(in_pass && !st.rt_dirty);
+            static double slow_us = -1;  // (test) LARECOMP_TEST_DRAW_US=<us>: each draw takes that much longer (a slow CPU)
+            if (slow_us < 0) slow_us = getenv("LARECOMP_TEST_DRAW_US") ? atof(getenv("LARECOMP_TEST_DRAW_US")) : 0;
+            if (slow_us > 0) for (uint64_t t = SDL_GetTicksNS() + (uint64_t)(slow_us * 1e3); SDL_GetTicksNS() < t;) {}
             // (debug) LARECOMP_LOG_DRAW_FS=<fragment code address> / LARECOMP_LOG_DRAW_VS=<vertex code address>: that
             // program's first 4 draws logged as the debug frame logs every draw (textures, samplers, streams) - for one
             // that hangs the GPU at once
@@ -8037,6 +8219,7 @@ static void exec_list(uint64_t handle, int depth) {
 void backend_execute(uint64_t handle) {
     gmem_grow();  // (macOS: the heap window grown before this list records anything)
     PROF_T0();
+    submitted_ns = SDL_GetTicksNS();
     exec_list(handle, 0);
     rt_heap_check("command list", NULL, (unsigned)handle);
     PROF_ADD(prof_exec);

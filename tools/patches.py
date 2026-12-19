@@ -66,7 +66,7 @@ BUILDS = {
     '635fe25c7cb69847': dict(  # 1.2.2
         projection_set=0x7000738630, projection_ctor=0x7000738550,
         pane_matrix_stores=(0x700069d310, 0x700069d4d0, 0x700069d57c), layout_projection=0x70009702cc,
-        clip_frustum=0x70009335a8,
+        clip_frustum=0x70009335a8, star_kept=0x70004217fc, stamp_kept=0x7000421814,
         smooth=(0x700096bd40, 0x7000735e40, 0x7000418930,
                 0x7000874c10, 0x7000876b60, 0x7000876e40, 0x7000877120, 0x70008772c0, 0x7000877900, 0x7000877d40,
                 0x7000878260, 0x70008785c0),
@@ -76,7 +76,7 @@ BUILDS = {
     '9f7efc2fb9653e5c': dict(  # 1.0.0
         projection_set=0x70007327e0, projection_ctor=0x7000732700,
         pane_matrix_stores=(0x70006974f0, 0x70006976b0, 0x700069775c), layout_projection=0x70009693dc,
-        clip_frustum=0x700092cab8,
+        clip_frustum=0x700092cab8, star_kept=0x700041bcbc, stamp_kept=0x700041bcd4,
         smooth=(0x7000964e80, 0x700072fff0, 0x7000412f00,
                 0x700086ead0, 0x7000870a20, 0x7000870d00, 0x7000870fe0, 0x7000871180, 0x70008717c0, 0x7000871c60,
                 0x7000872180, 0x70008724e0),
@@ -109,6 +109,11 @@ def patches_for(build):
     # screen to stand still. After its last store.
     p[v['clip_frustum']] = lambda gen, a: (f'{_plain(gen, a)} {{ extern void rt_clip_frustum(Cpu *); '
                                            'rt_clip_frustum(c); }')
+    # A green star or stamp taken in a course (runtime/hle/smooth.c rt_star_kept): the game notes it twice, as taken and
+    # as of the last checkpoint, which is what losing a life goes back to. Before the second note.
+    for what, a in enumerate(('star_kept', 'stamp_kept')):
+        p[v[a]] = lambda gen, a, what=what: (f'{{ extern void rt_star_kept(Cpu *, int); rt_star_kept(c, {what}); }} '
+                                             f'{_plain(gen, a)}')
     # Ultrawide layouts (runtime/hle/layout.c rt_pane_matrix): nn::ui2d's Pane::CalculateGlobalMatrix (1.2.2:
     # 0x700069d130) ends each of its three ways (no rotation, z only, any) storing the pane's global matrix, last row
     # last: after that store the pane is placed for a window wider than 16:9 (moved to a side or stretched).

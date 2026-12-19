@@ -229,6 +229,22 @@ static void pick_device(void) {
         if (dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS)
             LOG("[vk] driver %s: %s, version %u.%u\n", dp.driverName, dp.driverInfo, dv >> 14, dv & 0x3FFF);
         else LOG("[vk] driver %s: %s\n", dp.driverName, dp.driverInfo);
+#if defined(__linux__) && !defined(__ANDROID__)
+        {   // the kernel's side of it: i915 or xe, amdgpu, nvidia... (every card's, as the kernel numbers them)
+            char names[160] = "";
+            for (int i = 0; i < 8; i++) {
+                char link[64], to[256];
+                snprintf(link, sizeof link, "/sys/class/drm/card%d/device/driver", i);
+                ssize_t n = readlink(link, to, sizeof to - 1);
+                if (n <= 0) continue;
+                to[n] = 0;
+                const char *base = strrchr(to, '/');
+                size_t at = strlen(names);
+                snprintf(names + at, sizeof names - at, "%s%s", at ? ", " : "", base ? base + 1 : to);
+            }
+            if (names[0]) LOG("[vk] kernel driver: %s\n", names);
+        }
+#endif
         // (RADV names the chip: "(RADV NAVI33)", "(RADV GFX1103_R1)"; RDNA 2 is NAVI2x / VANGOGH, RDNA 4 GFX12xx)
         const char *n = g_vk.props.deviceName;
         g_vk.radv_rdna3 = dp.driverID == VK_DRIVER_ID_MESA_RADV && (strstr(n, "NAVI3") || strstr(n, "GFX11"));
@@ -389,7 +405,8 @@ static void create_device(void) {
     }
     if (g_vk.dmabuf_import) g_vk.small_mem = false;  // (Linux: the whole heap, as it always was there)
     if (!g_vk.host_import && !g_vk.dmabuf_import)  // (Qualcomm's driver on phones, Wine: discussion #36)
-        LOG("[vk] warning: no VK_EXT_external_memory_host: shaders can't read the game's memory, so its text and HUD are missing\n");
+        LOG("[vk] no VK_EXT_external_memory_host: the text's data is copied for each draw; what the GPU computes for the game "
+            "(some of Bowser's Fury's effects) isn't kept\n");
     // (test) LARECOMP_VK_SPARSE_IMPORT=0: never, the fixed window instead; =1: whatever the driver says (NVIDIA's and AMD's
     // on Windows take it, though they don't say so: 2026-12-12)
     const char *si_env = getenv("LARECOMP_VK_SPARSE_IMPORT");
@@ -1175,10 +1192,13 @@ void backend_present(NvnTexture *t) {
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
         extern bool widescreen_allowed(void);  // runtime/hle/game.c
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
-        // no GPU timer here (-1): dynamic resolution goes by the frame time. The scale is of the presented image's
+        // the GPU's time with it (dynamic resolution: -1 where it isn't known). The scale is of the presented image's
         // own size (MPR: 1600x900), so Match display renders the 3D at the window's resolution.
+        extern void renderer_frame_times(float out[3]);
+        float ms[3];
+        renderer_frame_times(ms);
         OutScale os;
-        output_scale(dw, dh, t->width, t->height, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
+        output_scale(dw, dh, t->width, t->height, widescreen_allowed(), SDL_GetTicksNS() / 1e9, ms[2] < 0.5f ? -1 : ms[2], &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         float crop[4] = {0, 0, 1, 1};  // uv origin and size (the whole image)
         (void)shape;

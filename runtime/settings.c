@@ -266,6 +266,7 @@ void settings_load(void) {
             g_settings.fov_scale = atoi(val) < FOV_SCALE_MIN ? FOV_SCALE_MIN : atoi(val) > FOV_SCALE_MAX ? FOV_SCALE_MAX : atoi(val);
         else if (!strcmp(key, "wiiu_physics")) g_settings.wiiu_physics = atoi(val) != 0;
         else if (!strcmp(key, "analog_360")) g_settings.analog_360 = atoi(val) != 0;
+        else if (!strcmp(key, "checkpoint_stars")) g_settings.checkpoint_stars = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) {  // (before vsync_mode existed: on = mailbox)
             g_settings.vsync = atoi(val) != 0;
             g_settings.vsync_mode = !g_settings.vsync ? VSYNC_OFF : g_settings.vsync_mode != VSYNC_OFF ? g_settings.vsync_mode
@@ -463,8 +464,8 @@ static void write_settings(void *o) {
     put(o, "movie_audio = %d\n", g_settings.movie_audio);
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "frame_rate = %d\n", g_settings.frame_rate);
-    put(o, "fov_scale = %d\nwiiu_physics = %d\nanalog_360 = %d\n", g_settings.fov_scale, g_settings.wiiu_physics,
-        g_settings.analog_360);
+    put(o, "fov_scale = %d\nwiiu_physics = %d\nanalog_360 = %d\ncheckpoint_stars = %d\n", g_settings.fov_scale, g_settings.wiiu_physics,
+        g_settings.analog_360, g_settings.checkpoint_stars);
     put(o, "vsync = %d\nvsync_mode = %s\n", g_settings.vsync_mode != VSYNC_OFF,
         vsync_names[g_settings.vsync_mode >= 0 && g_settings.vsync_mode < VSYNC_COUNT ? g_settings.vsync_mode : VSYNC_MAILBOX]);
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);

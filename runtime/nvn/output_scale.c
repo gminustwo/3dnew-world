@@ -38,15 +38,19 @@ static void dyn_update(double now, double gpu_ms) {
     g_dyn_n = g_dyn_gpu_n = 0;
     if (now < g_dyn_cool_until) return;
     double prev = g_dyn;
-    bool slow = avg_dt > 17.4 || (avg_gpu >= 0 && avg_gpu > 14.5);
+    // Frames come late and the GPU has much of it to do: a smaller image helps. Late with the GPU idling, it's the
+    // processor's doing, and a smaller image only looks worse (issue #23: down to 50% in Bowser's Fury, no faster).
+    bool slow = avg_dt > 17.4 && (avg_gpu < 0 || avg_gpu > 11);
     if (slow) {
         g_dyn = fmax(0.5, g_dyn - (avg_dt > 22 ? 0.1 : 0.05));
         g_dyn_good = 0;
         if (now - g_dyn_last_raise < 3.0) g_dyn_probe_wait = fmin(g_dyn_probe_wait * 2, 60.0);  // raised too eagerly
     } else if (g_dyn < 1.0) {
         g_dyn_good++;
-        // with GPU timing: raise when there is clear headroom; without (Vulkan): probe upwards now and then
-        bool room = avg_gpu >= 0 ? avg_gpu < 10.5 && g_dyn_good >= 4 : now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait;
+        // raised when the GPU has clear headroom, else tried now and then (its time isn't known, or it runs at a lower
+        // clock as long as that does: a Steam Deck)
+        bool room = (avg_gpu >= 0 && avg_gpu < 10.5 && g_dyn_good >= 4) ||
+                    (now >= g_dyn_probe_at && g_dyn_good >= 2 * (int)g_dyn_probe_wait);
         if (room) { g_dyn = fmin(1.0, g_dyn + 0.05); g_dyn_good = 0; g_dyn_last_raise = now; g_dyn_probe_at = now + g_dyn_probe_wait; }
     }
     g_dyn = round(g_dyn * 20) / 20;

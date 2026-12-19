@@ -47,8 +47,9 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
   player's frame rate and distance when there's lag. Hosting on your own port, with no server at all, is still there
   (F1 menu, Online tab; see [Online co-op](#online-co-op))
 - Cheats tab: Wii U movement and physics (the game's own switch: Mario and friends move as in the Wii U original),
-  360-degree movement (the stick isn't snapped toward the eight directions), and amiibo: put any of the game's amiibo
-  on player 1's controller, no figure needed
+  360-degree movement (the stick isn't snapped toward the eight directions), green stars and stamps that are lost with
+  a life until you reach a checkpoint flag, as on the Wii U, and amiibo: put any of the game's amiibo on player 1's
+  controller, no figure needed
 - Motion controls: your controller's gyro is the game's motion sensor (the touch cursor follows where you point, R
   touches), also through Steam Input; or hold R and the left stick moves the cursor, touching only where you stop it
 - Rumble with a strength setting, and HD rumble: the game's own two-tone vibration on a Switch Pro Controller,
@@ -155,7 +156,8 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DNewWorld on the phone. It needs Vulkan 1.3 (Android 13 or newer in practice) and a controller.
+4. Open 3DNewWorld on the phone. It needs a controller, and a graphics driver with Vulkan 1.3: Android 13 alone isn't
+   enough (phones with an Adreno 650, for one, stay at Vulkan 1.1).
 
 It's new on phones: one player's Mali-G715 phone got into the game (issue #12), with problems v1.3.0 addresses. The
 first start builds all the game's shaders, which takes a few minutes on a phone (once). If it doesn't start or
@@ -247,7 +249,7 @@ used up, Private relay rooms can't start until the next month, and Direct first 
 
 Every player's game has to play exactly the same, or the game ends the session ("An error has occurred") as soon as
 someone moves. So while you're in a room the options that change how the game plays are the game's own: a 16:9 view,
-60 fps, the game's field of view, 360-degree and Wii U movement off, maximum GPU clocks off. A note over the game says
+60 fps, the game's field of view, 360-degree and Wii U movement off, stars kept at once, maximum GPU clocks off. A note over the game says
 which of yours were set aside, the menu shows those rows grayed out, and your choices come back when you leave. Play
 with others on 3DNewWorld 1.3.1 or later: older versions don't do this.
 

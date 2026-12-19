@@ -448,3 +448,5 @@ void plat_crash_handler_install(void) {
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
 }
+
+bool plat_guarded(void (*fn)(void *), void *arg) { fn(arg); return true; }  // (platform.h: Windows only)

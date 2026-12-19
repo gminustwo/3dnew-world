@@ -985,8 +985,11 @@ static void *stall_watch(void *arg) {
         uint64_t n = renderer_present_count(), now = plat_now_ns();
         extern bool g_debug_frame;  // (a debug frame, saving its passes, takes longer)
         if (n != last || g_debug_frame) { last = n; since = now; dumped = false; continue; }
-        if (!dumped && last > 0 && now - since > (uint64_t)(secs * 1e9)) {
-            LOG("[hang] no frame presented for %.0f s (frame %llu): guest threads\n", secs, (unsigned long long)last);
+        // (the first frame, which loading holds up, given 30 s: issue #41's log ended 70 s after the game stopped before it,
+        // with nothing said)
+        double limit = last > 0 || secs > 30 ? secs : 30;
+        if (!dumped && now - since > (uint64_t)(limit * 1e9)) {
+            LOG("[hang] no frame presented for %.0f s (frame %llu): guest threads\n", limit, (unsigned long long)last);
             dump_threads();
             dumped = true;
         }

@@ -220,13 +220,14 @@ void netplay_lock_note(bool on) {
     double shape = output_scale_shape();
     char list[200] = "";
     size_t k = 0;
-    const char *names[6];
+    const char *names[7];
     int n = 0;
     if (g_settings.aspect == ASPECT_UNLOCKED && (shape > 1.01 || shape < 0.99)) names[n++] = "aspect ratio";
     if (g_settings.frame_rate > 60) names[n++] = "frame rate";
     if (g_settings.fov_scale != 100) names[n++] = "field of view";
     if (g_settings.analog_360) names[n++] = "360-degree movement";
     if (g_settings.wiiu_physics) names[n++] = "Wii U movement";
+    if (g_settings.checkpoint_stars) names[n++] = "Stars need a checkpoint";
     if (g_settings.gpu_max_clocks) names[n++] = "maximum GPU clocks";
     for (int i = 0; i < n && k < sizeof list; i++)
         k += (size_t)snprintf(list + k, sizeof list - k, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
