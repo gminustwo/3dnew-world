@@ -21,6 +21,8 @@
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "osk.h"
+#include "game_font.h"
+#include "menu_look.h"
 #include "theme.h"
 #include "imgui_impl_vulkan.h"
 #include "imgui_impl_sdl3.h"
@@ -39,6 +41,7 @@ extern "C" {
 #include "savesync.h"
 #include "settings.h"
 #include "update.h"
+#include "glyphs.h"
 #include "input_bind.h"
 void controls_bindings_draw(float scale);  // ui/controls_ui.mm
 void ui_window_init(void);
@@ -936,8 +939,14 @@ static ImFont *g_font_title, *g_font_menu, *g_font_small;
 enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
-bool menu_window_header(float scale, ImFont *title_font, const char *title);  // menu.mm
+static GameFonts g_game_fonts;  // Settings' and Game Files' words: the game's own lettering (game_font.h)
+// the button names along their bottom: the device used last (glyphs.h ICONS_*)
+static bool g_used_pad;
+static int launcher_icons(void) {
+    if (!g_used_pad) return ICONS_KEYBOARD;
+    static const int of[4] = {ICONS_SWITCH, ICONS_XBOX, ICONS_PLAYSTATION, ICONS_GAMECUBE};
+    return of[bind_label_family() % 4];
+}
 bool menu_key_event(const SDL_Event *e, void (*emit)(ImGuiKey key, bool down, void *ctx), void *ctx);  // menu.mm
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
@@ -981,6 +990,7 @@ static bool pill_button(const char *label, float w, float h, float fs, bool enab
 
 // A popup in that look: white with round corners, a navy header with the title, gray text. popup_begin: true when
 // open (then popup_end after its contents).
+static float g_popup_scale;
 static bool popup_begin(const char *id, const char *title, float width) {
     float k = ui_k();
     ImVec2 ds = ImGui::GetIO().DisplaySize;
@@ -995,8 +1005,14 @@ static bool popup_begin(const char *id, const char *title, float width) {
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
     if (!open) return false;
+    g_popup_scale = ImGui::GetIO().FontGlobalScale;  // (Settings has its own: menu_look.h)
+    ImGui::GetIO().FontGlobalScale = ds.y / 720.0f * 0.5f;
     ImGui::PushFont(g_font_small);
     ImGui::SetWindowFontScale(1.05f);
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(1, 0.90f, 0.90f, 1));  // (a list's rows on the white card)
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1, 0.86f, 0.86f, 1));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(1, 0.80f, 0.80f, 1));
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(1, 0, 0, 1));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::ink));
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(w3d::gray));
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -1012,8 +1028,9 @@ static bool popup_begin(const char *id, const char *title, float width) {
 }
 static void popup_end(void) {
     ImGui::Dummy(ImVec2(0, 34 * ui_k()));
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor(6);
     ImGui::SetWindowFontScale(1);
+    ImGui::GetIO().FontGlobalScale = g_popup_scale;
     ImGui::PopFont();
     ImGui::EndPopup();
 }
@@ -1308,43 +1325,31 @@ static void android_section(float sc) {
         gb = ready ? rt_game_files_size(g_android_dir.c_str()) / 1e9 : 0;
     }
     bool files = file_exists(g_root + "/exefs/main") && file_exists(g_root + "/romfs");
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("3DNewWorld's Android app (experimental) can't build the game code on a phone. Build it here, "
-                        "from the game files set up on this computer, then copy one folder to the phone.");
-    ImGui::BeginDisabled(!files || st == ANDROID_BUILDING);
-    if (w3d::button(ready ? "Build for Android again" : "Build for Android")) android_build_start();
-    ImGui::EndDisabled();
+    static const char what[] = "3DNewWorld's Android app (experimental) can't build the game code on a phone. Build it here, "
+                               "from the game files set up on this computer, then copy one folder to the phone.";
+    std::string d = what;
+    if (!files) d += "\n\nSet up the game files first.";
+    if (st == ANDROID_FAILED) {
+        pthread_mutex_lock(&g_lock);
+        d += "\n\nIt couldn't be built: " + g_android_why + ". The log has the details.";
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (!files || st == ANDROID_BUILDING) opt_disable_next();
+    if (opt_action(ready ? "Build for Android again" : "Build for Android", st == ANDROID_FAILED ? "Failed" : ready ? "Ready" : "", d.c_str()))
+        android_build_start();
+    if (!ready) return;
     std::string dir = std::string(rt_data_root()) + "/" RT_ANDROID_COPY;
 #ifdef _WIN32
     for (char &c : dir) if (c == '/') c = '\\';
 #endif
-    if (ready) {
-        ImGui::SameLine();
-#ifdef _WIN32
-        if (w3d::button("Show in Explorer##android")) reveal_folder(dir);
-#elif defined(__linux__)
-        if (w3d::button("Open folder##android")) reveal_folder(dir);
-#else
-        if (w3d::button("Show in Finder##android")) reveal_folder(dir);
-#endif
-    }
-    if (!files) {
-        ImGui::TextDisabled("Set up the game files first.");
-    } else if (st == ANDROID_FAILED) {
-        pthread_mutex_lock(&g_lock);
-        std::string why = g_android_why;
-        pthread_mutex_unlock(&g_lock);
-        ImGui::TextColored(theme::warn, "Couldn't build for Android: %s. The log has the details.", why.c_str());
-    } else if (ready) {
-        ImGui::TextColored(theme::good, "Ready to copy: the \"extracted\" folder in %s", dir.c_str());
-        ImGui::Text("1. Install 3DNewWorld-%s-android.apk (from the same release as this 3DNewWorld) on the phone, "
-                    "and open it once.", LARECOMP_VERSION);
-        ImGui::Text("2. Connect the phone to this computer with a USB cable, and choose File transfer on the phone.");
-        ImGui::Text("3. Copy the \"extracted\" folder into Android > data > io.github.sm3dwrecomp > files on the phone "
-                    "(%.1f GB).", gb);
-        ImGui::Text("4. Open 3DNewWorld on the phone.");
-    }
-    ImGui::PopTextWrapPos();
+    char how[1800];
+    snprintf(how, sizeof how,
+             "Opens the folder to copy: \"extracted\", in\n%s\n\n"
+             "1. Install 3DNewWorld-%s-android.apk (from the same release as this 3DNewWorld) on the phone, and open it once.\n"
+             "2. Connect the phone to this computer with a USB cable, and choose File transfer on the phone.\n"
+             "3. Copy the \"extracted\" folder into Android > data > io.github.sm3dwrecomp > files on the phone (%.1f GB).\n"
+             "4. Open 3DNewWorld on the phone.", dir.c_str(), LARECOMP_VERSION, gb);
+    if (opt_action("Copy it to the phone", "Show folder", how)) reveal_folder(dir);
 }
 
 static SDL_Window *g_launcher_win;
@@ -1408,15 +1413,17 @@ static void saves_section(float sc) {
                       "): Import a save lists it as \"Your save before an import\".";
         }
     };
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("3DNewWorld's save is in %s", saves_dir());
-    ImGui::PopTextWrapPos();
-    if (w3d::button("Show save folder")) {
+    std::string folder_d = std::string("Opens the folder with 3DNewWorld's save:\n") + saves_dir();
+    if (opt_action("Save folder", "Show", folder_d.c_str())) {
         mkdir(saves_dir(), 0755);
         reveal_folder(saves_dir());
     }
-    ImGui::SameLine();
-    if (w3d::button("Import a save...") || shot_list || shot_ask || shot_import) {
+    std::string import_d = "Brings over a save from a Switch emulator on this computer (Ryujinx, yuzu, suyu, Sudachi, Citron, Eden, "
+                           "torzu), or from a folder: a Switch save backup, such as JKSV's, or a portable emulator's.\n\nThe save "
+                           "you have is kept: moved aside, and listed here to go back to.";
+    if (!result.empty()) import_d = result + "\n\n" + import_d;
+    if (opt_action("Import a save", result.empty() ? "Choose..." : result_failed ? "Not imported" : "Imported", import_d.c_str()) ||
+        shot_list || shot_ask || shot_import) {
         nfound = saves_find(found, 24);
         if (shot_ask || shot_import) {  // (test: the n-th found)
             int k = (shot_ask ? shot_ask : shot_import) - 1;
@@ -1439,11 +1446,6 @@ static void saves_section(float sc) {
             if (saves_from_folder(pick.c_str(), &chosen)) ask = true, has_own = own_save();
             else result = "No Super Mario 3D World + Bowser's Fury save in " + pick + " (its GameData.bin).", result_failed = true;
         }
-    }
-    if (!result.empty()) {
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(result_failed ? theme::warn : theme::accent, "%s", result.c_str());
-        ImGui::PopTextWrapPos();
     }
     // (the dialogs: the start screen's popups - a white card, the title in its navy header, pill buttons)
     float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
@@ -1510,23 +1512,24 @@ static void saves_section(float sc) {
 }
 
 static void prelaunch_tab(float sc) {
-    auto heading = [&](const char *t) {  // (navy, a light line on from it: the option rows' section headings)
-        w3d::heading(t);
-        ImGui::Spacing();
-    };
-    heading("Game files");
+    opt_begin("##prelaunch", sc);
+    opt_section("Game files");
     static double gb = -1;
     if (gb < 0) gb = rt_game_files_size(g_root.c_str()) / 1e9;
+    char gbs[48];
+    snprintf(gbs, sizeof gbs, "%.1f GB", gb);
 #ifdef _WIN32
-    if (w3d::button("Show in Explorer")) reveal_folder(g_root);
+    const char *show = "Show in Explorer";
 #elif defined(__linux__)
-    if (w3d::button("Open folder")) reveal_folder(g_root);
+    const char *show = "Open folder";
 #else
-    if (w3d::button("Show in Finder")) reveal_folder(g_root);
+    const char *show = "Show in Finder";
 #endif
-    ImGui::SameLine();
+    if (opt_action(show, "", "Opens the folder with 3DNewWorld's copy of the game files.")) reveal_folder(g_root);
     static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
-    if (w3d::button("Delete game files") || shot_del) ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
+    if (opt_action("Delete game files", gbs, "Frees the space 3DNewWorld's copy of the game files takes. Saves and settings are "
+                   "kept, and your own game files aren't touched: you can set the game files up again from them.") || shot_del)
+        ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
     if (popup_begin("##delfiles", "Delete the game files?", 980)) {
         float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
         ImGui::PushTextWrapPos(0);
@@ -1559,75 +1562,59 @@ static void prelaunch_tab(float sc) {
     }
     {
         bool on = g_settings.setup_all_cores;
-        if (w3d::checkbox("Use all processor cores to set up", &on)) g_settings.setup_all_cores = on, settings_save();
-        ImGui::TextDisabled("Setup finishes sooner. Turn it off if setup fails, or your PC freezes or restarts during it.");
+        if (opt_toggle("Use all processor cores to set up", &on, true, "Setup finishes sooner. Turn it off if setup fails, or "
+                       "your PC freezes or restarts during it."))
+            g_settings.setup_all_cores = on, settings_save();
     }
 #ifndef __ANDROID__
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading("Android");
+    opt_section("Android");
     android_section(sc);
 #endif
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading("Saves");
+    opt_section("Saves");
     saves_section(sc);
     {   // save sync (runtime/savesync.h), when it's on
         RecompSavesStatus st;
         recomp_saves_status(&st);
         if (st.phase != RECOMP_SAVES_OFF) {
-            bool trouble = st.phase == RECOMP_SAVES_CONFLICT || st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED;
-            ImGui::Spacing();
-            ImGui::PushTextWrapPos(0);
-            if (trouble) ImGui::TextColored(theme::warn, "Save sync: %s", st.text);
-            else ImGui::TextDisabled("Save sync: %s", st.text);
-            ImGui::PopTextWrapPos();
-            if (st.phase == RECOMP_SAVES_CONFLICT && w3d::button("Choose a save...")) ImGui::OpenPopup("##savesync");
-            if ((st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED) && w3d::button("Try again"))
+            opt_action("Save sync", savesync_word(&st), st.text);
+            if (st.phase == RECOMP_SAVES_CONFLICT && opt_action("Choose a save...", "", st.text)) ImGui::OpenPopup("##savesync");
+            if ((st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED) &&
+                opt_action("Try again", "", "Asks the save server again now."))
                 recomp_saves_retry();
         }
         sync_popup(sc);
     }
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading("Updates");  // (runtime/update.c)
+    opt_section("Updates");  // (runtime/update.c)
     {
         UpdateInfo u;
         char msg[300];
         int st = update_state(&u, NULL, msg, sizeof msg);
         bool on = g_settings.check_updates;
-        if (w3d::checkbox("Check for updates when 3DNewWorld starts", &on)) {
+        if (opt_toggle("Check for updates at start", &on, true, "When 3DNewWorld starts, it asks GitHub for the latest release; nothing else is sent.")) {
             g_settings.check_updates = on;
             settings_save();
             if (on) update_check_start(false);
         }
-        ImGui::TextDisabled("Asks GitHub for the latest release; nothing else is sent.");
-        ImGui::PushTextWrapPos(0);
-        if (st == UPD_CHECKING) ImGui::Text("Checking...");
-        else if (st == UPD_AVAILABLE) ImGui::TextColored(theme::accent, "%s is out: %s", tag_label(u.tag).c_str(), u.name);
-        else if (st == UPD_NONE && u.tag[0]) ImGui::Text("3DNewWorld is up to date (the latest is %s).", tag_label(u.tag).c_str());
-        else if (st == UPD_FAILED) ImGui::TextColored(theme::warn, "%s", msg);
-        ImGui::PopTextWrapPos();
-        if (st != UPD_CHECKING && st != UPD_DOWNLOADING && st != UPD_INSTALLING) {
-            if (w3d::button("Check now")) update_check_start(true);
-            if (st == UPD_AVAILABLE) {
-                ImGui::SameLine();
-                if (w3d::button(u.installs ? "Update now" : "Open the download page")) {
-                    if (u.installs) update_install_start();
-                    else SDL_OpenURL(u.page);
-                }
-            }
+        std::string state = st == UPD_CHECKING ? "Checking..." : st == UPD_AVAILABLE ? tag_label(u.tag) + " is out"
+                            : st == UPD_NONE && u.tag[0] ? "Up to date" : st == UPD_FAILED ? "Couldn't check" : "";
+        std::string d = st == UPD_NONE && u.tag[0] ? "3DNewWorld is up to date: the latest is " + tag_label(u.tag) + "."
+                        : st == UPD_FAILED ? std::string(msg) : st == UPD_AVAILABLE ? std::string(u.name) : "Asks GitHub now.";
+        bool busy = st == UPD_CHECKING || st == UPD_DOWNLOADING || st == UPD_INSTALLING;
+        if (busy) opt_disable_next();
+        if (opt_action("Check now", state.c_str(), d.c_str()) && !busy) update_check_start(true);
+        if (st == UPD_AVAILABLE &&
+            opt_action(u.installs ? "Update now" : "Open the download page", tag_label(u.tag).c_str(),
+                       u.installs ? "Downloads and installs it here: your game files, saves and settings stay, and 3DNewWorld "
+                                    "restarts by itself." : "This copy can't update itself: the release page has the download.")) {
+            if (u.installs) update_install_start();
+            else SDL_OpenURL(u.page);
         }
     }
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading("About");
-    ImGui::PushTextWrapPos(0);
-    ImGui::Text("3DNewWorld %s - Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.",
-                tag_label(LARECOMP_VERSION).c_str());
-    ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.0.0 or v1.2.2); nothing of the game is "
-                        "included.");
-    ImGui::PopTextWrapPos();
+    opt_section("About");
+    opt_action("3DNewWorld", tag_label(LARECOMP_VERSION).c_str(),
+               "Super Mario 3D World + Bowser's Fury, recompiled to run natively on this computer.\n\nBuilt from your own copy of the "
+               "game (Nintendo Switch, v1.0.0 or v1.2.2); nothing of the game is included.");
+    opt_end();
 }
 
 // Everything dimmed, a card in front (theme.h w3d): the title in its navy header, a progress bar (f: 0..1), a line
@@ -1790,6 +1777,8 @@ extern "C" void launcher_run(const char *root) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = NULL;
     start_screen_fonts();
+    g_game_fonts = game_fonts_load(io.Fonts, (g_root + "/romfs").c_str());  // (last: it builds the atlas)
+    g_used_pad = SDL_HasGamepad();
     ImGuiStyle &st = ImGui::GetStyle();
     theme::apply(st);  // (theme.h: 3D World's look - popups, their dimming, the widgets in them)
     st.WindowRounding = 30;
@@ -1893,7 +1882,9 @@ extern "C" void launcher_run(const char *root) {
             // the keyboard's menu keys as bound (Space accepts, Left Alt goes back: menu.mm), not while typing
             if (!io.WantTextInput && menu_key_event(&e, [](ImGuiKey k, bool down, void *) { ImGui::GetIO().AddKeyEvent(k, down); }, NULL))
                 continue;
+            if (e.type == SDL_EVENT_KEY_DOWN) g_used_pad = false;
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
+            else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_used_pad = true;
             if (e.type == SDL_EVENT_QUIT) exit(0);
         }
         // extraction finished: re-check, load the background
@@ -2124,35 +2115,14 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddText(ImVec2(wp.x + 20 * k, wp.y + 16 * k), IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
                 }
             } else if (page == SETTINGS) {
-                // the in-game menu's tabs (runtime/ui/menu.mm), in a window like the in-game one; tabs that need a
-                // loaded game say so
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;  // (all the height: a slim margin)
-                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 18, 44, 130));
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));  // (menu_window_header draws the card)
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
-                ImGui::BeginChild("##settings", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                // the in-game menu's look: the card, the title in its header and a close button (B / Esc too)
+                // the in-game menu (runtime/ui/menu.mm), the whole window in its look (menu_look.h); B / Esc or Close back here
                 // (Build for Android running: everything waits under its progress panel, as the setup's does)
+                float sc = ds.y / 1080.0f;
                 static bool test_android = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":androidbuilding");
                 bool android_busy = g_android == ANDROID_BUILDING || test_android;
                 ImGui::BeginDisabled(android_busy);
-                bool back = menu_window_header(sc, g_font_menu, "Settings");
-                bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);  // (before the pages run, like the menu)
-                menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
+                bool back = menu_settings_screen(ds, false, prelaunch_tab, launcher_icons(), g_game_fonts);
                 ImGui::EndDisabled();
-                int cap_dev;
-                bind_capture_active(&cap_dev, NULL, NULL);
-                if (!popup && !typing && cap_dev < 0 && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-                    (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
-                    back = true;
-                ImGui::PopFont();
-                ImGui::EndChild();
                 if (android_busy) {
                     back = false;
                     float f = test_android ? 0.42f : g_android_frac.load();
@@ -2171,21 +2141,12 @@ extern "C" void launcher_run(const char *root) {
                     page = MAIN, g_refocus = SETTINGS;
                 }
             } else {
-                // SETUP: the game files, in a window like Settings (option rows: runtime/ui/option_rows.h) - choose the
-                // folder with the game files, set up; once set up, delete. Each row's explanation on the right.
-                float sc = ds.y / 1080.0f, w = fminf(ds.x * 0.9f, 1500 * sc), h = ds.y - 2 * 18 * sc;
-                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ds.x,
-                                                          ImGui::GetWindowPos().y + ds.y), IM_COL32(0, 18, 44, 130));
-                ImVec2 wp = ImGui::GetWindowPos();
-                ImGui::SetCursorScreenPos(ImVec2(wp.x + (ds.x - w) * 0.5f, wp.y + (ds.y - h) * 0.5f));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));  // (menu_window_header draws the card)
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
-                ImGui::BeginChild("##setup", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor();
-                ImGui::PushFont(g_font_small);
-                // Settings' look: the card, the title in its header, the close button (not while setting up; B / Esc too)
-                bool back = menu_window_header(sc, g_font_menu, "Game Files") && !busy;
+                // SETUP: the game files, in Settings' look (menu_look.h; option rows: runtime/ui/option_rows.h) - choose the
+                // folder with the game files, set up; once set up, delete. Each row's explanation on the right. Back (B / Esc
+                // too) closes it, not while setting up.
+                float sc = ds.y / 1080.0f;
+                menu_page_begin(ds, "Game Files", launcher_icons(), g_game_fonts);
+                bool back = false;
 
                 pthread_mutex_lock(&g_lock);
                 std::string src = g_src, job = g_job, job_hint = g_job_hint;
@@ -2193,19 +2154,8 @@ extern "C" void launcher_run(const char *root) {
                 pthread_mutex_unlock(&g_lock);
                 bool ready = status.empty() && !busy;  // (set up: the window offers to delete them)
                 static double files_gb = -1;
-                // chosen: "Selected" with a green check (long paths ran over the label); the path is in the
-                // explanation, and choosing again opens the picker again
+                // (the path is in the explanation, and choosing again opens the picker again)
                 std::string src_v = src.empty() ? "Choose..." : "Selected";
-                auto check_left_of_value = [&](const std::string &v) {
-                    if (v != "Selected") return;
-                    ImVec2 rb = ImGui::GetItemRectMax(), ra = ImGui::GetItemRectMin();
-                    float fs = ImGui::GetFontSize(), vw = ImGui::CalcTextSize(v.c_str()).x;
-                    float x = rb.x - (rb.y - ra.y) * 0.4f - vw - fs * 0.95f, cy = (ra.y + rb.y) * 0.5f, u = fs * 0.62f;
-                    ImU32 g = w3d::green;
-                    ImDrawList *dl = ImGui::GetWindowDrawList();
-                    dl->AddLine(ImVec2(x, cy), ImVec2(x + u * 0.35f, cy + u * 0.35f), g, fs * 0.11f);
-                    dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
-                };
                 std::string src_d = "The folder with your own game folders (exefs/romfs) of Super Mario 3D World + Bowser's "
                                     "Fury for Nintendo Switch: version 1.0.0 (the cartridge's) or 1.2.2 (updated). The game isn't "
                                     "included with 3DNewWorld.";
@@ -2237,7 +2187,6 @@ extern "C" void launcher_run(const char *root) {
                     if (busy) opt_disable_next();
                     if (opt_action("Game files folder", src_v.c_str(), src_d.c_str(), true))
                         SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
-                    check_left_of_value(src_v);
                     first_row();
                     {   // (runtime/nup.h: one file holding the game, its updates and add-ons)
                         static const SDL_DialogFileFilter nup_filter[] = {{".nup game file", "nup"}};
@@ -2294,10 +2243,11 @@ extern "C" void launcher_run(const char *root) {
                 }
                 if (!job_line.empty()) {  // the current step / result
                     ImGui::Dummy(ImVec2(0, 14 * sc));
+                    ImGui::Indent(20 * look::k);
                     ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(failed ? theme::bad : busy ? theme::accent : theme::good, "%s", job_line.c_str());
-                    if (failed && !job_hint.empty())  // (what to do next, in the rows' own text colour)
-                        ImGui::TextColored(theme::text, "%s", job_hint.c_str());
+                    ImGui::TextColored(failed ? look::bad : busy ? look::warn : look::good, "%s", job_line.c_str());
+                    if (failed && !job_hint.empty())  // (what to do next)
+                        ImGui::TextColored(look::text, "%s", job_hint.c_str());
                     ImGui::PopTextWrapPos();
                 }
                 opt_end();
@@ -2307,8 +2257,7 @@ extern "C" void launcher_run(const char *root) {
                 else if (!busy && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
                                               ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                     back = true;
-                ImGui::PopFont();
-                ImGui::EndChild();
+                if (menu_page_end()) back = true;
                 if (back && !busy) {
                     settings_save();
                     g_confirm_delete = false;

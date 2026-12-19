@@ -8,7 +8,8 @@
 #include <string.h>
 
 #include "imgui.h"
-#include "theme.h"
+#include "menu_look.h"
+#include "option_rows.h"
 
 extern "C" {
 #include "../glyphs.h"
@@ -38,11 +39,11 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     char lbl[160], keys[96];
     bool waiting = cap_dev == dev && cap_slot == slot;
     int secs = (ms_left + 999) / 1000;
-    if (waiting && dev == BIND_DEV_PAD) snprintf(lbl, sizeof lbl, "Press a button...  %d##%d_%d", secs, dev, slot);
+    if (waiting && dev == BIND_DEV_PAD) snprintf(lbl, sizeof lbl, "%d  Press it##%d_%d", secs, dev, slot);
     else if (waiting) {  // (the keys held so far: what the countdown's end takes)
         int k[BIND_COMBO], n = bind_capture_keys(k);
-        if (n) snprintf(lbl, sizeof lbl, "%s  ...  %d##%d_%d", keys_name(k, n, keys, sizeof keys), secs, dev, slot);
-        else snprintf(lbl, sizeof lbl, "Hold a key or keys...  %d##%d_%d", secs, dev, slot);
+        if (n) snprintf(lbl, sizeof lbl, "%d  %s##%d_%d", secs, keys_name(k, n, keys, sizeof keys), dev, slot);
+        else snprintf(lbl, sizeof lbl, "%d  Hold it##%d_%d", secs, dev, slot);
     } else
         snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
                                                bind_key_combo_name(slot, keys, sizeof keys), dev, slot);
@@ -56,9 +57,13 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         dup |= i != slot && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
                                                        !(bind_is_default_slot(dev, i) && bind_is_default_slot(dev, slot))
                                                  : same_keys(i, slot));
-    // (a pill, theme.h w3d::button: waiting navy, a clash light red; changed from the default, its name in navy)
-    if (w3d::button(lbl, ImVec2(-FLT_MIN, 0), waiting ? w3d::BTN_ON : dup ? w3d::BTN_WARN : w3d::BTN_PLAIN,
-                    bind_is_default_slot(dev, slot) ? 0 : w3d::navy)) {
+    // (a button in the menu's look: waiting red, a clash orange; changed from the default, its name in yellow)
+    int pushed = 0;
+    if (waiting || dup) ImGui::PushStyleColor(ImGuiCol_Button, waiting ? look::red : ImVec4(0.62f, 0.27f, 0.02f, 1)), pushed++;
+    if (!waiting && !dup && !bind_is_default_slot(dev, slot)) ImGui::PushStyleColor(ImGuiCol_Text, look::changed), pushed++;
+    bool pressed = ImGui::Button(lbl, ImVec2(-FLT_MIN, 0));
+    ImGui::PopStyleColor(pushed);
+    if (pressed) {
         if (waiting) bind_capture_cancel();
         else bind_capture_begin(dev, slot);
     }
@@ -70,92 +75,71 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
 }
 
-extern "C" void controls_bindings_draw(float scale) {
-    (void)scale;
+// The Controls page's rows for the controller (option_rows.h): face buttons, the GameCube layout, the game's button icons
+extern "C" void controls_choices(void) {
+    {   // face buttons (bind_set_face_buttons swaps the bindings below to or from Xbox)
+        static const char *const lay[FACE_COUNT] = {"As labeled", "Nintendo", "Xbox"};
+        int v = g_settings.face_buttons;
+        if (opt_choice("Face buttons", &v, lay, FACE_COUNT, 0,
+                       "As labeled (the default): in menus the button marked A (Cross) confirms and B (Circle) goes back, on any "
+                       "controller; in play they're the bindings below, by position as on a Switch controller.\n\n"
+                       "Nintendo: by position everywhere, as on a Switch - the right button is A in menus too, the bottom one "
+                       "B.\n\nXbox: A is the bottom button everywhere, in menus and in play.")) {
+            bind_capture_cancel();
+            bind_set_face_buttons(v);
+            settings_save();
+        }
+    }
+    {   // (runtime/hle/bindings.c, input.c gamecube_update, game.c gamecube_frame)
+        static const char *const gl[GC_LAYOUT_COUNT] = {"Auto", "Off", "On"};
+        static const int order[GC_LAYOUT_COUNT] = {GC_LAYOUT_AUTO, GC_LAYOUT_OFF, GC_LAYOUT_ON};
+        int v = 0;
+        for (int i = 0; i < GC_LAYOUT_COUNT; i++) if (order[i] == g_settings.gamecube) v = i;
+        char d[900];
+        snprintf(d, sizeof d,
+                 "A GameCube controller's buttons where a Switch controller has them - A and B jump, X and Y dash, L and R crouch, "
+                 "Start pauses, Z is the world map's Minus; Start + Z opens this menu -, the GameCube's button icons, and bindings "
+                 "of its own below: the other controllers' stay as they are.\n\nAuto: when the controller is one SDL knows as a "
+                 "GameCube controller (most GameCube controller adapters, Switch 2's GameCube controller). On: whatever the "
+                 "controller - for an adapter that shows up as an ordinary controller.\n\nNow: %s.",
+                 bind_gamecube_active() ? "on" : "off");
+        if (opt_choice("GameCube layout", &v, gl, GC_LAYOUT_COUNT, 0, d)) {
+            bind_capture_cancel();
+            g_settings.gamecube = order[v];
+            settings_save();
+        }
+    }
+    {   // the game's prompts drawn as this controller's (runtime/hle/glyphs.c)
+        static const char *const set[ICONS_COUNT] = {"Auto", "Switch", "Xbox", "PlayStation", "Keyboard", "Wii Remote", "GameCube"};
+        static const char *const now[ICONS_COUNT] = {"", "Switch", "Xbox", "PlayStation", "keyboard and mouse", "Wii Remote", "GameCube"};
+        char d[500];
+        snprintf(d, sizeof d,
+                 "Whose buttons the game's prompts show, as you've bound them.\n\nAuto: those of whatever you used last.\n\n"
+                 "Now: %s.", now[glyphs_current() % ICONS_COUNT]);
+        if (opt_choice("Button icons", &g_settings.button_icons, set, ICONS_COUNT, ICONS_AUTO, d)) settings_save();
+    }
+}
+
+// The bindings: a table in the rows' column, between them
+extern "C" void controls_bindings_draw(void) {
+    using look::k;
     int fam = bind_label_family();
     static const char *const fam_name[] = {"Nintendo", "Xbox", "PlayStation", "GameCube"};
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     const char *pad_name = ids && n > 0 ? SDL_GetGamepadNameForID(ids[0]) : NULL;
     char line[200];
-    if (n > 0) snprintf(line, sizeof line, "Controller: %s  (%s button names)", pad_name ? pad_name : "connected", fam_name[fam % 4]);
-    else snprintf(line, sizeof line, "No controller connected  (%s button names shown)", fam_name[fam % 4]);
+    if (n > 0) snprintf(line, sizeof line, "%s", pad_name ? pad_name : "Connected");
+    else snprintf(line, sizeof line, "None connected");
     SDL_free(ids);
-    ImGui::TextUnformatted(line);
-    {   // face buttons: three buttons, the current one lit (bind_set_face_buttons swaps the bindings below to or from Xbox)
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Face buttons");
-        static const char *const lay[FACE_COUNT] = {"Labels: A confirms in menus", "Nintendo: A on the right",
-                                                    "Xbox: A on the bottom"};
-        for (int i = 0; i < FACE_COUNT; i++) {
-            ImGui::SameLine();
-            bool cur = g_settings.face_buttons == i;
-            if (w3d::button(lay[i], ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
-                bind_capture_cancel();
-                bind_set_face_buttons(i);
-                settings_save();
-            }
-        }
-    }
-    {   // GameCube layout (runtime/hle/bindings.c, input.c gamecube_update, game.c gamecube_frame)
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("GameCube layout");
-        static const char *const gl[GC_LAYOUT_COUNT] = {"Off", "Auto: with a GameCube controller", "On: any controller"};
-        static const int order[GC_LAYOUT_COUNT] = {GC_LAYOUT_AUTO, GC_LAYOUT_OFF, GC_LAYOUT_ON};
-        for (int k = 0; k < GC_LAYOUT_COUNT; k++) {
-            int i = order[k];
-            ImGui::SameLine();
-            bool cur = g_settings.gamecube == i;
-            char lbl[64];
-            snprintf(lbl, sizeof lbl, "%s##gc%d", gl[i], i);
-            if (w3d::button(lbl, ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
-                bind_capture_cancel();
-                g_settings.gamecube = i;
-                settings_save();
-            }
-        }
-    }
-    {   // button icons: the game's prompts drawn as this controller's (runtime/hle/glyphs.c)
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Button icons");
-        static const char *const set[ICONS_COUNT] = {"Auto", "Switch", "Xbox", "PlayStation", "Keyboard & mouse", "Wii Remote",
-                                                     "GameCube"};
-        for (int i = 0; i < ICONS_COUNT; i++) {
-            ImGui::SameLine();
-            bool cur = g_settings.button_icons == i;
-            char lbl[64];
-            snprintf(lbl, sizeof lbl, "%s##icons%d", set[i], i);
-            if (w3d::button(lbl, ImVec2(0, 0), cur ? w3d::BTN_ON : w3d::BTN_PLAIN) && !cur) {
-                g_settings.button_icons = i;
-                settings_save();
-            }
-        }
-    }
-    ImGui::PushTextWrapPos(0);
-    if (g_settings.button_icons == ICONS_AUTO) {
-        static const char *const now[ICONS_COUNT] = {"", "Switch", "Xbox", "PlayStation", "keyboard & mouse", "Wii Remote",
-                                                     "GameCube"};
-        ImGui::TextDisabled("Button icons: the game's prompts show the buttons of whatever you used last (now: %s), "
-                            "as you've bound them.", now[glyphs_current() % ICONS_COUNT]);
-    } else {
-        ImGui::TextDisabled("Button icons: the game's prompts show these buttons, as you've bound them.");
-    }
-    ImGui::TextDisabled("GameCube layout%s: a GameCube controller's buttons where a Switch controller has them - A and "
-                        "B jump, X and Y dash, L and R crouch, Start pauses, Z is the world map's Minus; Start + Z opens "
-                        "this menu -, the GameCube's button icons, and bindings of its own below: the other controllers' "
-                        "stay as they are. Auto: when the controller is one SDL knows as a GameCube controller (most "
-                        "GameCube controller adapters, Switch 2's GameCube controller); On: whatever the controller - for "
-                        "an adapter that shows up as an ordinary controller.", bind_gamecube_active() ? " (on now)" : "");
-    ImGui::TextDisabled("Face buttons: Labels (the default) - in menus the button marked A (Cross) confirms and B "
-                        "(Circle) goes back, on any controller; in play they're the bindings below, by position as on "
-                        "a Switch controller. Nintendo - by position everywhere, as on a Switch: the right button is A "
-                        "in menus too, the bottom one B. Xbox - A is the bottom button everywhere, in menus and in play.");
-    ImGui::TextDisabled("Select a binding, then press the new button. For the keyboard, hold the new key, or up to three "
-                        "together (a combo, such as Shift + 1 while 1 alone is another binding), until the 5-second "
-                        "countdown ends; if you let go first, the last keys you held together count. Esc cancels. A "
-                        "button or keys already in use swap with the old ones. Right-click a binding to put it back to "
-                        "its default.");
-    ImGui::PopTextWrapPos();
+    char d[900];
+    snprintf(d, sizeof d,
+             "Select a binding below, then press the new button (%s button names).\n\nFor the keyboard, hold the new key, or up to "
+             "three together (a combo, such as Shift + 1 while 1 alone is another binding), until the 5-second countdown ends; "
+             "if you let go first, the last keys you held together count. Esc cancels.\n\nA button or keys already in use swap "
+             "with the old ones. Right-click a binding to put it back to its default; changed ones are yellow.", fam_name[fam % 4]);
+    opt_action("Controller", line, d);
+    ImGui::Indent(18 * k);
 
     int cd, cs, ms;
     bind_capture_active(&cd, &cs, &ms);
@@ -200,19 +184,17 @@ extern "C" void controls_bindings_draw(float scale) {
     }
     if (msg[0]) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(theme::accent, "%s", msg);
+        ImGui::TextColored(look::good, "%s", msg);
         ImGui::PopTextWrapPos();
     }
 
     if (ImGui::BeginTable("##binds", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
-        ImGui::TableSetupColumn("Switch", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("In the game", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-        ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+        ImGui::TableSetupColumn("Switch", ImGuiTableColumnFlags_WidthStretch, 0.95f);
+        ImGui::TableSetupColumn("In the game", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+        ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         // (Keyboard only, Controls tab: the keyboard-only layout's own bindings - bindings.c)
-        ImGui::TableSetupColumn(bind_keyboard_only_active() ? "Keyboard only" : "Keyboard / mouse", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));  // (on the navy header row)
+        ImGui::TableSetupColumn(bind_keyboard_only_active() ? "Keyboard only" : "Keyboard / mouse", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
-        ImGui::PopStyleColor();
         // in the order a player thinks of them: face buttons, shoulders, Plus / Minus, d-pad, sticks, beams
         // (PrimeRecomp's four beam keys, BIND_BEAM_*, aren't shown: nothing in 3D World)
         static const int order[] = {BIND_A, BIND_B, BIND_X, BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_PLUS,
@@ -237,23 +219,22 @@ extern "C" void controls_bindings_draw(float scale) {
         }
         ImGui::EndTable();
     }
-    ImGui::Spacing();
-    ImGui::BeginDisabled(bind_is_default(BIND_DEV_PAD));
-    if (w3d::button("Reset controller to defaults")) { bind_capture_cancel(); bind_reset(BIND_DEV_PAD); }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(bind_is_default(BIND_DEV_KEY));
-    if (w3d::button(bind_keyboard_only_active() ? "Reset keyboard only to defaults" : "Reset keyboard to defaults")) {
+    ImGui::Unindent(18 * k);
+    if (bind_is_default(BIND_DEV_PAD)) opt_disable_next();
+    if (opt_action("Reset controller to defaults", "", "Every button of the controller's column back to its default.")) {
+        bind_capture_cancel();
+        bind_reset(BIND_DEV_PAD);
+    }
+    char kd[900];
+    snprintf(kd, sizeof kd,
+             "Every key of the keyboard's column back to its default.\n\nBindings apply to the game in play only, except Menus: accept "
+             "/ back - the keys that confirm and go back in every menu (%s and %s now; Enter and Esc work there too). On a controller, "
+             "menus go by the buttons labeled A and B (as Face buttons places them). This menu always opens with F1, or both of the "
+             "controller's sticks pressed in, Back + Start held together, or its Home / Guide button - so this page can't be locked out.",
+             bind_key_label(g_bind_key[BIND_MENU_ACCEPT]), bind_key_label(g_bind_key[BIND_MENU_BACK]));
+    if (bind_is_default(BIND_DEV_KEY)) opt_disable_next();
+    if (opt_action(bind_keyboard_only_active() ? "Reset keyboard only to defaults" : "Reset keyboard to defaults", "", kd)) {
         bind_capture_cancel();
         bind_reset(BIND_DEV_KEY);
     }
-    ImGui::EndDisabled();
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("Bindings apply to the game in play only, except Menus: accept / back - the keys that confirm "
-                        "and go back in every menu (%s and %s now; Enter and Esc work there too). On a controller, menus "
-                        "go by the buttons labeled A and B (as Face buttons places them). The in-game menu always opens "
-                        "with F1, or both of the controller's sticks pressed in, Back + Start held together, or its Home / "
-                        "Guide button - so this page can't be locked out. The game's button icons follow the bindings.",
-                        bind_key_label(g_bind_key[BIND_MENU_ACCEPT]), bind_key_label(g_bind_key[BIND_MENU_BACK]));
-    ImGui::PopTextWrapPos();
 }

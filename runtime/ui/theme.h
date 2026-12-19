@@ -1,5 +1,5 @@
-// The recomp's own UI - the start screen (launcher.mm), the in-game menu (menu.mm, option_rows.mm, controls_ui.mm), the
-// on-screen keyboard (osk.mm) and the achievement popup - in 3D World + Bowser's Fury's own look, from its pause menu (a
+// The recomp's own UI outside its menu (menu_look.h) - the start screen's main page and popups (launcher.mm), the on-screen
+// keyboard (osk.mm), dialogs and the achievement popup - in 3D World + Bowser's Fury's own look, from its pause menu (a
 // capture, 2026-11-28): a white card with round corners under a navy header whose lower edge is a row of small zigzag
 // teeth, the title in white; buttons are pills - white with a light gray edge and gray text, the selected one pure red
 // with white text, a little bigger, a cyan crescent either side. namespace w3d: its colors and shapes (k: the UI's scale,
@@ -104,53 +104,8 @@ inline void pill(ImDrawList *dl, ImVec2 a, ImVec2 b, bool sel, bool off, float p
     dl->AddText(f, fs, ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), tc, t);
 }
 
-// the pulse of the selected pill's crescents, 0..1
-inline float pulse(void) { return 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 4.5f); }
-
 // The UI's scale where only ImGui's own state is at hand: the current font as tall as the menus' text at 1080 lines
 inline float scale_now(void) { return ImGui::GetFontSize() / 39.0f; }
-
-// A drawn check mark, u wide, at p (its box's top left), t thick
-inline void tick(ImDrawList *dl, ImVec2 p, float u, ImU32 col, float t) {
-    dl->AddLine(ImVec2(p.x + u * 0.18f, p.y + u * 0.52f), ImVec2(p.x + u * 0.42f, p.y + u * 0.76f), col, t);
-    dl->AddLine(ImVec2(p.x + u * 0.42f, p.y + u * 0.76f), ImVec2(p.x + u * 0.84f, p.y + u * 0.26f), col, t);
-}
-
-// A check box (s: its side) centered at c: a rounded square, navy and ticked when on; on a selected (red) pill, white;
-// off: grayed out
-inline void check_box(ImDrawList *dl, ImVec2 c, float s, bool on, bool lit, bool off, float k) {
-    ImVec2 a(c.x - s * 0.5f, c.y - s * 0.5f), b(c.x + s * 0.5f, c.y + s * 0.5f);
-    float r = s * 0.24f, e = 3 * k;
-    ImU32 rim = off ? IM_COL32(222, 222, 222, 255) : lit ? white : IM_COL32(196, 196, 196, 255);
-    ImU32 fill = off ? IM_COL32(205, 205, 205, 255) : lit ? white : navy;
-    if (on) {
-        dl->AddRectFilled(a, b, fill, r);
-        tick(dl, a, s, off ? white : lit ? red : white, 3.6f * k);
-    } else {
-        dl->AddRect(ImVec2(a.x + e * 0.5f, a.y + e * 0.5f), ImVec2(b.x - e * 0.5f, b.y - e * 0.5f), rim, r, 0, e);
-    }
-}
-
-// The round close button's look (a circle of radius r at c): white with a navy X; lit, red with a white X
-inline void close_button(ImDrawList *dl, ImVec2 c, float r, bool lit, float k) {
-    dl->AddCircleFilled(ImVec2(c.x, c.y + 3 * k), r, IM_COL32(0, 20, 40, 60), 32);
-    dl->AddCircleFilled(c, r, lit ? red : white, 32);
-    float m = r * 0.42f, t = 4.2f * k;
-    ImU32 col = lit ? white : navy;
-    dl->AddLine(ImVec2(c.x - m, c.y - m), ImVec2(c.x + m, c.y + m), col, t);
-    dl->AddLine(ImVec2(c.x + m, c.y - m), ImVec2(c.x - m, c.y + m), col, t);
-}
-
-// A section heading on a white card: navy text, a light line running on from it to x1
-inline void heading(const char *t, float x1 = -1) {
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(navy));
-    ImGui::TextUnformatted(t);
-    ImGui::PopStyleColor();
-    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    float k = scale_now(), x0 = b.x + 14 * k, y = (a.y + b.y) * 0.5f + 1 * k;
-    if (x1 < 0) x1 = a.x + ImGui::GetContentRegionAvail().x;
-    if (x1 > x0) ImGui::GetWindowDrawList()->AddLine(ImVec2(x0, y), ImVec2(x1, y), edge, 2 * k);
-}
 
 // How a button() shows besides plain: chosen (one of a set: navy, white text) or warning (light red, red text)
 enum { BTN_PLAIN, BTN_ON, BTN_WARN };
@@ -187,34 +142,6 @@ inline bool button(const char *label, ImVec2 size = ImVec2(0, 0), int look = BTN
     return pressed;
 }
 
-// ImGui::Checkbox in this look: a rounded box, navy and ticked when on, its edge red (a light red inside, or red when
-// on) while it has the cursor or the mouse; the label after it. True when it changed.
-inline bool checkbox(const char *label, bool *v) {
-    ImGuiContext &g = *GImGui;
-    float fs = ImGui::GetFontSize(), s = fs * 1.05f, k = scale_now();
-    ImVec2 ts = ImGui::CalcTextSize(label, NULL, true);
-    float h = fmaxf(s, ts.y) + ImGui::GetStyle().FramePadding.y;
-    ImVec2 a = ImGui::GetCursorScreenPos();
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-    bool pressed = ImGui::InvisibleButton(label, ImVec2(s + fs * 0.5f + ts.x, h), ImGuiButtonFlags_EnableNav);
-    ImGui::PopStyleColor();
-    if (pressed) *v = !*v;
-    bool off = (g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled) != 0;
-    bool lit = !off && (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && g.NavCursorVisible));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImVec2 ba(a.x, a.y + (h - s) * 0.5f), bb(ba.x + s, ba.y + s);
-    float r = s * 0.24f, e = 3 * k;
-    if (*v) {
-        dl->AddRectFilled(ba, bb, off ? IM_COL32(205, 205, 205, 255) : lit ? red : navy, r);
-        tick(dl, ba, s, white, 3.6f * k);
-    } else {
-        if (lit) dl->AddRectFilled(ba, bb, IM_COL32(255, 228, 228, 255), r);
-        dl->AddRect(ImVec2(ba.x + e * 0.5f, ba.y + e * 0.5f), ImVec2(bb.x - e * 0.5f, bb.y - e * 0.5f),
-                    off ? IM_COL32(222, 222, 222, 255) : lit ? red : IM_COL32(196, 196, 196, 255), r, 0, e);
-    }
-    dl->AddText(ImVec2(bb.x + fs * 0.5f, a.y + (h - ts.y) * 0.5f), off ? gray_off : ink, label, ImGui::FindRenderedTextEnd(label));
-    return pressed;
-}
 }  // namespace w3d
 
 namespace theme {

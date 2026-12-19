@@ -1,6 +1,6 @@
-// Settings pages in two panes (runtime/ui/option_rows.mm): option rows on the left - an uppercase label, the value on
-// the right (brighter when it isn't the default) - and the selected (controller) or hovered (mouse) row's description on
-// the right, instead of tooltips. A / click changes a row (toggle / next value), left / right step it.
+// Settings pages in two panes (runtime/ui/option_rows.mm, the menu's look: menu_look.h): option rows on the left - the
+// name, the value on the row's right part (yellow when it isn't the default) - and the selected (controller) or hovered
+// (mouse) row's explanation on a card at the right. A / click changes a row (toggle / next value), left / right step it.
 //
 //   opt_begin("##gameplay", scale);
 //   opt_section("Cutscenes");
@@ -39,9 +39,6 @@ bool opt_text_editing(const char *label);
 void opt_disable_next(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
-// this frame the description panel shows what draw puts there (scale: the page's), not the rows' descriptions - e.g.
-// the Nextendo phone sign-in's QR code. Call before opt_end.
-void opt_desc_custom(void (*draw)(float scale));
 void opt_end(void);
 // the next page's first row takes the controller's cursor (Down on the tab bar: ImGui's own pick across the nested
 // panes was unreliable - some tabs went to a row further down, some nowhere). Cleared by the next opt_begin / call.
