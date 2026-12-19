@@ -35,12 +35,21 @@
 // the heap doesn't fit in one allocation (AMD's Windows driver: 2 GB of the 3.25 GB) - there the window ends at the top
 // of the game's memory pools (gmem_want) - and on an integrated GPU with little memory (g_vk.small_mem: device.c), so
 // that the import leaves room for the rest. (test) LARECOMP_VK_GMEM_WINDOW=0 / 1: off / on whatever the device.
+// No import at all: Qualcomm's driver on phones has no VK_EXT_external_memory_host (discussion #40: the title screen's
+// buttons without their text). (test) LARECOMP_VK_NO_GMEM=1: as if so on any device, =2: and no copies (gmem_copy)
+static bool gmem_none(void) {
+    static _Atomic int off = -1;
+    int v = atomic_load(&off);
+    if (v < 0) atomic_store(&off, v = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import));
+    return v;
+}
+
 static bool gmem_windowed(void) {
     static _Atomic int on = -1;  // (the shader translators' threads ask too; the device is made before them)
     int v = atomic_load(&on);
     if (v < 0) {
         const char *e = getenv("LARECOMP_VK_GMEM_WINDOW");
-        v = e ? atoi(e) != 0 : GMEM_WINDOW || g_vk.small_mem || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
+        v = e ? atoi(e) != 0 : GMEM_WINDOW || gmem_none() || g_vk.small_mem || (g_vk.max_alloc && (g_vk.max_alloc & ~0xFFFFull) < HEAP_MAX);
         atomic_store(&on, v);
     }
     return v;
@@ -4467,7 +4476,7 @@ static uint64_t gmem_tried_lo, gmem_tried_hi;  // the window last attempted (gme
 
 static VkDescriptorBufferInfo gmem_info(void) {
     static int off = -1;
-    if (off < 0) off = getenv("LARECOMP_VK_NO_GMEM") != NULL || (!g_vk.host_import && !g_vk.dmabuf_import);
+    if (off < 0) off = gmem_none();
     if (gmem_ndead) gmem_free_dead(false);
     if (gmem_parts || (!off && !gmem_buf && g_vk.sparse_import && gmem_parts_make())) {
         gmem_parts_update();
@@ -4507,6 +4516,35 @@ static VkDescriptorBufferInfo gmem_info(void) {
     static uint32_t zero[1024];
     VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
     return (VkDescriptorBufferInfo){s.buf, s.off, sizeof zero};
+}
+
+// Without an import (gmem_none) a draw's window holds only its storage buffers, copied for it: of the game's 1787
+// programs just two read global memory while drawing - the vertex shaders of its text - always inside storage buffer 0.
+// Shaders find the window through gbase as ever; nothing they'd store is kept (none does). false: nothing bound
+static uint32_t gmem_copy_base, gmem_copy_size;  // (heap offsets) the last one
+static bool gmem_copy(int stage, VkDescriptorBufferInfo *bi) {
+    static int off = -1;
+    if (off < 0) { const char *e = getenv("LARECOMP_VK_NO_GMEM"); off = e && atoi(e) == 2; }
+    gmem_copy_base = gmem_copy_size = 0;
+    if (off || stage > 1 || !gmem_none()) return false;
+    uint64_t lo = ~0ull, hi = 0;
+    for (int i = 0; i < 16; i++) {
+        uint64_t a = st.sbuf[stage][i].addr, n = st.sbuf[stage][i].size;
+        if (a < HEAP_BASE || !n || a + n > HEAP_BASE + HEAP_MAX) continue;
+        uint64_t l = a < lo ? a : lo, h = a + n > hi ? a + n : hi;
+        if (hi && h - l > (8ull << 20)) continue;  // (far apart: the first ones)
+        lo = l, hi = h;
+    }
+    lo &= ~15ull;
+    if (!hi || hi - lo > g_vk.props.limits.maxStorageBufferRange || hi - lo > CHUNK_SIZE) return false;
+    hi = (hi + 3) & ~3ull;
+    VkSpan s = guest_copy(lo, hi - lo);
+    *bi = (VkDescriptorBufferInfo){s.buf, s.off, hi - lo};
+    gmem_copy_base = (uint32_t)(lo - HEAP_BASE), gmem_copy_size = (uint32_t)(hi - lo);
+    static bool said;
+    if (!said) said = true, LOG("[vk] no shared guest heap: text's storage buffers are copied for each draw (%llu KB)\n",
+                                (unsigned long long)((hi - lo) >> 10));
+    return true;
 }
 
 // (macOS) The window grown where nothing recorded uses the current one: before a command list runs (the game makes
@@ -5134,7 +5172,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
-            bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info() : b->binding == XFB_BUFFER_INDEX ? xfb_cnt_info() : gmem_info();
+            bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info() : b->binding == XFB_BUFFER_INDEX ? xfb_cnt_info() :
+                    gmem_copy(stage, &bi[n]) ? bi[n] : gmem_info();
             w[n].pBufferInfo = &bi[n];
         } else {
             continue;  // rscale: written below, once the textures (and their scales) are known
@@ -5152,6 +5191,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = ubo_span(vk_transient_copy(gmap_tab, sizeof gmap_tab, 256), sizeof gmap_tab);
         } else if (b->binding == GBASE_BUFFER_INDEX) {  // the heap window binding 17 holds (gmem_info, above): where, how big
             uint32_t gb[4] = {(uint32_t)gmem_base, gmem_buf ? (uint32_t)gmem_size : 0, 0, 0};
+            if (gmem_none()) gb[0] = gmem_copy_base, gb[1] = gmem_copy_size;
             bi[n] = ubo_span(vk_transient_copy(gb, sizeof gb, 256), sizeof gb);
         } else if (b->binding == XFB_MAP_INDEX) {  // (transform feedback) the capture's layout: xfb_layout
             bi[n] = ubo_span(vk_transient_copy(xfb_cur, sizeof xfb_cur, 256), sizeof xfb_cur);
