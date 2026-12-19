@@ -811,7 +811,10 @@ static void tab_gameplay(void) {
 // Online: online co-op (runtime/hle/netplay.c - the game's Local Wireless Play carried over the internet, its menu's
 // Online Play: runtime/hle/netmenu.c), its own tab
 // since v1.1.0's Gameplay tab had it at the bottom (user 2026-12-02)
+extern "C" int g_start_screen;  // runtime/hle/game.c: the start screen is up
 static void tab_online(void) {
+    // (rooms are made and joined in the game's own menu: said on the start screen too, where it isn't built yet)
+    bool in_menu = netmenu_active() || (g_start_screen && !getenv("LARECOMP_NETMENU_OFF"));
     opt_begin("##online", ImGui::GetFontSize() / 34);
     opt_section("Room");
     {
@@ -842,7 +845,7 @@ static void tab_online(void) {
         opt_text("Your name", g_settings.net_name, sizeof g_settings.net_name, "Player",
                  "The name the other players see: in the room list and over your character. Up to 10 characters. "
                  "The game reads it when you go into Online Play.");
-        if (mode != 2 && netmenu_active()) {  // (the game's own menu asks: runtime/hle/netmenu.c)
+        if (mode != 2 && in_menu) {  // (the game's own menu asks: runtime/hle/netmenu.c)
             netplay_room_code(code, sizeof code);
             snprintf(d, sizeof d,
                      "In the game: Local/Online > Online Play.\n\n"
@@ -892,7 +895,7 @@ static void tab_online(void) {
             }
         } else {
             upnp_status(rl, sizeof rl, addr, sizeof addr);
-            const char *menu = netmenu_active() ? "Online Play" : "Local Wireless Play";  // (runtime/hle/netmenu.c)
+            const char *menu = in_menu ? "Online Play" : "Local Wireless Play";  // (runtime/hle/netmenu.c)
             snprintf(d, sizeof d,
                      "Host on my own port: no room service.\n\n"
                      "To host: in the game, Local/Online > %s > Create %sRoom. Your router is asked to "
@@ -900,7 +903,7 @@ static void tab_online(void) {
                      "you what your friends enter. If the router won't, forward that port to this PC by hand - or play "
                      "on one home network, with this PC's local address.\n\n"
                      "To join: enter the host's address here, then Local/Online > %s > Join Game.\n\n"
-                     "Now: %s.", menu, netmenu_active() ? "Open " : "", g_settings.net_port, menu, st);
+                     "Now: %s.", menu, in_menu ? "Open " : "", g_settings.net_port, menu, st);
             opt_text("Host to join", g_settings.net_join, sizeof g_settings.net_join, "address or address:port", d);
             opt_int("Port for hosting", &g_settings.net_port, 1024, 65535, 1, 41500, "%d", d);
             opt_toggle("Open the port on the router", &g_settings.net_upnp, true,
@@ -1668,7 +1671,7 @@ extern "C" int menu_keyboard_titled(const char *title, const char *initial, int 
 
 // ---- the menu's screen (menu_look.h), after Reluxe's: a tab bar across the top, a page of option rows, the buttons along
 // the bottom; the in-game menu, and the start screen's Settings (in_game false: nothing of the game is loaded yet;
-// prelaunch: the start screen's own first tab, game files and saves, drawn by launcher.mm) and its Game Files page.
+// prelaunch: the start screen's own first tab, game files and saves, drawn by launcher.mm).
 // the frame of the screen drawn now (pixels): the bar's height, the 16:9 box the tabs and pages sit in, the page's top and
 // bottom; the button names' set (glyphs.h ICONS_*); what's put back at its end
 static struct {
@@ -1692,7 +1695,7 @@ static const char *tab_button(bool right) {
 static void frame_begin(ImVec2 ds, int icons, const GameFonts &fonts) {
     using look::k;
     ImGuiIO &io = ImGui::GetIO();
-    look::fonts = fonts, g_icons = icons;
+    look::fonts = fonts, g_icons = icons, look::active = true;
     k = fminf(ds.y / 720.0f, ds.x / 1280.0f);
     float box = 1280 * k;
     g_frame.x0 = (ds.x - box) * 0.5f, g_frame.x1 = g_frame.x0 + box;
@@ -1730,6 +1733,7 @@ static void frame_end(void) {
     ImGui::End();
     ImGui::GetIO().FontGlobalScale = g_frame.font_scale;
     ImGui::GetStyle() = g_frame.style;
+    look::active = false;
 }
 
 static void page_begin(void) {
@@ -1741,12 +1745,12 @@ static void page_begin(void) {
 
 // The buttons along the bottom (Choose, Change, Tabs, Close) as the device in use names them; true when the last one is
 // clicked
-static bool prompts_draw(ImVec2 ds, bool tabs, const char *leave) {
+static bool prompts_draw(ImVec2 ds) {
     using look::k;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const char *back = g_icons == ICONS_KEYBOARD ? "Esc" : g_icons == ICONS_PLAYSTATION ? "circle" : "B";
     struct P { const char *c1, *c2, *label; };
-    const P ps[] = {{"up", "down", "Choose"}, {"left", "right", "Change"}, {tab_button(false), tab_button(true), "Tabs"}, {back, NULL, leave}};
+    const P ps[] = {{"up", "down", "Choose"}, {"left", "right", "Change"}, {tab_button(false), tab_button(true), "Tabs"}, {back, NULL, "Close"}};
     float h = 24 * k, lpx = 23 * k, y = ds.y - 12 * k - h, x = g_frame.x1 - 30 * k;
     // (a shade up from the bottom under them)
     ImDrawList *bg = ImGui::GetBackgroundDrawList();
@@ -1755,7 +1759,6 @@ static bool prompts_draw(ImVec2 ds, bool tabs, const char *leave) {
     bg->AddRectFilled(ImVec2(0, ds.y - 46 * k), ds, dark);
     bool close = false;
     for (int i = (int)(sizeof ps / sizeof *ps) - 1; i >= 0; i--) {
-        if (i == 2 && !tabs) continue;
         const P &p = ps[i];
         float w2 = p.c2 ? look::cap(dl, ImVec2(0, 0), h, p.c2, false) : 0, w1 = look::cap(dl, ImVec2(0, 0), h, p.c1, false);
         ImVec2 lz = look::measure(lpx, p.label);
@@ -1904,7 +1907,7 @@ bool menu_settings_screen(ImVec2 ds, bool in_game, void (*prelaunch)(float), int
     frame_begin(ds, icons, fonts);
     bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before the pages run)
     tabs_body(ds.y / 1080.0f, in_game, prelaunch);
-    bool close = prompts_draw(ds, true, "Close");
+    bool close = prompts_draw(ds);
     // B with nothing deeper to end closes it (not the Esc / B that ends typing, nor one being bound: typing is from the
     // frame before, so it's still true the frame a field lets go)
     int cap_dev;
@@ -1914,25 +1917,6 @@ bool menu_settings_screen(ImVec2 ds, bool in_game, void (*prelaunch)(float), int
         close = true;
     frame_end();
     return close;
-}
-
-static ImVec2 g_page_ds;
-void menu_page_begin(ImVec2 ds, const char *title, int icons, const GameFonts &fonts) {
-    using look::k;
-    frame_begin(ds, icons, fonts);
-    g_page_ds = ds;
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    float px = 30 * k;
-    ImVec2 z = look::measure(px, title);
-    look::draw_text(dl, px, ImVec2((ds.x - z.x) * 0.5f, (g_frame.bar_h - z.y) * 0.5f), look::u32(look::text), title);
-    page_begin();
-}
-
-bool menu_page_end(void) {
-    ImGui::EndChild();
-    bool back = prompts_draw(g_page_ds, false, "Back");
-    frame_end();
-    return back;
 }
 
 // The players panel (Settings > Online > Players' connection): each player's frame rate and distance from this

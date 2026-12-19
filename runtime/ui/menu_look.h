@@ -3,8 +3,9 @@
 // the selected row red with its value on a yellow plate, yellow section headings, the selected row's explanation on a card
 // at the right, the buttons along the bottom. The words are in the game's own lettering (game_font.h): its MarioFont, the
 // explanations in the font of its menus. And quick: the selection, the open tab's plate and a page ease to their places in
-// about a tenth of a second. Settings in the game (menu.mm) and on the start screen (launcher.mm), and its Game Files page.
-// The start screen's main page, the popups and the on-screen keyboard keep the game's pause menu look (theme.h w3d).
+// about a tenth of a second. Settings in the game (menu.mm) and on the start screen (launcher.mm).
+// The start screen's own pages are plain (clean_ui.h); the on-screen keyboard and the dialogs over the game keep the look of
+// the game's pause menu (theme.h w3d).
 #pragma once
 #include <math.h>
 #include <string.h>
@@ -45,6 +46,7 @@ inline ImU32 u32(const ImVec4 &c, float alpha = 1) {
 // (1 at 720 lines)
 inline GameFonts fonts;
 inline float k = 1;
+inline bool active = false;  // (its screen is being drawn: the start screen's popups over Settings take this look too)
 // the font built nearest above px (a line's height), so words are drawn down a little rather than up
 inline ImFont *pick(ImFont *const *f, int n, float px) {
     for (int i = 0; i < n; i++)
@@ -153,7 +155,3 @@ inline void apply(ImGuiStyle &st, float s) {
 // Settings: the tabs and their pages (in_game false: the start screen's, whose own first tab, Prelaunch, prelaunch draws).
 // icons: the device's button names (glyphs.h ICONS_*). True when it's to close.
 bool menu_settings_screen(ImVec2 ds, bool in_game, void (*prelaunch)(float), int icons, const GameFonts &fonts);
-// One page with a title where the tabs are (the start screen's Game Files): option rows between begin and end; end: true
-// when Back was clicked (B / Esc: the caller's)
-void menu_page_begin(ImVec2 ds, const char *title, int icons, const GameFonts &fonts);
-bool menu_page_end(void);

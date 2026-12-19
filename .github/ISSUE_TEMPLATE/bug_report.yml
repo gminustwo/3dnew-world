@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: 3DNewWorld version
-      description: In the lower right corner of the start screen, e.g. "Version 1.0.0", and on the log's first line ("[version] 3DNewWorld v1.0.0").
+      description: In the lower right corner of the start screen, e.g. "3DNewWorld v1.0.0", and on the log's first line ("[version] 3DNewWorld v1.0.0").
       placeholder: "1.0.0"
     validations:
       required: true
@@ -21,7 +21,7 @@ body:
     id: game_version
     attributes:
       label: Game version
-      description: Your Super Mario 3D World + Bowser's Fury files' version (on the start screen under "Game files ready", and in the log's "[game] version" line).
+      description: Your Super Mario 3D World + Bowser's Fury files' version (on the start screen under the game's name, and in the log's "[game] version" line).
       options:
         - 1.2.2 (updated)
         - 1.0.0 (the cartridge's, no updates)

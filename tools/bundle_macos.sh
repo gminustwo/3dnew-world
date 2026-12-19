@@ -54,6 +54,8 @@ cp docs/icon/icon.icns "$C/Resources/icon.icns"
 cp docs/icon/icon_1024.png "$C/Resources/icon.png"  # (window / Dock icon at run time)
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$C/Resources/Baloo2-SemiBold.ttf"  # (start screen; OFL, README "License")
 cp third_party/fonts/Baloo2/OFL.txt "$C/Resources/Baloo2-OFL.txt"
+cp third_party/fonts/Inter/Inter-Regular.ttf third_party/fonts/Inter/Inter-SemiBold.ttf third_party/fonts/Inter/Inter-Bold.ttf "$C/Resources/"  # (start screen; OFL, README "License")
+cp third_party/fonts/Inter/OFL.txt "$C/Resources/Inter-OFL.txt"
 cp README.md LICENSE "$C/Resources/"  # (licenses and source links of the bundled components: README "License")
 # (online co-op's libraries, tools/build_netdeps.sh macos: their license texts and sources)
 [ -d build/deps/licenses/netplay ] && mkdir -p "$C/Resources/licenses" && cp build/deps/licenses/netplay/* "$C/Resources/licenses/"

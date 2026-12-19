@@ -14,7 +14,7 @@ CPU). Set it up once in Desktop Mode; play it from Game Mode afterwards:
    `~/Games/3DNewWorld/`). In Dolphin: right-click it -> Properties -> Permissions -> "Is executable" (or
    `chmod +x` in Konsole).
 2. Copy your own game files (the folder holding `exefs` and `romfs`) onto the Deck or its SD card.
-3. Start the AppImage. On the start screen pick that folder under Game files folder, then **Set up game files**. It
+3. Start the AppImage and choose **Set up**. Pick that folder under Game files folder, then **Set up**. It
    copies the game files to `~/.local/share/3dnewworld` (about 8 GB on the internal drive) and recompiles the
    game for the Deck; that takes several minutes. Your copied game files can be deleted afterwards.
 4. Add it to Steam: Steam (desktop) -> Games -> Add a Non-Steam Game to My Library -> Browse, set the file type to
