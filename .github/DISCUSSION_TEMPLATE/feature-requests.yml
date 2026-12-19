@@ -25,5 +25,5 @@ body:
     id: version
     attributes:
       label: 3DNewWorld version
-      description: In the lower right corner of the start screen, e.g. "Version 1.0.0".
+      description: In the lower right corner of the start screen, e.g. "3DNewWorld v1.0.0".
       placeholder: "1.0.0"

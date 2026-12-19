@@ -373,8 +373,11 @@ dist:
 	cp -R build/zig-slim "$(DIST)/zig"
 	cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
 	    "$(DIST)/gamelib-src/"
-	cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$(DIST)/"  # (start screen font, OFL)
+	cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$(DIST)/"  # (the menu's fallback and the on-screen keyboard, OFL)
 	cp third_party/fonts/Baloo2/OFL.txt "$(DIST)/Baloo2-OFL.txt"
+	cp third_party/fonts/Inter/Inter-Regular.ttf third_party/fonts/Inter/Inter-SemiBold.ttf third_party/fonts/Inter/Inter-Bold.ttf "$(DIST)/"  # (start screen, OFL)
+	cp third_party/fonts/Inter/OFL.txt "$(DIST)/Inter-OFL.txt"
+	cp docs/icon/icon_1024.png "$(DIST)/icon.png"  # (the start screen's picture)
 	[ ! -f recomplauncher.json ] || cp recomplauncher.json "$(DIST)/"  # (RecompLauncher's profile, when there is one)
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
 	if [ -d "$(NETDEPS)/licenses/netplay" ]; then mkdir -p "$(DIST)/licenses" && cp "$(NETDEPS)"/licenses/netplay/* "$(DIST)/licenses/"; fi

@@ -122,7 +122,8 @@ void rt_paths_init(void) {
 #ifdef __ANDROID__
     // the APK's assets (tools/android/apk.sh), where rt_resource looks for what ships next to the program: the data
     // root (runtime/platform/linux.c plat_exe_path). SDL opens a relative path from the APK's assets on Android.
-    static const char *const assets[] = {"Baloo2-SemiBold.ttf", "OFL.txt", "icon.png"};
+    static const char *const assets[] = {"Baloo2-SemiBold.ttf", "OFL.txt", "icon.png", "Inter-Regular.ttf", "Inter-SemiBold.ttf",
+                                        "Inter-Bold.ttf", "Inter-OFL.txt"};
     for (size_t i = 0; i < sizeof assets / sizeof *assets; i++) {
         if (exists(assets[i])) continue;
         size_t n = 0;

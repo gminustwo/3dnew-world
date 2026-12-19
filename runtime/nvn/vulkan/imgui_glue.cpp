@@ -83,6 +83,18 @@ void imgui_texture_remember(uint64_t id, VkImage img, VkImageView view, VmaAlloc
     LOG("[vk] more than 8 start-screen textures: one isn't freed\n");  // (still drawn; only kept to the end)
 }
 
+// One of them, while the backend is up (the start screen's picture, made again for a larger window)
+extern "C" void vk_imgui_texture_free(uint64_t id) {
+    for (auto &t : g_tex)
+        if (id && t.img && t.id == id) {
+            vkDeviceWaitIdle(g_vk.dev);
+            ImGui_ImplVulkan_RemoveTexture((VkDescriptorSet)id);
+            vkDestroyImageView(g_vk.dev, t.view, NULL);
+            vmaDestroyImage(g_vk.vma, t.img, t.mem);
+            t = {};
+        }
+}
+
 // Every texture made above, once the GPU is idle and ImGui's backend is shut down (the start screen handing the window
 // to the game: its pictures needn't hold video memory through the play session)
 extern "C" void vk_imgui_texture_free_all(void) {

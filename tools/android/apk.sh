@@ -27,6 +27,8 @@ done
 # assets: copied into the data root at the first start (runtime/paths.c)
 rm -rf "$A/assets" && mkdir -p "$A/assets"
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf third_party/fonts/Baloo2/OFL.txt "$A/assets/"
+cp third_party/fonts/Inter/Inter-Regular.ttf third_party/fonts/Inter/Inter-SemiBold.ttf third_party/fonts/Inter/Inter-Bold.ttf "$A/assets/"
+cp third_party/fonts/Inter/OFL.txt "$A/assets/Inter-OFL.txt"
 cp docs/icon/icon_1024.png "$A/assets/icon.png"
 if [ -d "$A/netdeps/licenses/netplay" ]; then  # (in the APK, not copied out: online co-op's libraries' licenses)
     mkdir -p "$A/assets/licenses" && cp "$A/netdeps/licenses/netplay/"* "$A/assets/licenses/"

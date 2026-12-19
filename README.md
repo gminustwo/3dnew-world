@@ -67,7 +67,7 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - Discord status (Rich Presence): your Discord profile shows that you're playing, where (the course, the world map,
   Lake Lapcat, an online co-op room) and for how long. Only the Discord app on your computer is told; F1 menu,
   Gameplay tab turns it off. Windows, macOS and Linux
-- The start screen shows the game's own title pictures (from your files) and checks for updates
+- A start screen that sets the game up from your files and checks for updates
 - Report a bug from inside 3DNewWorld (F1 menu: Report a bug): your answers and the log go to
   [Issues](https://github.com/gminustwo/3dnew-world/issues) under your own GitHub account
 
@@ -92,8 +92,8 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 
 1. Download `3DNewWorld-<version>-windows.zip` from [Releases](https://github.com/gminustwo/3dnew-world/releases)
    and extract it somewhere you can write to (e.g. Documents or a games folder - not Program Files).
-2. Run `3dnewworld.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
-   `romfs` (or your `.nup` file: **Game file (.nup)**), then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
+2. Run `3dnewworld.exe` and choose **Set up**. Choose the folder that holds `exefs` and `romfs` (or your `.nup` file:
+   **Game package (.nup)**), type its path, or drop it on the window, then **Set up**. It copies what it needs and recompiles the game on your PC. This happens once and takes
    a few minutes. **Use all processor cores**, above **Set up** (on by default), recompiles on every core of your
    CPU. If setup fails, or your PC freezes or restarts during it, turn it off: setup then uses half of the cores,
    which takes longer but is easier on the processor. It's also in Settings > Prelaunch.
@@ -169,11 +169,11 @@ the app again. More in
 
 ### Updating
 
-The start screen checks for a new version and offers it: **UPDATE TO ...** under PLAY. On Windows and with the
+The start screen checks for a new version and offers it: **Update to ...** at the top. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
 keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on macOS it opens the download page. Your game files, saves and settings stay; if the new version
 needs the game code built again, the start screen does that from the game files already there. The check only asks
-GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates).
+GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates at start).
 
 ### RecompLauncher
 
@@ -267,8 +267,8 @@ Or open an issue on the [Issues](https://github.com/gminustwo/3dnew-world/issues
 report**: the form asks for what helps. Please check the open issues first, and report one problem per issue. What to
 have at hand:
 
-- **The version**: in the lower right corner of the start screen, e.g. "Version 1.0.0", and your game's version (1.0.0
-  or 1.2.2, under the start screen's status). A newer version may already fix it: the start screen offers it.
+- **The version**: in the lower right corner of the start screen, e.g. "3DNewWorld v1.0.0", and your game's version (1.0.0
+  or 1.2.2, under the game's name there). A newer version may already fix it: the start screen offers it.
 - **What happened and where**: the world and course (or the menu, map, cutscene or start screen), the moment, whether
   it happens every time, and how to get there.
 - **The log (required)**: a bug report needs the log of the run where the problem happened. Each start of
@@ -320,7 +320,7 @@ in this repository and not in release builds. You must provide your own legally 
 open source under the [MIT License](LICENSE). Third-party components keep their own licenses: Dear ImGui (MIT), Vulkan
 Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), AMD's FSR API headers (MIT), AMD's FSR 3 / 4 runtime in the
 Windows release (AMD's license, binary form only: `AMD-FSR-LICENSE.md` next to the executable), bcdec (MIT), miniz
-(MIT), Project Nayuki's QR Code generator (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 font (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
+(MIT), Project Nayuki's QR Code generator (MIT), code ported from Ryujinx (MIT), Super3D's hooks (MIT), the Baloo 2 and Inter fonts (SIL OFL 1.1), SDL 3 (zlib), FFmpeg
 (LGPL 2.1+, linked dynamically), shaderc (Apache 2.0), online co-op's libdatachannel and libjuice (MPL 2.0),
 usrsctp (BSD 3-clause), plog (MIT) and Mbed TLS (Apache 2.0), the Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with
 LLVM exceptions; its C library headers keep their own licenses) and the game code generator helper's bundled libraries
@@ -352,6 +352,7 @@ The Windows release includes these components; their source code for the exact v
 | Unicorn (game code generator) | 2.1.4 | GPL 2.0 (Python bindings: BSD) | https://pypi.org/project/unicorn/2.1.4/, https://github.com/unicorn-engine/unicorn |
 | python-lz4 (game code generator; includes LZ4) | 4.4.5 | BSD 3-clause; LZ4: BSD 2-clause | https://pypi.org/project/lz4/4.4.5/ |
 | Baloo 2 font (SemiBold) | 1.640 | SIL OFL 1.1 | https://github.com/EkType/Baloo2 |
+| Inter font (Regular, SemiBold, Bold) | 4.001 | SIL OFL 1.1 | https://github.com/rsms/inter |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
 | miniz (its inflater, built in) | 3.1.2 | MIT | https://github.com/richgel999/miniz |
 | AMD FSR SDK runtime: `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` (AMD's signed binaries; FSR 3 / 4) | 2.4.0 | AMD's license (binary redistribution; `AMD-FSR-LICENSE.md`) | https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0 (`tools/fetch_ffx.sh`) |
@@ -361,6 +362,6 @@ and `tools/3dwgen.spec`. The Windows build takes SDL 3, shaderc, libiconv and th
 UCRT64 packages (https://packages.msys2.org, which links each package's source).
 
 The Linux AppImage bundles the same kinds of components (SDL 3, the same LGPL FFmpeg configuration, shaderc, Zig and
-the game code generator helper with CPython, PyInstaller, Capstone, Unicorn and python-lz4, and the Baloo 2 font),
+the game code generator helper with CPython, PyInstaller, Capstone, Unicorn and python-lz4, and the Baloo 2 and Inter fonts),
 built by `tools/linux/build_deps.sh` and `tools/linux/gen_helper.sh`. The C / C++ runtime (glibc, libstdc++), the
 Vulkan loader and the GPU drivers are the system's and are not bundled.

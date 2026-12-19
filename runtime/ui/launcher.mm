@@ -21,6 +21,7 @@
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "option_rows.h"
 #include "osk.h"
+#include "clean_ui.h"
 #include "game_font.h"
 #include "menu_look.h"
 #include "theme.h"
@@ -28,7 +29,6 @@
 #include "imgui_impl_sdl3.h"
 
 extern "C" {
-#include "tegra.h"  // (the title pictures' block-linear layout)
 #include "platform.h"
 #include "paths.h"
 #include "gamever.h"
@@ -71,6 +71,7 @@ extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 #define DISCORD_INVITE "https://discord.gg/AxmxK2dmRR"
 // The start screen's Buy Me a Coffee: the page where players can support the project (the README's badge)
 #define SUPPORT_URL "https://buymeacoffee.com/rengar"
+#define GAME_NAME "Super Mario 3D World + Bowser's Fury"
 
 // "Alpha 1" / "Beta 2" / "Version 1.0.0"
 static std::string tag_label(const std::string &t) {
@@ -707,236 +708,109 @@ extern "C" int app_prepare(const char *source) {
 }
 
 // ------------------------------------------------------------------ folder dialog (SDL calls back on any thread)
-static void SDLCALL picked(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+// files NULL: the dialog didn't open (SDL_GetError says why). On Linux SDL's dialog is the desktop's file chooser portal
+// (xdg-desktop-portal and a backend for the desktop) or else zenity: a desktop with neither got nothing at all, not
+// even a log line (issue #4). It's logged and said under the rows now, with the other ways in: typing the path, or
+// dropping the folder / package on the window (use_typed_source).
+static const char k_pick_failed[] = "The file picker didn't open";
+static void picker_failed(void) {
+    const char *why = SDL_GetError();
+    std::string w = why && *why ? why : "no reason given";
+    fprintf(stderr, "[launcher] the file picker didn't open: %s\n", w.c_str());
+#if defined(__linux__) && !defined(__ANDROID__)
+    set_job(k_pick_failed, true, "Type the path in \"Or type its path\" instead, or drag the folder or package onto this "
+            "window. The picker is your desktop's file chooser (xdg-desktop-portal with a backend for your desktop, "
+            "such as xdg-desktop-portal-gtk or -kde) or else zenity: installing one brings it back. (" + w + ")");
+#else
+    set_job(k_pick_failed, true, "Type the path in \"Or type its path\" instead, or drag the folder or package onto this "
+            "window. (" + w + ")");
+#endif
+}
+static void picked_source(const std::string &path, const char *how) {
+    fprintf(stderr, "[launcher] game files %s: %s\n", how, path.c_str());
     pthread_mutex_lock(&g_lock);
-    g_src = files[0];
+    g_src = path;
+    if (g_job == k_pick_failed || g_job_failed) g_job.clear(), g_job_hint.clear(), g_job_failed = false;  // (a new choice)
     pthread_mutex_unlock(&g_lock);
 }
-
-// ------------------------------------------------------------------ background: the game's own title pictures
-// 3D World + Bowser's Fury has no movies (romfs: layouts, models, effects, sound). Its title screen's archive,
-// romfs/LayoutData/RCS_TopMenu.szs, holds a picture of each game, as the game shows them: Super Mario 3D World's key
-// art (its logo in it, 1920 x 1080) and Bowser's Fury's (1920 x 1818, panned), with Bowser's Fury's logo (684 x 432)
-// laid over it. Read from the player's own files once they're set up: Yaz0 -> SARC -> layout.lyarc (SARC) -> its BNTX,
-// whose textures are RGBA8 in the GPU's block-linear layout. Decoded on a thread (about a tenth of a second), then the
-// start screen shows them in turn, each slowly zooming or panning, crossfading - after PrimeRecomp's Tallon IV movie.
-enum { ART_3DW, ART_BF, ART_BF_LOGO, ART_N };
-static const char *const ART_NAMES[ART_N] = {"SKPTitle3DWorld01", "SKPTitleSingleMode", "SKPTitleSingleModeLogo"};
-struct ArtPic { std::vector<uint8_t> rgba; int w = 0, h = 0; uint64_t tex = 0; };
-static struct {
-    std::atomic<int> state{0};  // 0 not asked, 1 decoding, 2 decoded (pixels here), 3 none (missing / unreadable)
-    ArtPic pic[ART_N];
-    bool shown;                 // drawn (game files set up); cleared when they're gone
-    double t0;                  // when the textures were made (the fade-in and the turns start there)
-    pthread_t th;
-} g_art;
-
-static uint32_t rd16(const uint8_t *p, bool le) { return le ? p[0] | p[1] << 8 : p[0] << 8 | p[1]; }
-static uint32_t rd32(const uint8_t *p, bool le) {
-    return le ? p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24 : (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+static void SDLCALL picked(void *, const char *const *files, int) {
+    if (!files) { picker_failed(); return; }
+    if (!files[0]) { fprintf(stderr, "[launcher] the file picker closed with nothing chosen\n"); return; }
+    picked_source(files[0], "chosen in the file picker");
 }
-static uint64_t rd64le(const uint8_t *p) { return rd32(p, true) | (uint64_t)rd32(p + 4, true) << 32; }
 
-// Yaz0 (Nintendo's LZ77): in -> out, false if it's not Yaz0 or is cut short
-static bool yaz0_decode(const std::vector<uint8_t> &in, std::vector<uint8_t> &out) {
-    if (in.size() < 16 || memcmp(in.data(), "Yaz0", 4)) return false;
-    size_t n = rd32(&in[4], false), s = 16, o = 0;
-    if (n > (256u << 20)) return false;
-    out.assign(n, 0);
-    while (o < n) {
-        if (s >= in.size()) return false;
-        uint8_t code = in[s++];
-        for (int b = 0; b < 8 && o < n; b++, code <<= 1) {
-            if (code & 0x80) {  // (a literal byte)
-                if (s >= in.size()) return false;
-                out[o++] = in[s++];
-                continue;
-            }
-            if (s + 1 >= in.size()) return false;  // (a copy: distance 1..4096, length 3..273)
-            uint32_t b1 = in[s], b2 = in[s + 1];
-            s += 2;
-            size_t dist = ((b1 & 0xF) << 8 | b2) + 1, len = b1 >> 4;
-            if (!len) {
-                if (s >= in.size()) return false;
-                len = in[s++] + 0x12;
-            } else len += 2;
-            if (dist > o || len > n - o) return false;
-            for (size_t i = 0; i < len; i++, o++) out[o] = out[o - dist];
+// A path typed in (the "Or type its path" row) or dropped on the window: the game files folder or a .nup package.
+// Spaces and quotes around it, a file:// in front (with %20 and the like) and a leading ~ are taken off. False, with
+// the reason under the rows, when nothing usable is there.
+static void trim_spaces(std::string &p) {
+    while (!p.empty() && isspace((unsigned char)p.back())) p.pop_back();
+    size_t a = 0;
+    while (a < p.size() && isspace((unsigned char)p[a])) a++;
+    p.erase(0, a);
+}
+static bool use_typed_source(std::string p, const char *how) {
+    trim_spaces(p);
+    if (p.size() >= 2 && (p[0] == '"' || p[0] == '\'') && p.back() == p[0]) p = p.substr(1, p.size() - 2);
+    if (p.rfind("file://", 0) == 0) {
+        std::string d;
+        for (size_t i = 7; i < p.size(); i++) {
+            if (p[i] == '%' && i + 2 < p.size() && isxdigit((unsigned char)p[i + 1]) && isxdigit((unsigned char)p[i + 2]))
+                d += (char)strtol(p.substr(i + 1, 2).c_str(), NULL, 16), i += 2;
+            else d += p[i];
         }
+        p = d;
+#ifdef _WIN32
+        if (p.size() > 3 && p[0] == '/' && isalpha((unsigned char)p[1]) && p[2] == ':') p.erase(0, 1);  // (file:///D:/...)
+#endif
+        trim_spaces(p);
     }
+    if (!p.empty() && p[0] == '~' && (p.size() == 1 || p[1] == '/' || p[1] == '\\')) {
+        const char *home = getenv("HOME");
+#ifdef _WIN32
+        if (!home || !*home) home = getenv("USERPROFILE");
+#endif
+        if (home && *home) p = home + p.substr(1);
+    }
+    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\') && !(p.size() == 3 && p[1] == ':')) p.pop_back();
+    if (p.empty()) return false;
+    pthread_mutex_lock(&g_lock);
+    bool busy = g_busy;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) return false;
+    if (!is_dir(p) && !(file_exists(p) && is_nup(p))) {
+        bool there = file_exists(p);
+        fprintf(stderr, "[launcher] game files %s: %s - %s\n", how, p.c_str(), there ? "not a folder or a .nup package" : "nothing there");
+        set_job(there ? "That's not a folder or a .nup package" : "Nothing is at that path", true, p);
+        return false;
+    }
+    picked_source(p, how);
     return true;
 }
 
-// A SARC archive's file: the one named want, or (want "*.ext") the first ending in .ext; its bytes' offset and size
-static bool sarc_find(const uint8_t *d, size_t n, const char *want, size_t *at, size_t *len) {
-    if (n < 0x14 || memcmp(d, "SARC", 4)) return false;
-    bool le = d[6] == 0xFF && d[7] == 0xFE;
-    size_t sfat = rd16(d + 4, le), data = rd32(d + 0xC, le);
-    if (sfat + 12 > n || memcmp(d + sfat, "SFAT", 4)) return false;
-    size_t nodes = rd16(d + sfat + 6, le), names = sfat + 12 + nodes * 16 + 8;  // (the SFNT header: 8 bytes)
-    if (names > n) return false;
-    bool suffix = want[0] == '*';
-    size_t wl = strlen(want + suffix);
-    for (size_t i = 0; i < nodes; i++) {
-        const uint8_t *e = d + sfat + 12 + i * 16;
-        uint32_t attr = rd32(e + 4, le), b = rd32(e + 8, le), end = rd32(e + 12, le);
-        if (!(attr & 0x01000000)) continue;  // (no name)
-        size_t no = names + (size_t)(attr & 0xFFFF) * 4;
-        if (no >= n) continue;
-        const char *nm = (const char *)d + no;
-        size_t nl = strnlen(nm, n - no);
-        bool match = suffix ? nl >= wl && !memcmp(nm + nl - wl, want + 1, wl) : nl == wl && !memcmp(nm, want, wl);
-        if (!match || b > end || data + end > n) continue;
-        *at = data + b, *len = end - b;
-        return true;
-    }
-    return false;
-}
+// ------------------------------------------------------------------ the fade
+// The start screen comes up out of black, and goes back to it on the way into a game
+#define FADE_IN_S 0.7
+#define FADE_OUT_S 0.45
+static double g_fade_t0 = -1;    // the start screen's first frame (seconds)
+static double g_close_t0 = -1;   // a game picked: the fade out, then the game
+static bool g_fade_instant;      // (tests, autoplay: no fading in or out)
 
-// A BNTX's RGBA8 texture by name (the part before its '^'), deswizzled into pic; false if it isn't there or isn't RGBA8
-static bool bntx_rgba(const uint8_t *d, size_t n, const char *name, ArtPic *pic) {
-    for (size_t i = 0; i + 0x78 <= n; i++) {
-        if (memcmp(d + i, "BRTI", 4)) continue;
-        const uint8_t *t = d + i;
-        uint32_t fmt = rd32(t + 0x1C, true), w = rd32(t + 0x24, true), h = rd32(t + 0x28, true), blk = rd32(t + 0x34, true);
-        uint64_t name_off = rd64le(t + 0x60), ptrs = rd64le(t + 0x70);
-        if (name_off + 2 > n || ptrs + 8 > n) continue;
-        size_t nl = rd16(d + name_off, true);
-        if (name_off + 2 + nl > n) continue;
-        std::string nm((const char *)d + name_off + 2, nl);
-        if (nm.substr(0, nm.find('^')) != name) continue;
-        uint64_t at = rd64le(d + ptrs);
-        // (RGBA8: 0x0b01 / 0x0b06 sRGB - the bytes go to the screen as they are, like the game's sRGB sampling)
-        if ((fmt >> 8) != 0x0b || !w || !h || w > 4096 || h > 4096 || blk > 5) return false;
-        uint64_t rows = 8ull << blk, pitch = ((uint64_t)w * 4 + 63) / 64 * 64;  // (GOBs: 64 bytes x 8 rows)
-        if (at + pitch * ((h + rows - 1) / rows * rows) > n) return false;
-        pic->rgba.resize((size_t)w * h * 4);
-        tegra_deswizzle(d + at, pic->rgba.data(), w, h, 1, 4, blk, 0);
-        pic->w = (int)w, pic->h = (int)h;
-        return true;
-    }
-    return false;
-}
+static float smooth01(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
 
-static void *art_thread(void *arg) {
-    std::string path = *(std::string *)arg + "/romfs/LayoutData/RCS_TopMenu.szs";
-    delete (std::string *)arg;
-    std::vector<uint8_t> szs, sarc;
-    if (FILE *f = fopen(path.c_str(), "rb")) {
-        fseek(f, 0, SEEK_END);
-        long n = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (n > 0 && n < (64l << 20)) {
-            szs.resize((size_t)n);
-            if (fread(szs.data(), 1, szs.size(), f) != szs.size()) szs.clear();
-        }
-        fclose(f);
-    }
-    size_t at, len, bat, blen;
-    int got = 0;
-    if (yaz0_decode(szs, sarc) && sarc_find(sarc.data(), sarc.size(), "layout.lyarc", &at, &len) &&
-        sarc_find(sarc.data() + at, len, "*.bntx", &bat, &blen))
-        for (int i = 0; i < ART_N; i++) got += bntx_rgba(sarc.data() + at + bat, blen, ART_NAMES[i], &g_art.pic[i]);
-    fprintf(stderr, "[launcher] title pictures: %d of %d from RCS_TopMenu.szs%s\n", got, ART_N,
-            szs.empty() ? " (not found)" : "");
-    g_art.state = g_art.pic[ART_3DW].w || g_art.pic[ART_BF].w ? 2 : 3;
-    return NULL;
-}
-
-// Game files set up: show the title pictures (decoded the first time, on a thread)
-static void load_background(void) {
-    g_art.shown = true;
-    int idle = 0;
-    if (!g_art.state.compare_exchange_strong(idle, 1)) return;
-    if (pthread_create(&g_art.th, NULL, art_thread, new std::string(g_root)) == 0) pthread_detach(g_art.th);
-    else g_art.state = 3;
-}
-
-// Game files gone: back to the plain backdrop
-static void bg_close(void) { g_art.shown = false; }
-
-// Each start-screen frame: the decoded pictures into textures (once)
-static void bg_update(void) {
-    if (g_art.state != 2) return;
-    for (ArtPic &p : g_art.pic)
-        if (p.w && !p.tex) {
-            p.tex = vk_imgui_texture_rgba(p.rgba.data(), p.w, p.h);
-            std::vector<uint8_t>().swap(p.rgba);
-        }
-    if (!g_art.t0) {  // (test: LARECOMP_LAUNCHER_ART_T=<seconds> - start that far into the turns)
-        const char *e = getenv("LARECOMP_LAUNCHER_ART_T");
-        g_art.t0 = SDL_GetTicksNS() / 1e9 - (e ? atof(e) : 0);
-    }
-}
-
-// The start screen handing the window to the game: textures gone with the backend (next time: made again)
-static void bg_release(void) {
-    vk_imgui_texture_free_all();
-    if (g_art.state == 1) return;  // (still decoding: the thread fills pic, bg_update makes the textures later)
-    for (ArtPic &p : g_art.pic) p = ArtPic();
-    g_art.state = 0, g_art.t0 = 0, g_art.shown = false;
-}
-
-// The part of a w x h picture covering the window (cropped, never stretched) at zoom z >= 1, centred on (fx, fy)
-// (0..1 of the picture), kept inside it
-static void cover_uv(float w, float h, ImVec2 ds, float z, float fx, float fy, ImVec2 *uv0, ImVec2 *uv1) {
-    float ia = w / h, wa = ds.x / ds.y, uw = 1, vh = 1;
-    if (wa > ia) vh = ia / wa;
-    else uw = wa / ia;
-    uw /= z, vh /= z;
-    float u0 = fminf(fmaxf(fx - uw / 2, 0), 1 - uw), v0 = fminf(fmaxf(fy - vh / 2, 0), 1 - vh);
-    *uv0 = ImVec2(u0, v0), *uv1 = ImVec2(u0 + uw, v0 + vh);
-}
-static float smooth01(float x) { x = fminf(fmaxf(x, 0), 1); return x * x * (3 - 2 * x); }
-
-// The backdrop: the title pictures in turn (12 s each, 1.8 s crossfades; 3D World's slowly zooming in, Bowser's Fury's
-// panning down from the lightning to Mario and Bowser Jr., its logo top right), or - no game files - the sky blue of the
-// game's menus with rows of soft dots
-static void backdrop_draw(ImDrawList *bg, ImVec2 o, ImVec2 ds) {
-    ImVec2 e(o.x + ds.x, o.y + ds.y);
-    bg->AddRectFilledMultiColor(o, e, IM_COL32(40, 132, 222, 255), IM_COL32(40, 132, 222, 255), IM_COL32(150, 210, 255, 255),
-                                IM_COL32(150, 210, 255, 255));
-    float step = ds.y / 14, r = step * 0.16f;
-    for (int row = 0; o.y + row * step < e.y + step; row++)
-        for (float x = o.x + (row & 1) * step * 0.5f; x < e.x + step; x += step)
-            bg->AddCircleFilled(ImVec2(x, o.y + row * step), r, IM_COL32(255, 255, 255, 26), 12);
-    ArtPic &a = g_art.pic[ART_3DW], &b = g_art.pic[ART_BF];
-    if (!g_art.shown || !g_art.t0 || (!a.tex && !b.tex)) return;
-    double t = SDL_GetTicksNS() / 1e9 - g_art.t0;
-    const double hold = 12, fade = 1.8, turn = hold + fade;
-    int n = (a.tex ? 1 : 0) + (b.tex ? 1 : 0);
-    ArtPic *order[2] = {a.tex ? &a : &b, &b};
-    float in = smooth01((float)(t / 0.8));  // (the first one fades in over the plain backdrop)
-    auto draw = [&](ArtPic *p, double since, float alpha) {  // since: seconds since it began coming in
-        float prog = (float)(since / (hold + 2 * fade)), z, fx = 0.5f, fy;
-        if (p == &a) z = 1.0f + 0.07f * smooth01(prog), fy = 0.45f;   // (in on the logo and Cat Mario)
-        else z = 1.03f, fy = 0.05f + 0.9f * smooth01(prog);           // (the tall picture: top to bottom)
-        ImVec2 uv0, uv1;
-        cover_uv((float)p->w, (float)p->h, ds, z, fx, fy, &uv0, &uv1);
-        bg->AddImage((ImTextureID)p->tex, o, e, uv0, uv1, IM_COL32(255, 255, 255, (int)(alpha * 255)));
-        ArtPic &logo = g_art.pic[ART_BF_LOGO];
-        if (p == &b && logo.tex) {  // (as the game lays it on the picture: top right, a little shadow under)
-            float lh = ds.y * 0.27f, lw = lh * logo.w / logo.h, m = ds.y * 0.05f;
-            ImVec2 la(e.x - m - lw, o.y + m * 0.8f), lb(e.x - m, o.y + m * 0.8f + lh);
-            bg->AddImage((ImTextureID)logo.tex, la, lb, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, (int)(alpha * 255)));
-        }
-    };
-    if (n == 1) {  // (one picture: it just zooms in and out)
-        double c = fmod(t, 2 * hold);
-        draw(order[0], c < hold ? c : 2 * hold - c, in);
-        return;
-    }
-    long k = (long)(t / turn);
-    double u = t - k * turn;
-    ArtPic *cur = order[k & 1], *next = order[(k + 1) & 1];
-    draw(cur, u + (k ? fade : 0), in);
-    if (u > hold) draw(next, u - hold, smooth01((float)((u - hold) / fade)));
+static float fade_open(void) {  // how far it has come in, now: 0 black - 1 all there
+    if (g_fade_instant) return 1;
+    double now = SDL_GetTicksNS() / 1e9;
+    if (g_fade_t0 < 0) g_fade_t0 = now;
+    float o = smooth01((float)((now - g_fade_t0) / FADE_IN_S));
+    if (g_close_t0 >= 0) o = fminf(o, 1 - smooth01((float)((now - g_close_t0) / FADE_OUT_S)));
+    return o;
 }
 
 // ------------------------------------------------------------------ screen
-static ImFont *g_font_title, *g_font_menu, *g_font_small;
-enum Page { MAIN, SETTINGS, SETUP };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm)
+static ImFont *g_font_menu, *g_font_small;  // Baloo 2: the on-screen keyboard's
+static clean::Fonts g_fonts;  // Inter: the start screen's own words (clean_ui.h)
+enum Page { MAIN, SETTINGS, SETUP, ONLINE };  // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm); ONLINE: its Online
+                                              // tab, for the button that opened it
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 
 static GameFonts g_game_fonts;  // Settings' and Game Files' words: the game's own lettering (game_font.h)
@@ -955,177 +829,146 @@ extern "C" int g_start_screen;
 // --play / --preload-shaders (runtime/main.c): the start screen plays by itself, once the shaders are built
 extern "C" { bool g_cli_play; }  // runtime/hle/game.c: the start screen is up (no game loaded: don't read its memory)
 
-// ---- the start screen's look: 3D World's pause menu (theme.h w3d). k: the scale, 1 at 1080 lines.
-static float ui_k(void) { return ImGui::GetIO().DisplaySize.y / 1080.0f; }
-// The loaded font for text px tall: the smallest at least about that size (text drawn far from its font's own size
-// goes thin when much smaller, blurry when larger - the 5120 x 2160 window's header)
-static ImFont *font_at(float px) {
-    for (ImFont *f : {g_font_small, g_font_menu, g_font_title})
-        if (f && f->FontSize >= px * 0.9f) return f;
-    return g_font_title;
-}
-
-// A pill button at the cursor, w x h, its label in the menu font at size fs. Lit (red, crescents) while it has the
-// keyboard / controller focus; moving the mouse over one moves the focus there, so only one is ever lit. True when
-// pressed (click, Enter, the controller's confirm button).
-static bool pill_button(const char *label, float w, float h, float fs, bool enabled = true) {
-    float k = ui_k();
-    ImGui::BeginDisabled(!enabled);
-    ImVec2 at = ImGui::GetCursorScreenPos();
-    ImGui::PushID(label);
-    // (EnableNav: otherwise an InvisibleButton can't be reached with the d-pad / arrow keys - ImGui 1.91)
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the pill shows the selection, not ImGui's box)
-    bool clicked = ImGui::InvisibleButton("##b", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
-    ImGui::PopStyleColor();
-    ImGuiIO &io = ImGui::GetIO();
-    bool lit = ImGui::IsItemFocused();
-    if (!lit && ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0))
-        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), lit = true;
-    ImGui::PopID();
-    float pulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 4.5f);
-    w3d::pill(ImGui::GetWindowDrawList(), at, ImVec2(at.x + w, at.y + h), lit, !enabled, pulse, k, font_at(fs), fs, label);
-    ImGui::EndDisabled();
-    return clicked;
-}
-
-// A popup in that look: white with round corners, a navy header with the title, gray text. popup_begin: true when
-// open (then popup_end after its contents).
-static float g_popup_scale;
-static bool popup_begin(const char *id, const char *title, float width) {
-    float k = ui_k();
-    ImVec2 ds = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.9f, width * k), 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(48 * k, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 30 * k);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(1, 1, 1, 1));
-    bool open = ImGui::BeginPopupModal(id, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
-    if (!open) return false;
-    g_popup_scale = ImGui::GetIO().FontGlobalScale;  // (Settings has its own: menu_look.h)
-    ImGui::GetIO().FontGlobalScale = ds.y / 720.0f * 0.5f;
-    ImGui::PushFont(g_font_small);
-    ImGui::SetWindowFontScale(1.05f);
-    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(1, 0.90f, 0.90f, 1));  // (a list's rows on the white card)
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1, 0.86f, 0.86f, 1));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(1, 0.80f, 0.80f, 1));
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(1, 0, 0, 1));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(w3d::ink));
-    ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(w3d::gray));
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    ImVec2 p = ImGui::GetWindowPos();
-    float w = ImGui::GetWindowWidth(), hh = 96 * k, fs = 50 * k;
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + hh), w3d::navy, 30 * k, ImDrawFlags_RoundCornersTop);
-    w3d::zigzag(dl, p.x + 9 * k, p.x + w - 9 * k, p.y + hh, w3d::navy, k);
-    ImFont *tf = font_at(fs);
-    ImVec2 ts = tf->CalcTextSizeA(fs, FLT_MAX, 0, title);
-    w3d::title_text(dl, tf, fs, ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (hh - ts.y) * 0.5f), title, k);
-    ImGui::Dummy(ImVec2(0, hh + 22 * k));
-    return true;
-}
-static void popup_end(void) {
-    ImGui::Dummy(ImVec2(0, 34 * ui_k()));
-    ImGui::PopStyleColor(6);
-    ImGui::SetWindowFontScale(1);
-    ImGui::GetIO().FontGlobalScale = g_popup_scale;
-    ImGui::PopFont();
-    ImGui::EndPopup();
-}
-// buttons side by side in a popup, centered (n of them, each w wide)
-static void popup_buttons_at(int n, float w) {
-    float k = ui_k(), gap = 34 * k, total = n * w + (n - 1) * gap;
-    ImGui::SetCursorPosX((ImGui::GetWindowWidth() - total) * 0.5f);
-}
-
-// The first Play ever (settings.menu_tip_seen): a note on opening the 3DNewWorld menu in game (it isn't obvious),
-// OK starts the game. Returns true once OK is pressed. (LAS Recomp asked "authentic 16:9 or unlocked?" first; the
-// Aspect ratio setting only matters on windows wider than 16:9, so that isn't asked.)
+// The first Play ever (settings.menu_tip_seen): a note on opening the 3DNewWorld menu in game (it isn't obvious), Play
+// starts the game
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
 static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update)
+static float layout_scale(ImVec2 ds) { return fminf(ds.y / 720.0f, ds.x / 1100.0f); }  // (1 at 1280 x 720)
+// A popup's heading (Inter Bold; in Settings, the menu's yellow lettering) and the room it takes
+static void popup_heading(const char *t, float size) {
+    if (look::active) {
+        float px = 27 * look::k, wrap = ImGui::GetContentRegionAvail().x;
+        ImVec2 z = look::measure(px, t, wrap);
+        look::draw_text(ImGui::GetWindowDrawList(), px, ImGui::GetCursorScreenPos(), look::u32(look::yellow), t, wrap);
+        ImGui::Dummy(ImVec2(wrap, z.y + 6 * look::k));
+        return;
+    }
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float wrap = ImGui::GetContentRegionAvail().x;
+    ImVec2 z = clean::measure(clean::f_bold, size, t, wrap);
+    clean::draw_text(ImGui::GetWindowDrawList(), clean::f_bold, size, p, clean::u32(clean::text), t, wrap);
+    ImGui::Dummy(ImVec2(wrap, z.y + size * 0.4f));
+}
+// A popup's button: the start screen's, or in Settings the menu's (red when it's the one that acts)
+static bool popup_button(const char *id, const char *label, ImVec2 size, clean::Kind kind, float s, clean::Icon ic = clean::I_NONE) {
+    if (!look::active) return clean::button(id, label, ImGui::GetCursorScreenPos(), size, kind, s, ic);
+    bool hot = kind == clean::PRIMARY || kind == clean::DANGER_SOLID;
+    if (hot) ImGui::PushStyleColor(ImGuiCol_Button, look::red), ImGui::PushStyleColor(ImGuiCol_ButtonHovered, look::red_dot);
+    ImGui::PushID(id);
+    bool r = ImGui::Button(label, size);
+    ImGui::PopID();
+    if (hot) ImGui::PopStyleColor(2);
+    return r;
+}
+static bool popup_begin(const char *id, float w, float s) {
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x - 48 * s, w * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * s, 26 * s));
+    bool open = ImGui::BeginPopupModal(id, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleVar();
+    return open;
+}
 static bool menu_tip(float) {
     bool go = false;
-    if (!popup_begin("##menutip", "Before you play", 860)) return false;
-    float k = ui_k();
-    // both sticks pressed in first (Steam keeps the home button for its overlay), then the home button
-    static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
-    static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted("3DNewWorld has its own menu: field of view, gyro aiming, resolution, controls and more.");
-    ImGui::Spacing();
-    int fam = bind_label_family() % 3;
-    ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
-    ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 26 * k));
-    popup_buttons_at(1, 260 * k);
-    bool ok = pill_button("OK", 260 * k, 64 * k, 34 * k);
-    ImGui::SetItemDefaultFocus();  // (the last item: OK)
-    if (ok || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
-        g_settings.menu_tip_seen = true;
-        settings_save();
-        ImGui::CloseCurrentPopup();
-        go = true;
+    float s = layout_scale(ImGui::GetIO().DisplaySize);
+    if (popup_begin("##menutip", 520, s)) {
+        // both sticks pressed in first (Steam keeps the home button for its overlay), then the home button
+        static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
+        static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
+        popup_heading("3DNewWorld has its own menu", 21 * s);
+        ImGui::PushTextWrapPos(0);
+        ImGui::PushStyleColor(ImGuiCol_Text, clean::text_dim);
+        ImGui::TextUnformatted("Picture, sound, controls, mods and more.");
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        int fam = bind_label_family() % 3;
+        ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 12 * s));
+        float bw = 150 * s;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - bw);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (clean::button("ok", "Play", ImGui::GetCursorScreenPos(), ImVec2(bw, 42 * s), clean::PRIMARY, s, clean::I_PLAY) ||
+            ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
+            g_settings.menu_tip_seen = true;
+            settings_save();
+            ImGui::CloseCurrentPopup();
+            go = true;
+        }
+        ImGui::EndPopup();
     }
-    popup_end();
     return go;
 }
 
-// The start screen's Update item (issue #36, runtime/update.c): what's new, then Update now (installed here, then
+// The start screen's UPDATE item (issue #36, runtime/update.c): what's new, then Update now (installed here, then
 // restarted) or, where this copy can't install it, the release page
 static void update_popup(float) {
+    float s = layout_scale(ImGui::GetIO().DisplaySize);
+    if (!popup_begin("##update", 580, s)) return;
     UpdateInfo u;
-    char msg[300], title[80];
+    char msg[300];
     int st = update_state(&u, NULL, msg, sizeof msg);
-    snprintf(title, sizeof title, "3DNewWorld %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
-    if (!popup_begin("##update", title, 980)) return;
-    float k = ui_k();
+    char head[96];
+    snprintf(head, sizeof head, "3DNewWorld %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
+    popup_heading(head, 21 * s);
     ImGui::PushTextWrapPos(0);
-    if (u.name[0]) ImGui::TextUnformatted(u.name);
+    if (u.name[0]) {
+        ImGui::PushStyleColor(ImGuiCol_Text, clean::text_dim);
+        ImGui::TextUnformatted(u.name);
+        ImGui::PopStyleColor();
+    }
     ImGui::Spacing();
     if (st == UPD_FAILED) {
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(w3d::warn), "%s", msg);
+        ImGui::TextColored(clean::warn, "%s", msg);
         ImGui::TextDisabled("3DNewWorld is as it was. The release page has the download.");
     } else {
-        for (int i = 0; i < u.nnews; i++) ImGui::BulletText("%s", u.news[i]);
+        for (int i = 0; i < u.nnews; i++) {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", u.news[i]);
+        }
         ImGui::Spacing();
         ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. 3DNewWorld restarts by itself."
                                        : "Download it from the release page (this copy can't update itself).");
     }
     ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 26 * k));
-    float bw = 250 * k, bh = 64 * k, fs = 32 * k;
+    ImGui::Dummy(ImVec2(0, 12 * s));
+    float bh = 42 * s, gap = 10 * s;
     bool install = st == UPD_AVAILABLE && u.installs;
-    popup_buttons_at(install ? 3 : 2, bw);
+    const char *page = u.installs && st != UPD_FAILED ? "Release notes" : "Open the release page";
+    float w_inst = 150 * s, w_page = clean::measure(clean::f_semibold, 15 * s, page).x + 40 * s, w_not = 110 * s;
+    float total = (install ? w_inst + gap : 0) + w_page + gap + w_not;
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - total);
     if (install) {
-        bool now = pill_button("Update now", bw, bh, fs);
-        ImGui::SetItemDefaultFocus();  // (the last item: Update now)
-        if (now) update_install_start(), ImGui::CloseCurrentPopup();
-        ImGui::SameLine(0, 34 * k);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (clean::button("now", "Update now", ImGui::GetCursorScreenPos(), ImVec2(w_inst, bh), clean::PRIMARY, s, clean::I_DOWNLOAD))
+            update_install_start(), ImGui::CloseCurrentPopup();
+        ImGui::SameLine(0, gap);
     }
-    if (pill_button(u.installs && st != UPD_FAILED ? "Release notes" : "Release page", bw, bh, fs)) SDL_OpenURL(u.page);
-    ImGui::SameLine(0, 34 * k);
-    if (pill_button("Not now", bw, bh, fs) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+    if (clean::button("page", page, ImGui::GetCursorScreenPos(), ImVec2(w_page, bh), clean::SECONDARY, s)) SDL_OpenURL(u.page);
+    ImGui::SameLine(0, gap);
+    if (clean::button("not", "Not now", ImGui::GetCursorScreenPos(), ImVec2(w_not, bh), clean::GHOST, s) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
         ImGui::CloseCurrentPopup();
-    popup_end();
+    ImGui::EndPopup();
 }
 
-// Save sync (runtime/savesync.h), when it's on: where it stands and, when this device and another both changed the
-// save, the choice - this device's save or the server's, each asked again before it's done. Opened by the start
-// screen's Choose a Save (by itself the first time a conflict shows) and from Settings > Prelaunch > Saves.
-static void sync_popup(float) {
-    static int ask, focus = -1, focus_frames;  // ask: 0 the choices; 1 keep this device's?; 2 use the server's?
-    if (!popup_begin("##savesync", "Save sync", 980)) {
-        ask = 0, focus = -1;
-        return;
-    }
-    float k = ui_k(), bw = 640 * k, bh = 64 * k, fs = 32 * k;
+// Save sync (runtime/savesync.h), when it's on: where it stands and, when this device and another both changed the save,
+// the choice - this device's save or the server's, each asked again before it's done. Opens by itself on the main page the
+// first time a conflict shows (by_itself), and from Settings > Prelaunch > Saves.
+static bool g_sync_closed;  // (just closed: the controller's cursor back on Play)
+static void sync_popup(bool by_itself) {
+    static int ask;  // 0 the choices; 1 keep this device's?; 2 use the server's?
+    static bool asked;
     RecompSavesStatus st;
     recomp_saves_status(&st);
     bool conflict = st.phase == RECOMP_SAVES_CONFLICT;
-    if (!conflict) ask = 0;
+    if (!conflict) ask = 0, asked = false;
+    if (conflict && by_itself && !asked && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) asked = true, ImGui::OpenPopup("##savesync");
+    float s = layout_scale(ImGui::GetIO().DisplaySize);
+    if (!popup_begin("##savesync", 640, s)) { ask = 0; return; }
+    popup_heading(conflict ? "Save sync: which save?" : "Save sync", 21 * s);
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(st.text);
     if (conflict) {
@@ -1133,78 +976,52 @@ static void sync_popup(float) {
         savesync_sides(&st, sides, sizeof sides);
         ImGui::Spacing();
         ImGui::TextDisabled("%s", sides);
-        ImGui::Spacing();
-        if (ask == 1) ImGui::Text("Keep this device's save? It goes to the server; the server's stays in its history.");
-        if (ask == 2) ImGui::Text("Use the server's save? It replaces this device's, which is kept as a backup.");
+        if (ask) ImGui::Spacing();
+        if (ask == 1) ImGui::TextUnformatted("Keep this device's save? It goes to the server; the server's stays in its history.");
+        if (ask == 2) ImGui::TextUnformatted("Use the server's save? It replaces this device's, which is kept as a backup.");
     }
     ImGui::PopTextWrapPos();
-    ImGui::Dummy(ImVec2(0, 20 * k));
+    ImGui::Dummy(ImVec2(0, 12 * s));
     bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    bool again = !conflict && (st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED);
+    // the buttons, at the right: the one that decides nothing first in line for the controller's cursor
+    static int at = -1;
     int step = conflict ? ask : 3;
-    auto pill = [&](const char *label, bool focus_here) {  // (stacked, centered; each step's selection on focus_here's)
-        popup_buttons_at(1, bw);
-        bool pressed = pill_button(label, bw, bh, fs);
-        if (focus_here && focus != step) focus = step, focus_frames = 0;
-        if (focus_here && focus_frames < 3) {  // (a step's first frames: the controller's cursor here, shown - ImGui's own
-            ImGui::SetItemDefaultFocus();      //  pick for a popup that just opened comes later in the frame)
-            ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
-            ImGui::SetNavCursorVisible(true);
-            focus_frames++;
+    bool fresh = ImGui::IsWindowAppearing() || at != step;
+    at = step;
+    float bh = 42 * s, gap = 10 * s;
+    auto width = [&](const char *l) { return clean::measure(look::active ? ImGui::GetFont() : clean::f_semibold, look::active ? ImGui::GetFontSize() : 15 * s, l).x + 40 * s; };
+    auto row = [&](const char *a, const char *b, const char *c) {  // -> 1, 2 or 3 (c: nothing decided)
+        const char *l[3] = {a, b, c};
+        float total = -gap;
+        for (const char *x : l) if (x) total += width(x) + gap;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - total);
+        int hit = 0;
+        for (int i = 0; i < 3; i++) {
+            if (!l[i]) continue;
+            if (i == 2 && fresh) ImGui::SetKeyboardFocusHere();
+            if (popup_button(l[i], l[i], ImVec2(width(l[i]), bh), i == 2 ? clean::GHOST : step ? clean::PRIMARY : clean::SECONDARY, s)) hit = i + 1;
+            if (i < 2) ImGui::SameLine(0, gap);
         }
-        return pressed;
+        return hit;
     };
     if (step == 0) {
-        if (pill("Keep this device's save", true)) ask = 1;
-        if (pill("Use the server's save", false)) ask = 2;
-        if (pill("Not now", false) || back) ImGui::CloseCurrentPopup();
+        int r = row("Keep this device's", "Use the server's", "Decide later");
+        if (r == 1 || r == 2) ask = r;
+        else if (r == 3 || back) ImGui::CloseCurrentPopup(), g_sync_closed = true;
     } else if (step <= 2) {
-        if (pill(step == 1 ? "Yes, keep this device's save" : "Yes, use the server's save", false)) {
+        int r = row(step == 1 ? "Yes, keep this device's save" : "Yes, use the server's save", NULL, "Cancel");
+        if (r == 1) {
             if (step == 1) recomp_saves_keep_local();
             else recomp_saves_use_server();
             ask = 0;
-        }
-        if (pill("Cancel", true) || back) ask = 0;
+        } else if (r == 3 || back) ask = 0;
     } else {
-        bool again = st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED;
-        if (again && pill("Try again", true)) recomp_saves_retry();
-        if (pill("OK", !again) || back) ImGui::CloseCurrentPopup();
+        int r = row(again ? "Try again" : NULL, NULL, "OK");
+        if (r == 1) recomp_saves_retry();
+        else if (r == 3 || back) ImGui::CloseCurrentPopup(), g_sync_closed = true;
     }
-    popup_end();
-}
-
-// The confirm prompt, as the game's control bar shows one, for the controller in use (or the keyboard's Enter): a
-// round button with its letter (PlayStation: a cross), then the word. right: where it ends; returns where it starts.
-static float prompt_draw(ImDrawList *dl, float right, float cy, const char *word) {
-    float k = ui_k(), fs = 31 * k, r = 18 * k;
-    ImFont *f = font_at(fs);
-    ImVec2 ws = f->CalcTextSizeA(fs, FLT_MAX, 0, word);
-    float x = right - ws.x;
-    dl->AddText(f, fs, ImVec2(x, cy - ws.y * 0.5f), w3d::white, word);
-    x -= 12 * k;
-    int npads = 0, fam = 0;
-    if (const char *t = getenv("LARECOMP_LAUNCHER_PAD")) npads = 1, fam = atoi(t);  // (test: as if that family's)
-    else if (!launcher_test_run()) SDL_free(SDL_GetGamepads(&npads)), fam = bind_label_family();
-    if (npads <= 0) {  // (no controller: Enter on a key cap)
-        float ks = fs * 0.78f;
-        ImVec2 ts = f->CalcTextSizeA(ks, FLT_MAX, 0, "Enter");
-        float kw = ts.x + 22 * k;
-        dl->AddRectFilled(ImVec2(x - kw, cy - r), ImVec2(x, cy + r), IM_COL32(248, 248, 248, 255), 8 * k);
-        dl->AddText(f, ks, ImVec2(x - kw + 11 * k, cy - ts.y * 0.5f), w3d::ink, "Enter");
-        return x - kw;
-    }
-    // (fam: 0 Nintendo, 1 Xbox, 2 PlayStation, 3 GameCube - A confirms, on PlayStation the cross)
-    ImVec2 c(x - r, cy);
-    dl->AddCircleFilled(c, r, fam == 1 ? IM_COL32(92, 168, 38, 255) : fam == 3 ? IM_COL32(0, 166, 136, 255) : IM_COL32(248, 248, 248, 255), 28);
-    if (fam == 2) {
-        float a = r * 0.42f;
-        ImU32 blue = IM_COL32(96, 140, 226, 255);
-        dl->AddLine(ImVec2(c.x - a, c.y - a), ImVec2(c.x + a, c.y + a), blue, 3.4f * k);
-        dl->AddLine(ImVec2(c.x + a, c.y - a), ImVec2(c.x - a, c.y + a), blue, 3.4f * k);
-    } else {
-        ImVec2 as = f->CalcTextSizeA(fs * 0.82f, FLT_MAX, 0, "A");
-        dl->AddText(f, fs * 0.82f, ImVec2(c.x - as.x * 0.5f, c.y - as.y * 0.52f), fam == 0 ? w3d::ink : w3d::white, "A");
-    }
-    return x - 2 * r;
+    ImGui::EndPopup();
 }
 
 // Controllers, as in the in-game menu (runtime/ui/menu.mm): read straight from SDL; A confirms, B goes back (the face
@@ -1261,6 +1078,9 @@ static bool launcher_pad_event(const SDL_Event &e) {
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         ImGuiKey k = launcher_pad_key(e.gbutton.which, e.gbutton.button);
+        // (ImGui takes the first A as "show the cursor" while it's hidden - its focus set from code, as on Play when
+        // the screen opens: shown first, so that A plays at once and the cursor's ring is there)
+        if (k != ImGuiKey_None && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) ImGui::SetNavCursorVisible(true);
         if (k != ImGuiKey_None) io.AddKeyEvent(k, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         return true;
     }
@@ -1447,9 +1267,9 @@ static void saves_section(float sc) {
             else result = "No Super Mario 3D World + Bowser's Fury save in " + pick + " (its GameData.bin).", result_failed = true;
         }
     }
-    // (the dialogs: the start screen's popups - a white card, the title in its navy header, pill buttons)
-    float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
-    if (popup_begin("##importsave", "Import a save", 980)) {
+    float s = layout_scale(ImGui::GetIO().DisplaySize), bh = 42 * s, gap = 10 * s;
+    if (popup_begin("##importsave", 600, s)) {
+        popup_heading("Import a save", 20 * s);
         ImGui::PushTextWrapPos(0);
         if (!nfound)
             ImGui::TextDisabled("No Super Mario 3D World + Bowser's Fury saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
@@ -1470,21 +1290,22 @@ static void saves_section(float sc) {
         ImGui::Spacing();
         ImGui::TextDisabled("From a Switch (a save backup, such as JKSV's) or a portable emulator: choose its folder.");
         ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 20 * sc));
-        popup_buttons_at(2, bw);
-        if (pill_button("Choose a folder...", bw, bh, bfs)) {
+        ImGui::Dummy(ImVec2(0, 12 * s));
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - 130 * s - gap - 200 * s);
+        if (popup_button("cancel", "Cancel", ImVec2(130 * s, bh), clean::SECONDARY, s) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ImGui::CloseCurrentPopup();
+        ImGui::SameLine(0, gap);
+        if (popup_button("folder", "Choose a folder...", ImVec2(200 * s, bh), clean::PRIMARY, s, clean::I_FOLDER)) {
             SDL_ShowOpenFolderDialog(picked_save_folder, NULL, g_launcher_win, NULL, false);
             ImGui::CloseCurrentPopup();
         }
         if (!nfound) ImGui::SetItemDefaultFocus();
-        ImGui::SameLine(0, 34 * sc);
-        if (pill_button("Cancel", bw, bh, bfs) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::CloseCurrentPopup();
-        popup_end();
+        ImGui::EndPopup();
     }
     if (ask) ImGui::OpenPopup("##importask"), ask = false;
-    if (popup_begin("##importask", "Import this save?", 980)) {
+    if (popup_begin("##importask", 560, s)) {
+        popup_heading("Import this save?", 20 * s);
         ImGui::PushTextWrapPos(0);
         ImGui::Text("%s", save_label(chosen).c_str());
         ImGui::TextDisabled("%s", chosen.dir);
@@ -1496,19 +1317,30 @@ static void saves_section(float sc) {
             ImGui::Text("3DNewWorld has no save yet: this becomes it.");
         }
         ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 20 * sc));
-        popup_buttons_at(2, bw);
-        if (pill_button("Import", bw, bh, bfs)) {
+        ImGui::Dummy(ImVec2(0, 12 * s));
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - 130 * s * 2 - gap);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();  // (Cancel: a stray A press imports nothing)
+        bool cancel = popup_button("cancel", "Cancel", ImVec2(130 * s, bh), clean::SECONDARY, s);
+        ImGui::SameLine(0, gap);
+        if (popup_button("import", "Import", ImVec2(130 * s, bh), clean::PRIMARY, s)) {
             do_import();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine(0, 34 * sc);
-        bool cancel = pill_button("Cancel", bw, bh, bfs);
-        ImGui::SetItemDefaultFocus();
         if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        popup_end();
+        ImGui::EndPopup();
     }
+}
+
+// 3DNewWorld's copy of the game files, gone (runtime/paths.c: only what the setup made, only inside the data root), and
+// Build for Android's copy for the phone, which links to it
+static bool delete_game_files(void) {
+    bool ok = rt_remove_game_files(g_root.c_str());
+    if (file_exists(g_android_dir)) {
+        rt_remove_game_files(g_android_dir.c_str());
+        rmdir(RT_ANDROID_COPY);  // (only if empty)
+    }
+    return ok;
 }
 
 static void prelaunch_tab(float sc) {
@@ -1530,35 +1362,33 @@ static void prelaunch_tab(float sc) {
     if (opt_action("Delete game files", gbs, "Frees the space 3DNewWorld's copy of the game files takes. Saves and settings are "
                    "kept, and your own game files aren't touched: you can set the game files up again from them.") || shot_del)
         ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
-    if (popup_begin("##delfiles", "Delete the game files?", 980)) {
-        float bw = 260 * sc, bh = 64 * sc, bfs = 32 * sc;
+    float s = layout_scale(ImGui::GetIO().DisplaySize);
+    if (popup_begin("##delfiles", 520, s)) {
+        float bw = 130 * s, bh = 42 * s, gap = 10 * s;
+        popup_heading("Delete the game files?", 20 * s);
         ImGui::PushTextWrapPos(0);
         ImGui::Text("This deletes 3DNewWorld's copy of the game files (%.1f GB).", gb);
         ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
             std::string where = abs ? g_root : std::string(rt_data_root()) + "/" + g_root;
-            ImGui::TextColored(theme::bad, "Dev checkout: this is %s", where.c_str());
+            ImGui::TextColored(look::warn, "Dev checkout: this is %s", where.c_str());
         }
         ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 20 * sc));
-        popup_buttons_at(2, bw);
-        if (pill_button("Delete", bw, bh, bfs)) {
-            bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
-            if (file_exists(g_android_dir)) {  // (Build for Android's copy for the phone: links to those)
-                rt_remove_game_files(g_android_dir.c_str());
-                rmdir(RT_ANDROID_COPY);  // (only if empty)
-            }
+        ImGui::Dummy(ImVec2(0, 12 * s));
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - bw * 2 - gap);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();  // (Cancel: a stray A press deletes nothing)
+        bool cancel = popup_button("cancel", "Cancel", ImVec2(bw, bh), clean::SECONDARY, s);
+        ImGui::SameLine(0, gap);
+        if (popup_button("delete", "Delete", ImVec2(bw, bh), clean::DANGER_SOLID, s, clean::I_TRASH)) {
+            bool ok = delete_game_files();
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in 3DNewWorld's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine(0, 34 * sc);
-        bool cancel = pill_button("Cancel", bw, bh, bfs);
-        ImGui::SetItemDefaultFocus();
         if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             ImGui::CloseCurrentPopup();
-        popup_end();
+        ImGui::EndPopup();
     }
     {
         bool on = g_settings.setup_all_cores;
@@ -1582,7 +1412,7 @@ static void prelaunch_tab(float sc) {
                 opt_action("Try again", "", "Asks the save server again now."))
                 recomp_saves_retry();
         }
-        sync_popup(sc);
+        sync_popup(false);
     }
     opt_section("Updates");  // (runtime/update.c)
     {
@@ -1617,42 +1447,14 @@ static void prelaunch_tab(float sc) {
     opt_end();
 }
 
-// Everything dimmed, a card in front (theme.h w3d): the title in its navy header, a progress bar (f: 0..1), a line
-// under it and notes under that
-static void progress_panel(ImVec2 ds, float sc, const char *title, const char *line, const char *const *notes, int nnotes,
-                           float f) {
-    ImDrawList *fg = ImGui::GetForegroundDrawList();
-    ImVec2 o = ImGui::GetMainViewport()->Pos;
-    fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 14, 32, 150));
-    float k = sc, tfs = 50 * k, sfs = 30 * k, hh = 96 * k, bar_h = 26 * k;
-    ImFont *tf = font_at(tfs), *sf = font_at(sfs);
-    ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, title);
-    float line_h = sf->CalcTextSizeA(sfs, FLT_MAX, 0, "A").y;
-    float pw = fminf(ds.x * 0.6f, 900 * k);
-    for (int i = 0; i < nnotes; i++)  // (wide enough for its text, within the window)
-        pw = fmaxf(pw, sf->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]).x + 112 * k);
-    pw = fminf(fmaxf(pw, ts.x + 112 * k), ds.x - 32 * k);
-    float bar_y = hh + 46 * k, ph = bar_y + bar_h + 28 * k + line_h + (nnotes ? 16 * k + nnotes * line_h : 0) + 46 * k;
-    ImVec2 a(o.x + (ds.x - pw) * 0.5f, o.y + (ds.y - ph) * 0.5f), b(a.x + pw, a.y + ph);
-    w3d::card(fg, a, b, hh, k);
-    w3d::title_text(fg, tf, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + (hh - ts.y) * 0.5f), title, k);
-    ImVec2 ba(a.x + 56 * k, a.y + bar_y), bb(b.x - 56 * k, a.y + bar_y + bar_h);
-    fg->AddRectFilled(ba, bb, w3d::edge, bar_h * 0.5f);
-    if (f > 0) fg->AddRectFilled(ba, ImVec2(fmaxf(ba.x + (bb.x - ba.x) * fminf(f, 1), ba.x + bar_h), bb.y), w3d::red, bar_h * 0.5f);
-    ImVec2 ls = sf->CalcTextSizeA(sfs, FLT_MAX, 0, line);
-    fg->AddText(sf, sfs, ImVec2((a.x + b.x - ls.x) * 0.5f, bb.y + 28 * k), w3d::ink, line);
-    for (int i = 0; i < nnotes; i++) {
-        ImVec2 ns = sf->CalcTextSizeA(sfs, FLT_MAX, 0, notes[i]);
-        fg->AddText(sf, sfs, ImVec2((a.x + b.x - ns.x) * 0.5f, bb.y + 28 * k + (i + 1) * line_h + 16 * k), w3d::gray, notes[i]);
-    }
-}
-
+static void progress_panel(ImVec2 ds, float, const char *title, const char *line, const char *const *notes, int nnotes,
+                           float f);
 // The start screen's fonts, in the current ImGui context. Fonts belong to a context: back on the start screen via "Quit
 // to Start Screen" (in-place reboot) the previous run's are gone with its context, so they're loaded again (a stale
 // pointer here aborted in PushFont - user, 0.1 RC)
 static void start_screen_fonts(void) {
     ImGuiIO &io = ImGui::GetIO();
-    g_font_small = g_font_menu = g_font_title = NULL;
+    g_font_small = g_font_menu = NULL;
     // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
     char baloo[1024];
     std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
@@ -1665,12 +1467,18 @@ static void start_screen_fonts(void) {
         bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
         g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
         g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, ranges);
     }
-    if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+    if (!g_font_menu) g_font_small = g_font_menu = io.Fonts->AddFontDefault();
+    // the start screen's own words (clean_ui.h): Inter (OFL, shipped: third_party/fonts/Inter), three weights, made large
+    // and drawn smaller (a 4K window's too)
+    g_fonts = clean::load_fonts(io.Fonts);
+    clean::use(g_fonts);
+    if (!clean::f_regular) fprintf(stderr, "[launcher] Inter not found: ImGui's own font instead\n");
 }
 
-// "Loading shaders": the shader pre-load's progress (runtime/nvn/vulkan/exec.c vk_preload_start), done of total
+// "Loading shaders": the shader pre-load (runtime/nvn/vulkan/exec.c vk_preload_start) PLAY waits for - every shader seen
+// in an earlier session and the shipped list's, built before the game starts so none hitches or pops in on its first
+// draw. done of total; first the shipped list's programs looked for in the game files.
 static void shaders_panel(ImVec2 ds, int done, int total) {
     char line[160];
     int sdone, stotal;
@@ -1678,9 +1486,186 @@ static void shaders_panel(ImVec2 ds, int done, int total) {
     if (total) snprintf(line, sizeof line, "%d of %d   %d%%", done, total, (int)(100.0 * done / total));
     else if (stotal) snprintf(line, sizeof line, "Finding the game's shaders: %d of %d", sdone, stotal);
     else snprintf(line, sizeof line, "Reading the shader record...");
-    const char *notes[] = {"Every shader you've seen before, so nothing pops in or hitches in the game.",
-                           "The game starts when they're done."};
+    const char *notes[] = {"Every shader you've seen before and the ones 3DNewWorld knows the game uses, so nothing hitches or "
+                           "pops in when it first appears.", "The game starts when they're done."};
     progress_panel(ds, ds.y / 1080.0f, "Loading shaders", line, notes, 2, total ? (float)done / total : 0);
+}
+
+// Everything dimmed, a card in front: a title, a progress bar (f: 0..1), a line under it and notes under that
+static void progress_panel(ImVec2 ds, float, const char *title, const char *line, const char *const *notes, int nnotes,
+                           float f) {
+    float s = layout_scale(ds);
+    ImDrawList *fg = ImGui::GetForegroundDrawList();
+    ImVec2 o = ImGui::GetMainViewport()->Pos;
+    fg->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), IM_COL32(0, 0, 0, 165));
+    float pw = fminf(ds.x - 48 * s, 560 * s), in = 28 * s, tw = pw - 2 * in, tfs = 20 * s, lfs = 14.5f * s, nfs = 13 * s;
+    float nh = 0;
+    for (int i = 0; i < nnotes; i++) nh += clean::measure(clean::f_regular, nfs, notes[i], tw).y + 4 * s;
+    float ph = in + tfs * 1.25f + 20 * s + 8 * s + 16 * s + lfs * 1.25f + (nnotes ? 10 * s + nh : 0) + in;
+    ImVec2 a(o.x + (ds.x - pw) * 0.5f, o.y + (ds.y - ph) * 0.5f), b(a.x + pw, a.y + ph);
+    clean::card(fg, a, b, s);
+    float x = a.x + in, y = a.y + in;
+    clean::draw_text(fg, clean::f_bold, tfs, ImVec2(x, y), clean::u32(clean::text), title);
+    y += tfs * 1.25f + 20 * s;
+    clean::progress(fg, ImVec2(x, y), ImVec2(b.x - in, y + 8 * s), f, s);
+    y += 8 * s + 16 * s;
+    clean::draw_text(fg, clean::f_regular, lfs, ImVec2(x, y), clean::u32(clean::text), line, tw);
+    y += lfs * 1.25f + 10 * s;
+    for (int i = 0; i < nnotes; i++) {
+        clean::draw_text(fg, clean::f_regular, nfs, ImVec2(x, y), clean::u32(clean::text_dim), notes[i], tw);
+        y += clean::measure(clean::f_regular, nfs, notes[i], tw).y + 4 * s;
+    }
+}
+
+// ------------------------------------------------------------------ the start screen's own pieces (clean_ui.h)
+// The picture in the middle: 3DNewWorld's icon (docs/icon/icon_1024.png, shipped as icon.png), made smaller by halves
+// (2 x 2 averaged) to the first size at least as big as it's drawn; a soft round light for behind it
+static uint64_t g_hero_tex, g_glow_tex;
+static int g_hero_px;
+extern "C" uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);  // runtime/nvn/vulkan/imgui_glue.cpp
+extern "C" void vk_imgui_texture_free(uint64_t id);
+static void hero_load(int want) {
+    static bool tried;
+    if ((g_hero_tex && (g_hero_px >= want || g_hero_px >= 1024)) || (tried && !g_hero_tex)) return;
+    tried = true;
+    char p[1100];
+    if (!rt_resource("icon.png", "docs/icon/icon_1024.png", p, sizeof p)) return;
+    SDL_Surface *s0 = SDL_LoadPNG(p);
+    SDL_Surface *sf = s0 ? SDL_ConvertSurface(s0, SDL_PIXELFORMAT_RGBA32) : NULL;
+    if (s0) SDL_DestroySurface(s0);
+    if (!sf) return;
+    int w = sf->w, h = sf->h;
+    std::vector<uint8_t> px((size_t)w * h * 4);
+    for (int y = 0; y < h; y++) memcpy(&px[(size_t)y * w * 4], (const uint8_t *)sf->pixels + (size_t)y * sf->pitch, (size_t)w * 4);
+    SDL_DestroySurface(sf);
+    while (w / 2 >= want && h / 2 >= want && !(w & 1) && !(h & 1)) {  // (each pixel: its four, weighed by how opaque)
+        int nw = w / 2, nh = h / 2;
+        std::vector<uint8_t> q((size_t)nw * nh * 4);
+        for (int y = 0; y < nh; y++)
+            for (int x = 0; x < nw; x++) {
+                float c[4] = {0, 0, 0, 0};
+                for (int k = 0; k < 4; k++) {
+                    const uint8_t *o = &px[((size_t)(y * 2 + k / 2) * w + (x * 2 + k % 2)) * 4];
+                    float al = o[3] / 255.0f;
+                    c[0] += o[0] * al, c[1] += o[1] * al, c[2] += o[2] * al, c[3] += al;
+                }
+                uint8_t *d = &q[((size_t)y * nw + x) * 4];
+                for (int i = 0; i < 3; i++) d[i] = c[3] > 0 ? (uint8_t)(c[i] / c[3] + 0.5f) : 0;
+                d[3] = (uint8_t)(c[3] / 4 * 255 + 0.5f);
+            }
+        px.swap(q), w = nw, h = nh;
+    }
+    if (g_hero_tex) vk_imgui_texture_free(g_hero_tex);
+    g_hero_tex = vk_imgui_texture_rgba(px.data(), w, h), g_hero_px = w;
+}
+static void glow_load(void) {  // (the gold and how faint it is in the texture, with a grain of noise: no rings)
+    if (g_glow_tex) return;
+    const int n = 256;
+    std::vector<uint8_t> px((size_t)n * n * 4);
+    uint32_t seed = 0x9E3779B9u;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            float dx = (x + 0.5f) / n * 2 - 1, dy = (y + 0.5f) / n * 2 - 1, r = sqrtf(dx * dx + dy * dy);
+            seed = seed * 1664525u + 1013904223u;
+            float noise = ((seed >> 8) & 0xFFFF) / 65535.0f - 0.5f;
+            float a = (r >= 1 ? 0 : powf(1 - r, 2.4f)) * 0.11f * 255 + noise;
+            uint8_t *o = &px[((size_t)y * n + x) * 4];
+            o[0] = 249, o[1] = 188, o[2] = 27, o[3] = (uint8_t)(a < 0 ? 0 : a > 255 ? 255 : a + 0.5f);
+        }
+    g_glow_tex = vk_imgui_texture_rgba(px.data(), n, n);
+}
+// The picture in the z x z box at p, its ink as large as Reluxe's there (its icon keeps a margin of 100 of its 1024
+// pixels, ours of 47)
+static void hero_draw(ImDrawList *dl, ImVec2 p, float z) {
+    float in = z * (1 - 824 / 929.0f) * 0.5f;
+    if (g_hero_tex) dl->AddImage((ImTextureID)g_hero_tex, ImVec2(p.x + in, p.y + in), ImVec2(p.x + z - in, p.y + z - in));
+}
+static void hero_free(void) {  // (after the backend's shutdown: all of them)
+    vk_imgui_texture_free_all();
+    g_hero_tex = g_glow_tex = 0, g_hero_px = 0;
+}
+// The window behind it all: flat, and a faint warm light where the picture is (r 0: none)
+static void clean_backdrop(ImDrawList *dl, ImVec2 ds, ImVec2 at, float r) {
+    ImVec2 o = ImGui::GetMainViewport()->Pos;
+    dl->AddRectFilled(o, ImVec2(o.x + ds.x, o.y + ds.y), clean::u32(clean::bg));
+    if (g_glow_tex && r > 0)
+        dl->AddImage((ImTextureID)g_glow_tex, ImVec2(at.x - r, at.y - r), ImVec2(at.x + r, at.y + r), ImVec2(0, 0),
+                     ImVec2(1, 1), IM_COL32(255, 255, 255, 255));
+}
+// 3DNewWorld's icon and name, at the top left
+static void brand(ImDrawList *dl, ImVec2 p, float s) {
+    float z = 30 * s, fs = 17 * s;
+    hero_draw(dl, p, z);
+    ImVec2 tz = clean::measure(clean::f_bold, fs, "3DNewWorld");
+    clean::draw_text(dl, clean::f_bold, fs, ImVec2(p.x + z + 10 * s, p.y + (z - tz.y) * 0.5f), clean::u32(clean::text), "3DNewWorld");
+}
+// Setup's steps along the top: the game files, setting up, playing (at: the one now)
+static void stepper(ImDrawList *dl, float cx, float y, int at, float s) {
+    static const char *const names[] = {"Game files", "Set up", "Play"};
+    float fs = 14 * s, dz = 22 * s, gap = 16 * s, pad = 7 * s, iw[3], w = pad * 2 + gap * 2 + 8 * s;
+    for (int i = 0; i < 3; i++) iw[i] = dz + 12 * s + clean::measure(clean::f_semibold, fs, names[i]).x, w += iw[i];
+    ImVec2 a(cx - w * 0.5f, y), b(cx + w * 0.5f, y + dz + pad * 2);
+    float r = (b.y - a.y) * 0.5f;
+    dl->AddRectFilled(a, b, clean::u32(clean::surface), r);
+    dl->AddRect(a, b, clean::u32(clean::border), r, 0, fmaxf(1.0f, s));
+    float x = a.x + pad;
+    for (int i = 0; i < 3; i++) {
+        bool on = i == at, done = i < at;
+        if (on) dl->AddRectFilled(ImVec2(x - 3 * s, a.y + 3 * s), ImVec2(x + iw[i] + 10 * s, b.y - 3 * s), clean::u32(clean::surface_hi), r - 3 * s);
+        ImVec2 c(x + dz * 0.5f + 1 * s, (a.y + b.y) * 0.5f);
+        dl->AddCircleFilled(c, dz * 0.5f, clean::u32(on ? clean::accent : done ? clean::good : clean::border), 24);
+        if (done) clean::icon(dl, clean::I_CHECK, c, dz * 0.85f, IM_COL32(255, 255, 255, 255));
+        else {
+            char n[4];
+            snprintf(n, sizeof n, "%d", i + 1);
+            ImVec2 nz = clean::measure(clean::f_semibold, fs * 0.9f, n);
+            clean::draw_text(dl, clean::f_semibold, fs * 0.9f, ImVec2(c.x - nz.x * 0.5f, c.y - nz.y * 0.5f),
+                        clean::u32(on ? clean::text : clean::text_dim), n);
+        }
+        ImVec2 tz = clean::measure(clean::f_semibold, fs, names[i]);
+        clean::draw_text(dl, clean::f_semibold, fs, ImVec2(x + dz + 10 * s, c.y - tz.y * 0.5f),
+                    clean::u32(on ? clean::text : clean::text_dim), names[i]);
+        x += iw[i] + gap;
+    }
+}
+// A row of the game-files page: a card with an icon, a name and a line under it (ok: a green check before the line,
+// which is then in the text's color), and a button on the right. Returns true when the button is pressed.
+static bool file_row(const char *id, clean::Icon ic, const char *name, const std::string &line, bool ok, const char *btn,
+                     ImVec2 a, float w, float s, bool enabled, bool focus, clean::Kind kind = clean::SECONDARY) {
+    float h = 68 * s, bw = 120 * s, bh = 38 * s;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 b(a.x + w, a.y + h);
+    clean::card(dl, a, b, s);
+    float iz = 24 * s, tx = a.x + 20 * s + iz + 16 * s;
+    clean::icon(dl, ic, ImVec2(a.x + 20 * s + iz * 0.5f, a.y + h * 0.5f), iz, clean::u32(clean::text_dim));
+    clean::draw_text(dl, clean::f_semibold, 15 * s, ImVec2(tx, a.y + 14 * s), clean::u32(clean::text), name);
+    float lx = tx, lw = b.x - 20 * s - bw - 16 * s - tx;
+    if (ok) clean::icon(dl, clean::I_CHECK, ImVec2(lx + 7 * s, a.y + 44 * s), 15 * s, clean::u32(clean::good)), lx += 20 * s, lw -= 20 * s;
+    std::string l = clean::fit(clean::f_regular, 13 * s, line, lw);
+    clean::draw_text(dl, clean::f_regular, 13 * s, ImVec2(lx, a.y + 36 * s), clean::u32(ok ? clean::text : clean::text_dim), l.c_str());
+    if (!btn || !*btn) return false;
+    if (focus) ImGui::SetKeyboardFocusHere();
+    return clean::button(id, btn, ImVec2(b.x - 20 * s - bw, a.y + (h - bh) * 0.5f), ImVec2(bw, bh), kind, s, clean::I_NONE, enabled);
+}
+// What setup said last: a failure in a card with a red edge (the headline, what to do next), else a line with a check.
+// Returns the y under it.
+static float job_card(ImDrawList *dl, ImVec2 a, float w, float s, const std::string &job, const std::string &hint, bool failed) {
+    if (!failed) {
+        clean::icon(dl, clean::I_CHECK, ImVec2(a.x + 9 * s, a.y + 10 * s), 16 * s, clean::u32(clean::good));
+        clean::draw_text(dl, clean::f_semibold, 14 * s, ImVec2(a.x + 26 * s, a.y + 1 * s), clean::u32(clean::text), job.c_str());
+        return a.y + 30 * s;
+    }
+    float in = 18 * s, tx = a.x + in + 30 * s, tw = a.x + w - in - tx;
+    ImVec2 hz = clean::measure(clean::f_regular, 13.5f * s, hint.c_str(), tw);
+    float h = in + 15 * s * 1.3f + (hint.empty() ? 0 : 6 * s + hz.y) + in;
+    ImVec2 b(a.x + w, a.y + h);
+    clean::card(dl, a, b, s, ImVec4(clean::bad.x * 0.16f + clean::surface.x * 0.84f, clean::bad.y * 0.16f + clean::surface.y * 0.84f,
+                                    clean::bad.z * 0.16f + clean::surface.z * 0.84f, 1), clean::mix(clean::border, clean::bad, 0.55f));
+    clean::icon(dl, clean::I_WARN, ImVec2(a.x + in + 10 * s, a.y + in + 9 * s), 20 * s, clean::u32(clean::bad));
+    clean::draw_text(dl, clean::f_semibold, 15 * s, ImVec2(tx, a.y + in), clean::u32(clean::text), job.c_str(), tw);
+    if (!hint.empty())
+        clean::draw_text(dl, clean::f_regular, 13.5f * s, ImVec2(tx, a.y + in + 15 * s * 1.3f + 6 * s), clean::u32(clean::text_dim), hint.c_str(), tw);
+    return b.y + 14 * s;
 }
 
 // The window's frame pace on the start screen: one frame per refresh of its display (the swapchain presents without
@@ -1696,11 +1681,11 @@ static void start_screen_pace(SDL_Window *win) {
 }
 
 // Without the start screen (Android, for now: runtime/main.c) the game waits for the shader pre-load all the same: the
-// start screen's "Loading shaders" panel alone, over the title pictures, until it's done; then the window is the
+// start screen's "Loading shaders" panel alone, over its backdrop, until it's done; then the window is the
 // game's. Before it, the game started beside the pre-load and drew nothing whose shaders weren't built yet - on a
 // phone for minutes: a black world, silhouettes (GitHub issue #12). Returns at once when there is nothing to wait for.
 // LARECOMP_SHADER_WAIT=1 makes other platforms' test runs that boot straight in (LARECOMP_NO_LAUNCHER) take it too;
-// LARECOMP_SHADER_WAIT_SHOT=<png> saves a frame (once the pictures are up) and goes on; LARECOMP_SHADER_WAIT_HOLD=<s>
+// LARECOMP_SHADER_WAIT_SHOT=<png> saves a frame (its 30th) and goes on; LARECOMP_SHADER_WAIT_HOLD=<s>
 // keeps the screen up at least that long.
 extern "C" void launcher_wait_shaders(const char *root) {
     g_root = root;
@@ -1720,7 +1705,8 @@ extern "C" void launcher_wait_shaders(const char *root) {
     theme::apply(ImGui::GetStyle());
     ImGui_ImplSDL3_InitForVulkan(win);
     vk_imgui_backend_init();
-    load_background();
+    glow_load();
+    long frame = 0;
     const char *shot = getenv("LARECOMP_SHADER_WAIT_SHOT");
     uint64_t hold = getenv("LARECOMP_SHADER_WAIT_HOLD") ? (uint64_t)(atof(getenv("LARECOMP_SHADER_WAIT_HOLD")) * 1e9) : 0;
     while (vk_preload_progress(&done, &total) || plat_now_ns() - t0 < hold) {
@@ -1736,19 +1722,21 @@ extern "C" void launcher_wait_shaders(const char *root) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         ImVec2 ds = io.DisplaySize;
-        io.FontGlobalScale = ds.y / 720.0f * 0.5f;
-        bg_update();
-        backdrop_draw(ImGui::GetBackgroundDrawList(), ImVec2(0, 0), ds);  // (the title pictures, or the backdrop)
+        float s = layout_scale(ds);
+        io.FontGlobalScale = s * 15 / 48;
+        hero_load((int)(30 * s));
+        clean_backdrop(ImGui::GetBackgroundDrawList(), ds, ImVec2(ds.x * 0.5f, ds.y * 0.5f), 285 * s);
+        brand(ImGui::GetBackgroundDrawList(), ImVec2(28 * s, 21 * s), s);
         shaders_panel(ds, done, total);
         ImGui::Render();
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
-        bool save = shot && g_art.t0 && SDL_GetTicksNS() / 1e9 - g_art.t0 > 1.5;  // (the pictures faded in)
+        bool save = shot && ++frame == 30;
         vk_frame_end(save ? shot : NULL);
         if (save) shot = NULL;
     }
     fprintf(stderr, "[launcher] shader pre-load done after %.1f s: the game starts\n", (plat_now_ns() - t0) / 1e9);
     vk_imgui_backend_shutdown();
-    bg_release();
+    hero_free();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
@@ -1779,14 +1767,15 @@ extern "C" void launcher_run(const char *root) {
     start_screen_fonts();
     g_game_fonts = game_fonts_load(io.Fonts, (g_root + "/romfs").c_str());  // (last: it builds the atlas)
     g_used_pad = SDL_HasGamepad();
-    ImGuiStyle &st = ImGui::GetStyle();
-    theme::apply(st);  // (theme.h: 3D World's look - popups, their dimming, the widgets in them)
-    st.WindowRounding = 30;
+    theme::apply(ImGui::GetStyle());
+    static ImGuiStyle style_base;  // (clean::apply over it, per frame: its sizes go by the window)
+    style_base = ImGui::GetStyle();
     ImGui_ImplSDL3_InitForVulkan(win);
     vk_imgui_backend_init();
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
     launcher_pad_open_all();
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    glow_load();
 
     update_cleanup();               // (an update's old program files: runtime/update.c)
     // a newer release: the UPDATE item (not in screenshot tests, unless they pretend an older version)
@@ -1797,11 +1786,9 @@ extern "C" void launcher_run(const char *root) {
         fprintf(stderr, "[launcher] removed the old game data image (romfs.bin)\n");
     bool was_package = remove_package_setup();
     std::string incomplete, status = check_game_files(g_root, &incomplete);
-    if (status.empty()) {
-        load_background();
-        if (!launcher_test_run()) rt_note_copy();  // (a test run isn't one of the player's copies)
-    }
-    Page page = status.empty() ? MAIN : SETUP;
+    if (status.empty() && !launcher_test_run()) rt_note_copy();  // (a test run isn't one of the player's copies)
+    g_fade_t0 = g_close_t0 = -1;
+    Page page = MAIN, settings_from = SETTINGS;  // (settings_from: the button that opened Settings)
     if (was_package && !status.empty())
         set_job("Game packages can't be used anymore", true, "3DNewWorld takes the game's extracted exefs and romfs "
                 "folders now: choose the folder that holds them, then Set up. Your saves and settings stay.");
@@ -1822,7 +1809,7 @@ extern "C" void launcher_run(const char *root) {
         if (pg && (!strncmp(pg + 1, "settings", 8) || !strcmp(pg + 1, "askdelete") || !strncmp(pg + 1, "askimport", 9) ||
                    !strncmp(pg + 1, "import", 6)))
             page = SETTINGS, menu_tabs_focus(true);
-        if (pg && !strcmp(pg + 1, "setup")) page = SETUP;
+        if (pg && (!strcmp(pg + 1, "setup") || !strcmp(pg + 1, "extracting"))) page = SETUP;
         if (const char *p = getenv("LARECOMP_LAUNCHER_PICK")) g_src = p;  // (as if chosen)
         if (pg && !strncmp(pg + 1, "fail", 4)) page = SETUP, set_failure(atoi(pg + 5));  // (the failure messages)
         if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':') g_tab_request_ext = atoi(pg + 10);  // settings:<tab>
@@ -1840,6 +1827,7 @@ extern "C" void launcher_run(const char *root) {
     // (test: PLAY at once - in the first frame, so it waits for the shader pre-load as PLAY does; --play, runtime/main.c:
     // so too, the first time only - a "Quit to Start Screen" lands on the start screen as it is)
     bool autoplay = (ap || (g_cli_play && !runs)) && status.empty() && !(runs && ap && !strcmp(ap, "once"));
+    g_fade_instant = autoplay || shot_at;  // (straight into the game: no fading)
     runs++;
     // an update (game files there, the game code not built for this version) or an earlier copy found: set up by itself
     bool auto_setup = !cut_short && ((check_copied_files(g_root).empty() && !status.empty() && status != FILES_INCOMPLETE) ||
@@ -1865,7 +1853,6 @@ extern "C" void launcher_run(const char *root) {
         bool ok = rt_remove_game_files(g_root.c_str());
         status = check_game_files(g_root);
         fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
-        if (!status.empty()) { bg_close(); page = SETUP; }
     }
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
@@ -1873,7 +1860,7 @@ extern "C" void launcher_run(const char *root) {
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
-            if (!status.empty()) { bg_close(); bind_capture_cancel(); settings_save(); page = SETUP; }
+            if (!status.empty()) { bind_capture_cancel(); settings_save(); page = MAIN; }
         }
         SDL_Event e;
         input_gamecube_update();  // (the GameCube layout for a GameCube controller here too: its Controls page)
@@ -1886,15 +1873,31 @@ extern "C" void launcher_run(const char *root) {
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
             else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_used_pad = true;
             if (e.type == SDL_EVENT_QUIT) exit(0);
+            // a folder or .nup file dropped on the window while the game files aren't set up: chosen as if picked, the Game
+            // files page opened to set them up
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+                if (status.empty()) fprintf(stderr, "[launcher] dropped on the window (the game files are set up): %s\n", e.drop.data);
+                else if (use_typed_source(e.drop.data, "dropped on the window") && page != SETUP) {
+                    bind_capture_cancel();
+                    settings_save();
+                    page = SETUP;
+                }
+            }
         }
-        // extraction finished: re-check, load the background
+        // extraction finished: re-check
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
         pthread_mutex_unlock(&g_lock);
         static bool was_busy;
         if (was_busy && !busy) {
-            status = check_game_files(g_root);
-            if (status.empty()) { load_background(); page = MAIN; }
+            status = check_game_files(g_root, &incomplete);
+            if (status.empty()) page = MAIN;
+            if (status.empty() && !g_game_fonts.from_game) {  // (set up just now: Settings in the game's lettering too)
+                io.Fonts->Clear();
+                start_screen_fonts();
+                g_game_fonts = game_fonts_load(io.Fonts, (g_root + "/romfs").c_str());
+                ImGui_ImplVulkan_CreateFontsTexture();  // (the old one's GPU work waited for, then freed)
+            }
         }
         was_busy = busy;
 
@@ -1950,24 +1953,33 @@ extern "C" void launcher_run(const char *root) {
                 for (int i = 0; i < ntk; i++)
                     if (tk[i].at == tframe) {
                         if (tk[i].sc) key_ev(tk[i].sc, true), held_sc = tk[i].sc;
-                        else io.AddKeyEvent(tk[i].k, true), held = tk[i].k;
+                        else ImGui::SetNavCursorVisible(true), io.AddKeyEvent(tk[i].k, true), held = tk[i].k;  // (as a pad's: launcher_pad_event)
                     }
                 if (ntk > 0) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
             }
+            ImGui::GetStyle() = style_base;
+            clean::apply(ImGui::GetStyle(), layout_scale(io.DisplaySize));
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
-            float s = ds.y / 720.0f;  // layout scale (fonts are built for ~2x)
-            ImGui::GetIO().FontGlobalScale = s * 0.5f;
-            ImDrawList *bg = ImGui::GetBackgroundDrawList();
-            bg_update();
-            backdrop_draw(bg, ImVec2(0, 0), ds);  // (the title pictures, or the sky-blue backdrop)
+            float s = layout_scale(ds);  // layout scale: 1 at 1280 x 720
+            // (Inter, built at 48 px: read at 15)
+            io.FontGlobalScale = s * (15.0f / 48.0f);
+            clean::use(g_fonts);
+            if (page != MAIN) clean_backdrop(ImGui::GetBackgroundDrawList(), ds, ImVec2(0, 0), 0);
+            float open = fade_open();
+            if (open < 1) ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(0, 0, 0, (int)(255 * (1 - open))));
+            bool closing = g_close_t0 >= 0;
 
             ImGui::SetNextWindowPos(ImVec2(0, 0));
             ImGui::SetNextWindowSize(ds);
             ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
             ImGui::Begin("##launcher", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+            ImGui::PopStyleVar();
+            bool inter = clean::f_regular != NULL;
+            if (inter) ImGui::PushFont(clean::f_regular);
             ImGui::SetScrollX(0);  // (the start screen never scrolls: a stray nav move mustn't shift it)
             ImGui::SetScrollY(0);
             // typing in a text field / the on-screen keyboard (osk.h): B / Esc are for it, not "back" (from the frame
@@ -1980,140 +1992,120 @@ extern "C" void launcher_run(const char *root) {
             int upd_s = update_state(&upd, &upd_f, NULL, 0);
             bool updating = upd_s == UPD_DOWNLOADING || upd_s == UPD_INSTALLING || upd_s == UPD_DONE;
             if (page == MAIN) {
-                // the menu on a card like the game's pause menu (theme.h w3d): 3DNewWorld in its navy header, a
-                // pill per item (Play first; Choose a Save, Set Up Game Files and Update when there's reason; then
-                // Settings, Discord, Buy Me a Coffee, Quit), the game files' state under them; along the bottom, the
-                // game's controls bar: the version, and how to choose
-                float k = ds.y / 1080.0f, fs = 41 * k, sfs = 30 * k;
-                ImFont *sf = font_at(sfs);
-                ImVec2 wp = ImGui::GetWindowPos();
+                // (an update installing: the panel in front has the input; fading out into a game: nothing more to choose)
+                ImGui::BeginDisabled(updating || closing || wait_shaders);
+                ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
                 ImDrawList *dl = ImGui::GetWindowDrawList();
-                bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);
-                bool setup_item = !status.empty() || busy;
-                RecompSavesStatus sync;  // (save sync, when on: a line under the game files' state; Choose a Save
-                recomp_saves_status(&sync);  // when this device and another both changed the save)
-                bool sync_item = sync.phase == RECOMP_SAVES_CONFLICT;
-                int n = 5 + upd_item + setup_item + sync_item;
-                float bar_h = 76 * k, hh = 118 * k, ph = 72 * k, gap = 18 * k, pad = 50 * k;
-                float cw = fminf(540 * k, ds.x - 80 * k), cx = fminf(92 * k, (ds.x - cw) * 0.5f), pw = cw - 2 * pad;
-                std::string st1 = status.empty() ? "Game files ready" : busy ? "Setting up the game files..." : status;
-                std::string st2s = "Nintendo Switch  \xc2\xb7  v" + std::string(game_files_version());
-                const char *st2 = status.empty() ? st2s.c_str() : "Set up the game files to play.";
-                float tick = status.empty() ? sfs * 1.15f : 0;  // (the drawn check mark before "ready")
-                float st1_h = sf->CalcTextSizeA(sfs, FLT_MAX, pw - tick, st1.c_str()).y;
-                float st2_h = sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st2).y;
-                std::string st3 = sync.phase != RECOMP_SAVES_OFF ? std::string("Save sync: ") + savesync_word(&sync) : "";
-                float st3_h = st3.empty() ? 0 : 8 * k + sf->CalcTextSizeA(sfs * 0.9f, FLT_MAX, pw, st3.c_str()).y;
-                float st_h = st1_h + 8 * k + st2_h + st3_h;
-                float ch = hh + 46 * k + n * ph + (n - 1) * gap + 34 * k + st_h + 40 * k;
-                {   // (every optional item at once: the pills and the gaps between them close up so that the card
-                    // still ends above the controls bar)
-                    float room = ds.y - bar_h - 2 * 24 * k, pills = n * ph + (n - 1) * gap;
-                    if (ch > room) {
-                        float f = fmaxf(0.8f, 1 - (ch - room) / pills);
-                        ch -= pills * (1 - f), ph *= f, gap *= f;
+                static bool focused_once;
+                bool to_game = !focused_once || g_sync_closed || g_refocus == SETUP;
+                focused_once = true, g_sync_closed = false;
+                bool ready = status.empty();
+                // (the game files there, only the game code to build for this version)
+                bool has_files = !ready && status != FILES_INCOMPLETE && check_copied_files(g_root).empty();
+                hero_load((int)(168 * s));
+
+                // the top bar: 3DNewWorld's icon and name; on the right a newer release, Discord, Buy Me a Coffee, Settings
+                // and Quit (round buttons, their names under them as the cursor comes)
+                brand(dl, ImVec2(28 * s, 21 * s), s);
+                float bz = 36 * s, by = 18 * s, bx = ds.x - 28 * s - bz;
+                bool quit = clean::icon_button("quit", clean::I_CLOSE, ImVec2(bx, by), bz, s, "Quit");
+                bx -= bz + 10 * s;
+                if (g_refocus == SETTINGS) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from Settings: on it)
+                bool settings = clean::icon_button("settings", clean::I_GEAR, ImVec2(bx, by), bz, s, "Settings");
+                bx -= bz + 10 * s;
+                bool coffee = clean::icon_button("coffee", clean::I_HEART, ImVec2(bx, by), bz, s, "Buy Me a Coffee");
+                bool discord = false;
+                if (*DISCORD_INVITE) bx -= bz + 10 * s, discord = clean::icon_button("discord", clean::I_CHAT, ImVec2(bx, by), bz, s, "Discord");
+                bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);  // (a newer release: issue #36)
+                if (upd_item) {
+                    std::string l = std::string("Update to ") + (upd.tag[0] == 'v' ? upd.tag + 1 : upd.tag);
+                    float w = clean::measure(clean::f_semibold, 14 * s, l.c_str()).x + 54 * s;
+                    bx -= w + 14 * s;
+                    if (clean::button("update", l.c_str(), ImVec2(bx, by), ImVec2(w, bz), clean::SECONDARY, s, clean::I_DOWNLOAD, true, 14 * s) ||
+                        g_update_test)
+                        ImGui::OpenPopup("##update"), g_update_test = false;
+                }
+
+                // the middle: the picture, the game's name, what's next, and the button for it
+                std::string sub, btn;
+                clean::Icon bic = clean::I_PLAY;
+                if (busy) sub = "Setting up the game...", btn = "Show progress", bic = clean::I_NONE;
+                else if (ready) sub = std::string("Recompiled from your own copy (Nintendo Switch, version ") + game_files_version() + ").", btn = "Play";
+                else if (status == FILES_INCOMPLETE)
+                    sub = "Some of the game's files are missing from 3DNewWorld's copy: choose your game files again.", btn = "Set up", bic = clean::I_DOWNLOAD;
+                else if (has_files)
+                    sub = "This version of 3DNewWorld builds the game code again from your game files, once. Your saves stay.",
+                    btn = "Update the game", bic = clean::I_DOWNLOAD;
+                else
+                    sub = "3DNewWorld turns your own copy of " + std::string(GAME_NAME) + " into a PC game. Setting it "
+                          "up takes a few minutes, once.", btn = "Set up", bic = clean::I_DOWNLOAD;
+                float hz = 168 * s, hs = 30 * s, ss = 15 * s, bw = 240 * s, bh = 52 * s, wrap = fminf(540 * s, ds.x - 96 * s);
+                ImVec2 subz = clean::measure(clean::f_regular, ss, sub.c_str(), wrap);
+                bool can_online = ready && !busy;
+                float total = hz + 30 * s + hs * 1.25f + 10 * s + subz.y + 30 * s + bh + 14 * s + 30 * s + (can_online ? 56 * s : 0);
+                float top = 70 * s, bottom = ds.y - 44 * s, cx = ds.x * 0.5f;
+                float y = top + fmaxf(0, (bottom - top - total) * 0.5f);
+                clean_backdrop(ImGui::GetBackgroundDrawList(), ds, ImVec2(cx, y + hz * 0.5f), hz * 1.7f);
+                hero_draw(dl, ImVec2(cx - hz * 0.5f, y), hz);
+                y += hz + 30 * s;
+                clean::text_centered(dl, clean::f_bold, hs, cx, y, clean::u32(clean::text), GAME_NAME);
+                y += hs * 1.25f + 10 * s;
+                clean::text_centered(dl, clean::f_regular, ss, cx, y, clean::u32(clean::text_dim), sub.c_str(), wrap);
+                y += subz.y + 30 * s;
+                if (to_game) ImGui::SetKeyboardFocusHere();
+                if (to_game && g_refocus == SETUP) g_refocus = MAIN;
+                bool go = clean::button("main", btn.c_str(), ImVec2(cx - bw * 0.5f, y), ImVec2(bw, bh), clean::PRIMARY, s, bic, true, 17 * s);
+                y += bh + 12 * s;
+                if (can_online) {
+                    if (g_refocus == ONLINE) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from it)
+                    if (clean::button("online", "Online co-op", ImVec2(cx - bw * 0.5f, y), ImVec2(bw, 44 * s), clean::SECONDARY, s, clean::I_PEOPLE, true, 15 * s))
+                        page = SETTINGS, settings_from = ONLINE, g_tab_request_ext = 12;  // (its Online tab: rooms are made in the game)
+                    y += 56 * s;
+                }
+                bool files = false;
+                if (ready && !busy) {  // (3DNewWorld's copy of the game files: how much room, Delete)
+                    const char *l = "Game files";
+                    float w = clean::measure(clean::f_semibold, 13.5f * s, l).x + 48 * s;
+                    files = clean::button("files", l, ImVec2(cx - w * 0.5f, y), ImVec2(w, 30 * s), clean::GHOST, s, clean::I_FOLDER, true, 13.5f * s);
+                }
+                if (go && busy) page = SETUP;
+                else if (go) {
+                    if (ready) {  // the first time ever: how to reach our menu, then the game
+                        if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
+                        else play = true;
+                    } else if (has_files) {  // (its files are there: only the game code to build)
+                        g_src.clear(), g_busy = true, page = SETUP;
+                        pthread_t th;
+                        pthread_create(&th, NULL, extract_thread, NULL), pthread_detach(th);
+                    } else {
+                        g_src.clear(), g_job.clear(), g_job_hint.clear(), g_job_failed = false, page = SETUP;
+                        if (status == FILES_INCOMPLETE) set_failure(FAIL_MISSING, incomplete);
                     }
                 }
-                float cy = fmaxf(24 * k, (ds.y - bar_h - ch) * 0.5f);
-                ImVec2 ca(wp.x + cx, wp.y + cy), cb(ca.x + cw, ca.y + ch);
-                w3d::card(dl, ca, cb, hh, k);
-                {
-                    const char *t = "3DNewWorld";
-                    float tfs = 64 * k;
-                    ImFont *tf = font_at(tfs);
-                    ImVec2 ts = tf->CalcTextSizeA(tfs, FLT_MAX, 0, t);
-                    w3d::title_text(dl, tf, tfs, ImVec2(ca.x + (cw - ts.x) * 0.5f, ca.y + (hh - ts.y) * 0.5f - 2 * k), t, k);
-                }
-                float py = cy + hh + 46 * k;
-                auto next = [&]() { ImGui::SetCursorPos(ImVec2(cx + pad, py)); py += ph + gap; };
-                // (waiting for the shaders or an update: the panel in front has the input)
-                ImGui::BeginDisabled(wait_shaders || updating);
-                static bool ready_before, setup_focused;  // (the selection starts on Play, or on Set Up Game Files)
-                next();
-                if (status.empty() && !ready_before) ImGui::SetKeyboardFocusHere();
-                ready_before = status.empty();
-                if (pill_button("Play", pw, ph, fs, status.empty())) {
-                    if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");  // (first Play ever: how to reach
-                    else play = true;                                               //  our menu, then the game)
-                }
+                if (files) page = SETUP;
                 if (g_tip_test) ImGui::OpenPopup("##menutip"), g_tip_test = false;
                 if (menu_tip(s)) play = true;
-                if (sync_item) {  // (the question opens by itself the first time; the item opens it again)
-                    static bool asked;
-                    next();
-                    if (pill_button("Choose a Save", pw, ph, fs) || (!asked && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)))
-                        ImGui::OpenPopup("##savesync"), asked = true;
-                }
-                sync_popup(s);
-                if (setup_item) {  // (once set up, the game files are kept up in Settings > Prelaunch)
-                    next();
-                    if (!setup_focused || g_refocus == SETUP) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN, setup_focused = true;
-                    if (pill_button("Set Up Game Files", pw, ph, fs, !busy)) page = SETUP;
-                }
-                if (upd_item) {  // (a newer release: issue #36)
-                    next();
-                    std::string l = std::string("Update to ") + (upd.tag[0] == 'v' ? upd.tag + 1 : upd.tag);
-                    if (pill_button(l.c_str(), pw, ph, fs) || g_update_test) ImGui::OpenPopup("##update"), g_update_test = false;
-                }
-                {   // (an install that failed: the dialog again, saying so)
-                    static int was = UPD_IDLE;
-                    if (upd_s == UPD_FAILED && (was == UPD_DOWNLOADING || was == UPD_INSTALLING)) ImGui::OpenPopup("##update");
-                    was = upd_s;
-                }
-                update_popup(s);
-                next();
-                if (g_refocus == SETTINGS) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from Settings: it stays selected)
-                if (pill_button("Settings", pw, ph, fs)) {
+                if (settings) {
                     static bool opened;
                     menu_tabs_focus(!opened);  // (first time this session: Prelaunch; later: the selected tab)
                     opened = true;
-                    page = SETTINGS;
-                }
-                next();
-                if (pill_button("Discord", pw, ph, fs)) {  // (the project's server, as the README links it: chat and news)
+                    page = SETTINGS, settings_from = SETTINGS;
+                } else if (discord) {  // (the project's server, as the README links it: chat and news)
                     fprintf(stderr, "[launcher] opening the Discord invite\n");
                     SDL_OpenURL(DISCORD_INVITE);
-                }
-                next();
-                if (pill_button("Buy Me a Coffee", pw, ph, fs)) {  // (supporting the project, as the README's badge links it)
+                } else if (coffee) {  // (supporting the project, as the README's badge links it)
                     fprintf(stderr, "[launcher] opening Buy Me a Coffee\n");
                     SDL_OpenURL(SUPPORT_URL);
+                } else if (quit) exit(0);
+                {   // (an install that failed: the dialog again, saying so)
+                    static int was_upd = UPD_IDLE;
+                    if (upd_s == UPD_FAILED && (was_upd == UPD_DOWNLOADING || was_upd == UPD_INSTALLING)) ImGui::OpenPopup("##update");
+                    was_upd = upd_s;
                 }
-                next();
-                if (pill_button("Quit", pw, ph, fs)) exit(0);
+                update_popup(s);
+                sync_popup(true);  // (save sync: both saves changed - which to keep)
+                ImGui::PopStyleVar();
                 ImGui::EndDisabled();
-
-                // the game files' state, under the buttons
-                float sx = ca.x + pad, sy = wp.y + py - gap + 34 * k;
-                if (status.empty()) {  // (a drawn check mark: the font has no ✓)
-                    float u = sfs;
-                    ImVec2 p(sx, sy + u * 0.08f);
-                    dl->AddLine(ImVec2(p.x + u * 0.1f, p.y + u * 0.55f), ImVec2(p.x + u * 0.38f, p.y + u * 0.82f), w3d::green, u * 0.14f);
-                    dl->AddLine(ImVec2(p.x + u * 0.38f, p.y + u * 0.82f), ImVec2(p.x + u * 0.9f, p.y + u * 0.22f), w3d::green, u * 0.14f);
-                }
-                dl->AddText(sf, sfs, ImVec2(sx + tick, sy), status.empty() ? w3d::green : w3d::warn, st1.c_str(), NULL, pw - tick);
-                dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k), w3d::gray, st2, NULL, pw);
-                if (!st3.empty()) {
-                    bool trouble = sync_item || sync.phase == RECOMP_SAVES_OFFLINE || sync.phase == RECOMP_SAVES_FAILED;
-                    dl->AddText(sf, sfs * 0.9f, ImVec2(sx, sy + st1_h + 8 * k + st2_h + 8 * k), trouble ? w3d::warn : w3d::gray,
-                                st3.c_str(), NULL, pw);
-                }
-
-                // the controls bar: 3DNewWorld and its version at the left, the confirm button at the right
-                float by = wp.y + ds.y - bar_h, bmid = by + bar_h * 0.5f;
-                dl->AddRectFilled(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, wp.y + ds.y), IM_COL32(8, 30, 58, 178));
-                dl->AddLine(ImVec2(wp.x, by), ImVec2(wp.x + ds.x, by), IM_COL32(255, 255, 255, 40), 1.5f * k);
-                const char *name = "3DNewWorld";
-                std::string ver = tag_label(LARECOMP_VERSION);
-                ImVec2 ns = sf->CalcTextSizeA(sfs, FLT_MAX, 0, name);
-                dl->AddText(sf, sfs, ImVec2(wp.x + 44 * k, bmid - ns.y * 0.5f), w3d::white, name);
-                dl->AddText(sf, sfs * 0.9f, ImVec2(wp.x + 44 * k + ns.x + 18 * k, bmid - ns.y * 0.45f),
-                            IM_COL32(190, 210, 230, 255), ver.c_str());
-                prompt_draw(dl, wp.x + ds.x - 44 * k, bmid, "OK");
-                if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
-                    const char *b = strrchr(f, '/');
-                    dl->AddText(ImVec2(wp.x + 20 * k, wp.y + 16 * k), IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
-                }
             } else if (page == SETTINGS) {
                 // the in-game menu (runtime/ui/menu.mm), the whole window in its look (menu_look.h); B / Esc or Close back here
                 // (Build for Android running: everything waits under its progress panel, as the setup's does)
@@ -2138,75 +2130,106 @@ extern "C" void launcher_run(const char *root) {
                 if (back) {
                     bind_capture_cancel();
                     settings_save();
-                    page = MAIN, g_refocus = SETTINGS;
+                    page = MAIN, g_refocus = settings_from;
                 }
             } else {
-                // SETUP: the game files, in Settings' look (menu_look.h; option rows: runtime/ui/option_rows.h) - choose the
-                // folder with the game files, set up; once set up, delete. Each row's explanation on the right. Back (B / Esc
-                // too) closes it, not while setting up.
-                float sc = ds.y / 1080.0f;
-                menu_page_begin(ds, "Game Files", launcher_icons(), g_game_fonts);
-                bool back = false;
-
+                // SETUP: the game files (clean_ui.h's look, as Longshot's "Your game files"). Until they're set up: where
+                // they are - a folder, a .nup package or a typed path - and Set up; set up: the room they take and
+                // Delete. Setting up: the progress in front (progress_panel, below).
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                hero_load((int)(30 * s));
                 pthread_mutex_lock(&g_lock);
                 std::string src = g_src, job = g_job, job_hint = g_job_hint;
                 bool failed = g_job_failed;
                 pthread_mutex_unlock(&g_lock);
-                bool ready = status.empty() && !busy;  // (set up: the window offers to delete them)
+                bool ready = status.empty() && !busy;  // (set up: the page offers to delete them)
                 static double files_gb = -1;
-                // (the path is in the explanation, and choosing again opens the picker again)
-                std::string src_v = src.empty() ? "Choose..." : "Selected";
-                std::string src_d = "The folder with your own game folders (exefs/romfs) of Super Mario 3D World + Bowser's "
-                                    "Fury for Nintendo Switch: version 1.0.0 (the cartridge's) or 1.2.2 (updated). The game isn't "
-                                    "included with 3DNewWorld.";
-                if (!src.empty()) src_d += "\n\nChosen: " + src;
-                // the step that's running / its result, under the rows and in the Set up row's explanation
-                const std::string &job_line = job;
-                std::string ex_d = "Copies the game files 3DNewWorld needs and recompiles the game from them. This only "
-                                   "needs to be done once and may take a while. Your own files aren't changed.";
-                if (src.empty() && !g_earlier.empty())
-                    ex_d = "Uses the game files of your earlier copy of 3DNewWorld, in " + g_earlier + " (that copy stays "
-                           "as it is), and brings over its saves and settings.";
-                else if (src.empty() && status == FILES_INCOMPLETE)
-                    ex_d = "Choose your game files folder above first: some of the game's files are missing from "
-                           "3DNewWorld's copy.";
-                else if (src.empty() && check_copied_files(g_root).empty())
-                    ex_d = "Recompiles the game for this version of 3DNewWorld. Your game files and saves stay as they are.";
-                if (!job.empty()) ex_d += "\n\n" + job + (job_hint.empty() ? "" : ".\n" + job_hint);
+                bool src_pkg = !src.empty() && !is_dir(src);  // (a package chosen, not a folder)
+                const std::string game = GAME_NAME " (Nintendo Switch, version 1.0.0 or 1.2.2)";
 
-                // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
-                static int seen_frame = -10, focus_first;  // (not drawn last frame: the window has just opened)
+                // the top bar: the icon and name, setup's steps (until set up), a close button (B / Esc too)
+                brand(dl, ImVec2(28 * s, 21 * s), s);
+                float bz = 36 * s;
+                bool back = clean::icon_button("close", clean::I_CLOSE, ImVec2(ds.x - 28 * s - bz, 18 * s), bz, s, "Back", !busy);
+                if (!ready) stepper(dl, ds.x * 0.5f, 17 * s, busy ? 1 : 0, s);
+
+                // the controller's cursor starts on the first button, a few frames while the page lays out
+                static int seen_frame = -10, focus_first;  // (not drawn last frame: the page has just opened)
                 if (seen_frame != ImGui::GetFrameCount() - 1) focus_first = 4;
                 seen_frame = ImGui::GetFrameCount();
-                auto first_row = [&] {
-                    if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
-                };
-                opt_begin("##files", sc);
+                bool focus = focus_first > 0;
+                if (focus) focus_first--;
+
+                float W = fminf(ds.x - 112 * s, 820 * s), x0 = (ds.x - W) * 0.5f, y = 92 * s;
+                float hs = 26 * s, is = 14.5f * s;
                 if (!ready) {
-                    opt_section("Your copy of the game");
-                    if (busy) opt_disable_next();
-                    if (opt_action("Game files folder", src_v.c_str(), src_d.c_str(), true))
-                        SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
-                    first_row();
-                    {   // (runtime/nup.h: one file holding the game, its updates and add-ons)
-                        static const SDL_DialogFileFilter nup_filter[] = {{".nup game file", "nup"}};
-                        if (busy) opt_disable_next();
-                        if (opt_action("Game file (.nup)", "", "Or a .nup file of the game: one file holding a dump "
-                                       "of it with its updates. 3DNewWorld unpacks the newest version in it that "
-                                       "it runs (1.2.2, else 1.0.0).", true))
-                            SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
+                    clean::draw_text(dl, clean::f_bold, hs, ImVec2(x0, y), clean::u32(clean::text), "Your game files");
+                    y += hs * 1.3f;
+                    std::string intro = "Choose your own copy of " + game + ": the folder with its exefs and romfs, or its "
+                                        ".nup package. 3DNewWorld reads it on this PC; the game isn't included with 3DNewWorld.";
+                    clean::draw_text(dl, clean::f_regular, is, ImVec2(x0, y), clean::u32(clean::text_dim), intro.c_str(), W);
+                    y += clean::measure(clean::f_regular, is, intro.c_str(), W).y + 22 * s;
+                    if (src.empty() && !g_earlier.empty()) {  // (an earlier copy of 3DNewWorld: Set up takes its files)
+                        file_row("earlier", clean::I_CHECK, "Your earlier copy of 3DNewWorld", "Set up uses its game files, "
+                                 "saves and settings (it stays as it is): " + g_earlier, true, "", ImVec2(x0, y), W, s, false, false, clean::GHOST);
+                        y += 68 * s + 10 * s;
                     }
-                    opt_section("Set up");
-                    if (busy) opt_disable_next();
-                    if (opt_toggle("Use all processor cores", &g_settings.setup_all_cores, true,
-                                   "Recompiles on every core of your processor, so setup finishes sooner.\n\nTurn it off "
-                                   "if setup fails, or your PC freezes or restarts during it: half the cores, slower but "
-                                   "easier on the processor."))
-                        settings_save();
-                    if (busy || (src.empty() && g_earlier.empty() &&
-                                 (!check_copied_files(g_root).empty() || status == FILES_INCOMPLETE)))
-                        opt_disable_next();
-                    if (opt_action("Set up game files", busy ? "Working..." : "", ex_d.c_str(), true)) {
+                    bool folder_on = !src.empty() && !src_pkg;
+                    if (file_row("folder", clean::I_FOLDER, "Game files folder",
+                                 folder_on ? src : std::string("The folder with the game's exefs and romfs folders (or either one)"),
+                                 folder_on, folder_on ? "Change" : "Choose", ImVec2(x0, y), W, s, !busy, focus)) {
+                        fprintf(stderr, "[launcher] the folder picker asked for\n");
+                        SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
+                    }
+                    y += 68 * s + 10 * s;
+                    static const SDL_DialogFileFilter nup_filter[] = {{"Switch game file (.nup)", "nup"}};
+                    if (file_row("package", clean::I_BOX, "Game package (.nup)", src_pkg ? src : std::string("Or your .nup "
+                                 "package of the game: the game files are unpacked from it"), src_pkg, src_pkg ? "Change" : "Choose",
+                                 ImVec2(x0, y), W, s, !busy, false)) {
+                        fprintf(stderr, "[launcher] the .nup file picker asked for\n");
+                        SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
+                    }
+                    y += 68 * s + 10 * s;
+                    {   // the path typed in instead (issue #4: a desktop where no picker opens; a Steam Deck in Game Mode,
+                        // with the on-screen keyboard), cleared once it's taken
+                        static char typed[1024];
+                        float h = 60 * s, lx = x0 + 20 * s;
+                        clean::card(dl, ImVec2(x0, y), ImVec2(x0 + W, y + h), s);
+                        ImVec2 lz = clean::measure(clean::f_semibold, 15 * s, "Or type its path");
+                        clean::draw_text(dl, clean::f_semibold, 15 * s, ImVec2(lx, y + (h - lz.y) * 0.5f), clean::u32(clean::text), "Or type its path");
+                        float fx = lx + lz.x + 24 * s, fh = 15 * s + 18 * s;
+                        ImGui::SetCursorScreenPos(ImVec2(fx, y + (h - fh) * 0.5f));
+                        ImGui::SetNextItemWidth(x0 + W - 20 * s - fx);
+                        if (busy) ImGui::BeginDisabled();
+                        if (ui_input_text("##typed", typed, sizeof typed, ImGuiInputTextFlags_EnterReturnsTrue,
+                                          "The folder or the .nup file, then Enter", "Game files path") &&
+                            use_typed_source(typed, "typed in"))
+                            typed[0] = 0;
+                        if (busy) ImGui::EndDisabled();
+                        y += h + 18 * s;
+                    }
+                    {   // all the processor's cores, or half
+                        bool all = g_settings.setup_all_cores;
+                        if (clean::toggle("cores", ImVec2(x0, y + 1 * s), &all, s, !busy)) g_settings.setup_all_cores = all, settings_save();
+                        float tx = x0 + 56 * s, tw = W - 56 * s;
+                        clean::draw_text(dl, clean::f_semibold, 14.5f * s, ImVec2(tx, y), clean::u32(clean::text), "Use all processor cores");
+                        const char *d = "Sets up sooner. Turn it off if setup fails, or your PC freezes or restarts during it: "
+                                        "half the cores, slower but easier on the processor.";
+                        clean::draw_text(dl, clean::f_regular, 13 * s, ImVec2(tx, y + 21 * s), clean::u32(clean::text_dim), d, tw);
+                        y += 21 * s + clean::measure(clean::f_regular, 13 * s, d, tw).y + 20 * s;
+                    }
+                    if (!job.empty() && !busy) y = job_card(dl, ImVec2(x0, y), W, s, job, job_hint, failed);
+                    // along the bottom: a hint, Back and Set up
+                    float fy = ds.y - 74 * s, bw = 140 * s, bh = 44 * s;
+                    bool can = !busy && !(src.empty() && g_earlier.empty() &&
+                                          (!check_copied_files(g_root).empty() || status == FILES_INCOMPLETE));
+                    clean::draw_text(dl, clean::f_regular, 13 * s, ImVec2(x0, fy + 13 * s), clean::u32(clean::text_faint),
+                                "Dropping the folder or the .nup file on this window works too.");
+                    if (clean::button("back", "Back", ImVec2(x0 + W - bw * 1.8f - 12 * s, fy), ImVec2(bw * 0.8f, bh), clean::SECONDARY, s,
+                                      clean::I_NONE, !busy))
+                        back = true;
+                    if (clean::button("setup", busy ? "Working..." : "Set up", ImVec2(x0 + W - bw, fy), ImVec2(bw, bh), clean::PRIMARY, s,
+                                      clean::I_DOWNLOAD, can)) {
                         pthread_mutex_lock(&g_lock);
                         g_busy = true;
                         pthread_mutex_unlock(&g_lock);
@@ -2216,48 +2239,57 @@ extern "C" void launcher_run(const char *root) {
                     }
                     files_gb = -1;  // (re-measured after a setup)
                 } else {
-                    // DELETE: frees 3DNewWorld's copy (runtime/paths.c removes only what the setup made, only inside
-                    // the data root). Saves, settings and the user's own files stay.
+                    // DELETE: frees 3DNewWorld's copy (runtime/paths.c removes only what the setup made, only inside the
+                    // data root). Saves, settings and the user's own files stay.
                     if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
-                    char gb[32];
-                    snprintf(gb, sizeof gb, "%.1f GB", files_gb);
-                    opt_section("Game files");
+                    char gb[64];
+                    snprintf(gb, sizeof gb, "%.1f GB on this PC", files_gb);
+                    clean::draw_text(dl, clean::f_bold, hs, ImVec2(x0, y), clean::u32(clean::text), "Game files");
+                    y += hs * 1.3f;
+                    const char *intro = "3DNewWorld's copy of the game files, and the game code built from them for this PC. "
+                                        "Your saves and settings are kept apart.";
+                    clean::draw_text(dl, clean::f_regular, is, ImVec2(x0, y), clean::u32(clean::text_dim), intro, W);
+                    y += clean::measure(clean::f_regular, is, intro, W).y + 22 * s;
                     if (!g_confirm_delete) {
-                        if (opt_action("Delete game files", gb, "Frees the space 3DNewWorld's copy of the game files takes. "
-                                       "Saves and settings are kept, and your own game files aren't touched: you can "
-                                       "set the game files up again from them.", true))
+                        if (file_row("delete", clean::I_FOLDER, "3DNewWorld's copy of the game files", gb, false, "Delete",
+                                     ImVec2(x0, y), W, s, true, focus, clean::DANGER))
                             g_confirm_delete = true;
-                        first_row();
+                        y += 68 * s + 14 * s;
                     } else {
-                        if (opt_action("Yes, delete them", gb, "Deletes the extracted game files now.", true)) {
-                            bool ok = rt_remove_game_files(g_root.c_str());
-                            status = check_game_files(g_root);
+                        float h = 96 * s, in = 20 * s, bw = 120 * s, bh = 38 * s;
+                        ImVec2 a(x0, y), b(x0 + W, y + h);
+                        clean::card(dl, a, b, s, clean::surface, clean::mix(clean::border, clean::bad, 0.6f));
+                        clean::icon(dl, clean::I_WARN, ImVec2(a.x + in + 11 * s, a.y + in + 10 * s), 22 * s, clean::u32(clean::bad));
+                        float tx = a.x + in + 36 * s, tw = b.x - in - bw * 2 - 22 * s - tx;
+                        clean::draw_text(dl, clean::f_semibold, 15 * s, ImVec2(tx, a.y + in), clean::u32(clean::text), "Delete the game files?");
+                        clean::draw_text(dl, clean::f_regular, 13 * s, ImVec2(tx, a.y + in + 22 * s), clean::u32(clean::text_dim),
+                                    "Saves and settings stay, and your own game files aren't touched: you can set the game up "
+                                    "again from them.", tw);
+                        if (clean::button("cancel", "Cancel", ImVec2(b.x - in - bw * 2 - 10 * s, a.y + (h - bh) * 0.5f), ImVec2(bw, bh),
+                                          clean::SECONDARY, s))
+                            g_confirm_delete = false;
+                        if (focus) ImGui::SetKeyboardFocusHere();
+                        if (clean::button("yes", "Delete", ImVec2(b.x - in - bw, a.y + (h - bh) * 0.5f), ImVec2(bw, bh), clean::DANGER_SOLID, s,
+                                          clean::I_TRASH)) {
+                            bool ok = delete_game_files();
+                            status = check_game_files(g_root, &incomplete);
                             if (ok) set_job("Game files deleted.");
                             else set_job("Couldn't delete the game files", true, "They aren't in 3DNewWorld's data folder, "
                                          "so they were left alone.");
-                            if (!status.empty()) bg_close();
                             g_confirm_delete = false, files_gb = -1;
                         }
-                        if (opt_action("Cancel", "", "Keeps the game files.", true)) g_confirm_delete = false;
+                        y += h + 14 * s;
                     }
+                    if (!job.empty()) y = job_card(dl, ImVec2(x0, y), W, s, job, job_hint, failed);
+                    float bw = 140 * s, bh = 44 * s;
+                    if (clean::button("done", "Done", ImVec2(x0 + W - bw, ds.y - 74 * s), ImVec2(bw, bh), clean::PRIMARY, s)) back = true;
                 }
-                if (!job_line.empty()) {  // the current step / result
-                    ImGui::Dummy(ImVec2(0, 14 * sc));
-                    ImGui::Indent(20 * look::k);
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(failed ? look::bad : busy ? look::warn : look::good, "%s", job_line.c_str());
-                    if (failed && !job_hint.empty())  // (what to do next)
-                        ImGui::TextColored(look::text, "%s", job_hint.c_str());
-                    ImGui::PopTextWrapPos();
-                }
-                opt_end();
                 if (g_confirm_delete && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
                                          ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                     g_confirm_delete = false;  // (B / Esc: back out of the question first)
                 else if (!busy && !typing && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
                                               ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                     back = true;
-                if (menu_page_end()) back = true;
                 if (back && !busy) {
                     settings_save();
                     g_confirm_delete = false;
@@ -2278,13 +2310,30 @@ extern "C" void launcher_run(const char *root) {
                     char line[200];
                     snprintf(line, sizeof line, "%s   %d%%", test_busy ? "Setting up the game files..." : job.c_str(),
                              (int)(f * 100));
-                    progress_panel(ds, sc, title, line, notes, recompiling || kind == SETUP_EARLIER ? 1 : 0, f);
+                    progress_panel(ds, s, title, line, notes, recompiling || kind == SETUP_EARLIER ? 1 : 0, f);
                 }
             }
 
+            // the version (lower right), and save sync when it's on (lower left) - on the main page
+            if (page == MAIN) {
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                float fs = 12.5f * s;
+                std::string ver = std::string("3DNewWorld ") + LARECOMP_VERSION;
+                ImVec2 vz = clean::measure(clean::f_regular, fs, ver.c_str());
+                float fy = ds.y - 24 * s - vz.y;
+                clean::draw_text(dl, clean::f_regular, fs, ImVec2(ds.x - 28 * s - vz.x, fy), clean::u32(clean::text_faint), ver.c_str());
+                RecompSavesStatus st;
+                recomp_saves_status(&st);  // (runtime/save_sync.c)
+                if (st.phase != RECOMP_SAVES_OFF) {
+                    bool warn = st.phase == RECOMP_SAVES_CONFLICT || st.phase == RECOMP_SAVES_FAILED;
+                    std::string t = std::string("Save sync: ") + savesync_word(&st);
+                    clean::draw_text(dl, clean::f_regular, fs, ImVec2(28 * s, fy), clean::u32(warn ? clean::warn : clean::text_faint), t.c_str());
+                }
+            }
+            if (inter) ImGui::PopFont();
             ImGui::End();
             ImGui::PopStyleColor();
-            osk_draw(g_font_menu, s * 0.7f);  // (a text field activated with the controller)
+            osk_draw(g_font_menu, ds.y / 720.0f * 0.7f);  // (a text field activated with the controller)
             typed_before = ui_text_busy();
 
             {   // PLAY while the shader pre-load runs: wait for it - mandatory, no skipping (2026-11-28)
@@ -2326,6 +2375,10 @@ extern "C" void launcher_run(const char *root) {
             bool shot = shot_at && ++frame == shot_at;
             vk_frame_end(shot ? getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png" : NULL);
             if (shot) exit(0);
+            // Play: the fade out first, then the game (the frames until then keep drawing it)
+            double now_s = SDL_GetTicksNS() / 1e9;
+            if (play && !g_fade_instant && g_close_t0 < 0) g_close_t0 = now_s, play = false;
+            else if (g_close_t0 >= 0 && now_s - g_close_t0 >= FADE_OUT_S + 0.05) play = true;
             static int restart_in = 3;  // (installed: "Restarting..." on screen, then the new version)
             if (upd_s == UPD_DONE && --restart_in <= 0) {
                 settings_save();
@@ -2336,7 +2389,7 @@ extern "C" void launcher_run(const char *root) {
     // play: hand the window to the game
     settings_save();
     vk_imgui_backend_shutdown();
-    bg_release();  // (the pictures' video memory, now the GPU is idle)
+    hero_free();  // (the pictures' video memory, now the GPU is idle)
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
