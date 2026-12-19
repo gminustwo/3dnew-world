@@ -140,6 +140,9 @@ extern bool maxwell_flow_struct;
 // (GLSL) NaN, infinity and zero told by their bits, not by comparing floats: for a driver whose compiler takes NaN and
 // infinity as impossible and drops such tests (set by the renderer: device.c, Intel on Windows - issue #26)
 extern bool maxwell_nan_bits;
+// (GLSL) KIL noted and the pixel dropped at the shader's end, after its texture reads: for a driver that loses the helper
+// pixels of a shader with a discard before them (set by the renderer: device.c, AMD's on GCN cards - issue #7)
+extern bool maxwell_kill_last;
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
 extern bool maxwell_clip_distances;

@@ -26,6 +26,7 @@ uint64_t maxwell_gmem_base, maxwell_gmem_size;
 bool maxwell_gmem_window;
 bool maxwell_flow_struct;
 bool maxwell_nan_bits;
+bool maxwell_kill_last;
 bool maxwell_clip_distances;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
@@ -2431,7 +2432,11 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         layer_out = key->layer_attr - 0x80;
     bool tex_arrays = false;  // (bindless texture arrays, indexed per pixel)
     for (int i = 0; i < info->ntex; i++) tex_arrays |= info->tex[i].count > 1;
-    bool demote = stage == STAGE_FRAGMENT && info->uses_discard && glsl_demote() && !getenv("LARECOMP_NO_DISCARD");
+    bool kills = stage == STAGE_FRAGMENT && info->uses_discard && !getenv("LARECOMP_NO_DISCARD");
+    // maxwell_kill_last: KIL only noted, the pixel dropped after its colors (not where it stores to memory or an image:
+    // what a dropped pixel stores after its KIL must not land)
+    bool kill_last = kills && maxwell_kill_last && !info->nimg && !c->uses_gmem_store;
+    bool demote = kills && glsl_demote() && !kill_last;
     if (layer_out >= 0 || tex_arrays || demote)  // (#extension before the prelude's functions)
         sp(&s, "#version 460\n%s%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
            tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "",
@@ -2599,7 +2604,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     } else {
         sp(&s, "layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;\n");
     }
+    if (kill_last) sp(&s, "#define %s killed_ = true\n", glsl_demote() ? "demote" : "discard");
     sp(&s, "void %s() {\n", !lib ? "main" : stage == STAGE_GEOMETRY ? "gs_main" : "vs_main");
+    if (kill_last) sp(&s, "  bool killed_ = false;\n");
     if (stage == STAGE_VERTEX) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
         for (int i = 0; i < 32; i++)
@@ -2629,6 +2636,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     } else {
         sp(&s, "  do {\n%s  } while (false);\n", body.buf ? body.buf : "");
     }
+    if (kill_last) sp(&s, "#undef %s\n", glsl_demote() ? "demote" : "discard");
     free(body.buf);
     if (stage == STAGE_VERTEX && !(key && key->gs_follows)) {  // (before a geometry shader: it does this)
         // ultrawide edge stretch (shader.h ShaderKey.x_mode): vertices on the box's sides go to the window's, the rest
@@ -2679,6 +2687,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             if (c->reg_used[r + 1]) sp(&s, "  gl_FragDepth = as_f(r%d);\n", r + 1);
             else sp(&s, "  gl_FragDepth = gl_FragCoord.z;\n");
         }
+        if (kill_last) sp(&s, "  if (killed_) discard;\n");
     }
     sp(&s, "}\n");
     info->msl = s.buf;
