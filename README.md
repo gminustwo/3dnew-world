@@ -173,9 +173,11 @@ the app again. More in
 
 The start screen checks for a new version and offers it: **Update to ...** at the top. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
-keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on macOS it opens the download page. Your game files, saves and settings stay; if the new version
-needs the game code built again, the start screen does that from the game files already there. The check only asks
-GitHub for the newest release; turn it off in Settings > Prelaunch (Check for updates at start).
+keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on
+macOS it opens the download page, and on Android (after v1.4.0) the phone's browser downloads the new app to install
+over the old one. Your game files, saves and settings stay; if the new version needs the game code built again, the
+start screen does that from the game files already there. The check only asks GitHub for the newest release; turn it
+off in Settings > Prelaunch (Check for updates at start).
 
 ### RecompLauncher
 

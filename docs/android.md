@@ -27,9 +27,10 @@ release**, and a USB cable. No developer tools.
    hides `Android/data` on Android 11 and newer; a computer sees it.
 4. Open 3DNewWorld on the phone.
 
-After updating to a new version, the app says when the game code on the phone is from another version: build for
-Android again with the new version and copy `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files
-stay).
+The start screen says when a new version is out (**Update to ...** at the top; not yet in v1.4.0): its **Download**
+gets the new APK through the phone's browser, to install over the old one. After updating to a new version, the app
+says when the game code on the phone is from another version: build for Android again with the new version and copy
+`3dwgame.so` and `3dwgame.so.id` over the old ones (the game files stay).
 
 How it's built: the computer's game code generator for Android's guest window (`tools/gen_window.py`, frozen into
 `3dwgen`) and the bundled zig, compiling for arm64 against musl's headers (zig has no Android ones; the game code

@@ -903,7 +903,13 @@ static bool menu_tip(float) {
 }
 
 // The start screen's UPDATE item (issue #36, runtime/update.c): what's new, then Update now (installed here, then
-// restarted) or, where this copy can't install it, the release page
+// restarted) or, where this copy can't install it, the release page. Android: Download, the APK itself through the phone's
+// browser, which Android then installs over this one
+#ifdef __ANDROID__
+static const bool UPD_APK = true;
+#else
+static const bool UPD_APK = false;
+#endif
 static void update_popup(float) {
     float s = layout_scale(ImGui::GetIO().DisplaySize);
     if (!popup_begin("##update", 580, s)) return;
@@ -930,20 +936,26 @@ static void update_popup(float) {
         }
         ImGui::Spacing();
         ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. 3DNewWorld restarts by itself."
+                            : UPD_APK && u.asset[0]
+                                ? "Your browser downloads the new app: open it there to install it over this one. Your game files, saves "
+                                  "and settings stay. If it then asks for new game code, run Build for Android on your computer again."
                                        : "Download it from the release page (this copy can't update itself).");
     }
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 12 * s));
     float bh = 42 * s, gap = 10 * s;
-    bool install = st == UPD_AVAILABLE && u.installs;
-    const char *page = u.installs && st != UPD_FAILED ? "Release notes" : "Open the release page";
+    bool apk = UPD_APK && st == UPD_AVAILABLE && u.asset[0], install = apk || (st == UPD_AVAILABLE && u.installs);
+    const char *page = (apk || u.installs) && st != UPD_FAILED ? "Release notes" : "Open the release page";
     float w_inst = 150 * s, w_page = clean::measure(clean::f_semibold, 15 * s, page).x + 40 * s, w_not = 110 * s;
     float total = (install ? w_inst + gap : 0) + w_page + gap + w_not;
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 28 * s - total);
     if (install) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (clean::button("now", "Update now", ImGui::GetCursorScreenPos(), ImVec2(w_inst, bh), clean::PRIMARY, s, clean::I_DOWNLOAD))
-            update_install_start(), ImGui::CloseCurrentPopup();
+        if (clean::button("now", apk ? "Download" : "Update now", ImGui::GetCursorScreenPos(), ImVec2(w_inst, bh), clean::PRIMARY, s, clean::I_DOWNLOAD)) {
+            if (apk) SDL_OpenURL(u.asset);
+            else update_install_start();
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::SameLine(0, gap);
     }
     if (clean::button("page", page, ImGui::GetCursorScreenPos(), ImVec2(w_page, bh), clean::SECONDARY, s)) SDL_OpenURL(u.page);
@@ -1433,11 +1445,15 @@ static void prelaunch_tab(float sc) {
         if (busy) opt_disable_next();
         if (opt_action("Check now", state.c_str(), d.c_str()) && !busy) update_check_start(true);
         if (st == UPD_AVAILABLE &&
-            opt_action(u.installs ? "Update now" : "Open the download page", tag_label(u.tag).c_str(),
+            opt_action(u.installs ? "Update now" : UPD_APK && u.asset[0] ? "Download the update" : "Open the download page",
+                       tag_label(u.tag).c_str(),
                        u.installs ? "Downloads and installs it here: your game files, saves and settings stay, and 3DNewWorld "
-                                    "restarts by itself." : "This copy can't update itself: the release page has the download.")) {
+                                    "restarts by itself."
+                       : UPD_APK && u.asset[0] ? "Your browser downloads the new app: open it there to install it over this one. "
+                                                 "Your game files, saves and settings stay."
+                                               : "This copy can't update itself: the release page has the download.")) {
             if (u.installs) update_install_start();
-            else SDL_OpenURL(u.page);
+            else SDL_OpenURL(UPD_APK && u.asset[0] ? u.asset : u.page);
         }
     }
     opt_section("About");

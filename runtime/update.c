@@ -7,14 +7,19 @@
 //   working; game files, saves, settings, caches aren't in the zip and stay. Started again: the .old-update files
 //   are deleted (update_cleanup).
 // - Linux: the AppImage replaced by the new one, at the same path ($APPIMAGE: the Steam shortcut keeps working).
-// - macOS and the rest: the release page, to download it from.
+// - macOS and the rest: the release page, to download it from. Android: its APK, through the phone's browser.
 // Everything goes through the system's curl (Windows 10+, macOS and Linux have it; the FFmpeg here has no network) and,
-// on Windows, its tar (bsdtar: zip files). Nothing is sent but the requests themselves.
+// on Windows, its tar (bsdtar: zip files); Android has no curl: RecompActivity.httpGet asks there. Nothing is sent but
+// the requests themselves.
 // Tests: LARECOMP_UPDATE_FROM=<version>: as if this were that version (also with a source checkout, which doesn't
 // check otherwise); LARECOMP_UPDATE_AUTO=1: install what's found at once and exit (no restart);
 // LARECOMP_UPDATE_LIST=<url>: the release list from there (file:// works: a local zip installed end to end).
 #include "update.h"
 
+#ifdef __ANDROID__
+#include <SDL3/SDL.h>
+#include <jni.h>
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
@@ -206,8 +211,50 @@ static bool copy_installs(void) {
 }
 
 // ------------------------------------------------------------------ the check
+#ifdef __ANDROID__
+// The release list, through the activity's httpGet (malloc'd; NULL: why says it). On the check's own thread: SDL attaches
+// it to Java, and the class comes from the activity (FindClass on such a thread only knows Android's own classes).
+static char *android_get(const char *url, size_t *len, char *why, size_t n) {
+    char *d = NULL;
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    snprintf(why, n, "couldn't reach GitHub");
+    if (!env || (*env)->PushLocalFrame(env, 16) < 0) return NULL;
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    jclass c = act ? (*env)->GetObjectClass(env, act) : NULL;
+    jmethodID get = c ? (*env)->GetStaticMethodID(env, c, "httpGet", "(Ljava/lang/String;)[B") : NULL;
+    jstring u = get ? (*env)->NewStringUTF(env, url) : NULL;
+    jbyteArray r = u ? (jbyteArray)(*env)->CallStaticObjectMethod(env, c, get, u) : NULL;
+    jthrowable e = (*env)->ExceptionOccurred(env);
+    if (e) {  // (no network, no such host, an HTTP status: its own words for the log)
+        (*env)->ExceptionClear(env);
+        jclass oc = (*env)->FindClass(env, "java/lang/Object");
+        jmethodID ts = oc ? (*env)->GetMethodID(env, oc, "toString", "()Ljava/lang/String;") : NULL;
+        jstring js = ts ? (jstring)(*env)->CallObjectMethod(env, e, ts) : NULL;
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env), js = NULL;
+        const char *t = js ? (*env)->GetStringUTFChars(env, js, NULL) : NULL;
+        if (t) snprintf(why, n, "couldn't reach GitHub (%.150s)", t), (*env)->ReleaseStringUTFChars(env, js, t);
+    } else if (r) {
+        jsize k = (*env)->GetArrayLength(env, r);
+        if (k > 0 && (d = malloc((size_t)k + 1))) {
+            (*env)->GetByteArrayRegion(env, r, 0, k, (jbyte *)d);
+            d[k] = 0, *len = (size_t)k;
+        }
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return d;
+}
+#endif
+
 static void *check_thread(void *arg) {
     (void)arg;
+    const char *list = getenv("LARECOMP_UPDATE_LIST");  // (test: another release list, e.g. a file:// one)
+    const char *from = list && *list ? list : LATEST;
+    size_t len = 0;
+#ifdef __ANDROID__
+    char why[200];
+    char *j = android_get(from, &len, why, sizeof why);
+    if (!j) { set_state(g_force_msg ? UPD_FAILED : UPD_NONE, why); return NULL; }
+#else
     char curl[512], out[1100], log[1100];
     if (!find_curl(curl, sizeof curl)) { set_state(g_force_msg ? UPD_FAILED : UPD_NONE, "no curl on this system"); return NULL; }
     snprintf(out, sizeof out, "%s/cache/latest_release.json", rt_data_root());
@@ -216,12 +263,10 @@ static void *check_thread(void *arg) {
     snprintf(dir, sizeof dir, "%s/cache", rt_data_root());
     mkdir(dir, 0755);
     remove(out);
-    const char *list = getenv("LARECOMP_UPDATE_LIST");  // (test: another release list, e.g. a file:// one)
     const char *argv[] = {curl, "-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json",
-                          "-A", "3DNewWorld-updater", "-o", out, list && *list ? list : LATEST, NULL};
+                          "-A", "3DNewWorld-updater", "-o", out, from, NULL};
     PlatProc p = plat_spawn(argv, log, false);
     int r = p ? plat_proc_wait(p, true) : -1;
-    size_t len = 0;
     char *j = r == 0 ? read_all(out, &len) : NULL;
     remove(out);
     if (!j) {
@@ -230,6 +275,7 @@ static void *check_thread(void *arg) {
         set_state(g_force_msg ? UPD_FAILED : UPD_NONE, m);
         return NULL;
     }
+#endif
     UpdateInfo u;
     memset(&u, 0, sizeof u);
     json_str(j, "tag_name", u.tag, sizeof u.tag);
@@ -269,9 +315,6 @@ static void *check_thread(void *arg) {
 
 void update_check_start(bool force) {
     if (!force && (g_checked || !g_settings.check_updates)) return;
-#ifdef __ANDROID__
-    return;
-#endif
     if (!force && rt_dev_mode() && !getenv("LARECOMP_UPDATE_FROM")) {  // (a source checkout: no network in tests)
         char dir[1024], p[1100];
         if (!exe_dir(dir, sizeof dir)) return;
