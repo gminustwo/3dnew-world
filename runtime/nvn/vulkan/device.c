@@ -1191,10 +1191,13 @@ void backend_present(NvnTexture *t) {
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
         extern bool widescreen_allowed(void);  // runtime/hle/game.c
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
-        // no GPU timer here (-1): dynamic resolution goes by the frame time. The scale is of the presented image's
+        // the GPU's time with it (dynamic resolution: -1 where it isn't known). The scale is of the presented image's
         // own size (MPR: 1600x900), so Match display renders the 3D at the window's resolution.
+        extern void renderer_frame_times(float out[3]);
+        float ms[3];
+        renderer_frame_times(ms);
         OutScale os;
-        output_scale(dw, dh, t->width, t->height, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
+        output_scale(dw, dh, t->width, t->height, widescreen_allowed(), SDL_GetTicksNS() / 1e9, ms[2] < 0.5f ? -1 : ms[2], &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         float crop[4] = {0, 0, 1, 1};  // uv origin and size (the whole image)
         (void)shape;

@@ -46,7 +46,7 @@ static bool gmem_windowed(void) {
     return v;
 }
 
-static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
+static uint64_t stat_early, stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 // skipped draws / dispatches by reason (the stats line): compute program not ready, no program, graphics program not
 // ready (translation failed or still compiling), topology, pipeline not ready, skip lists
 enum { SKIP_CS, SKIP_NOPROG, SKIP_PROG, SKIP_TOPO, SKIP_PIPE, SKIP_LIST, SKIP_N };
@@ -78,6 +78,8 @@ void vk_collect_dead(void);
 typedef struct {
     VkCommandBuffer main, upload;
     bool main_begun, upload_begun, ts;  // ts: GPU timestamps written (profiling)
+    bool cont;      // it goes on with the list whose start early_submit handed over
+    uint64_t idle;  // (timestamp ticks) the GPU's waits for our translation since that list's start: ts_resolve
     uint64_t seq;
     VkDescriptorPool pools[16];
     int npools, cur_pool;
@@ -274,12 +276,14 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
         if (log < 0) log = getenv("LARECOMP_LOG_COUNTER") != NULL;
         static double slow = -1;  // (test) LARECOMP_VK_COUNTER_SCALE=<x>: the GPU takes x times as long, as the game sees
         if (slow < 0) slow = getenv("LARECOMP_VK_COUNTER_SCALE") ? atof(getenv("LARECOMP_VK_COUNTER_SCALE")) : 1;  // it
+        static uint64_t *last_out;  // (a pair may start in one submission and end in the next: early_submit)
         for (uint32_t k = 0; k < q->n; k++) {                      // (3D World's dynamic resolution on a fast GPU)
-            uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)t[k] * per) + cq_offset));
+            uint64_t gpu = ns_to_gpu_ticks((uint64_t)((int64_t)((double)(t[k] - subs[i].idle) * per) + cq_offset));
             if (slow != 1) gpu = (uint64_t)((double)gpu * slow);
             if (log) LOG("[counter] seq %llu #%u at %llx host %.3f gpu %.3f ms\n", (unsigned long long)q->seq, k,
                          (unsigned long long)(uintptr_t)q->out[k], q->out[k][1] * 625.0 / 384 / 1e6, gpu * 625.0 / 384 / 1e6);
-            q->out[k][1] = pace_end_counter(k ? q->out[k - 1] : NULL, q->out[k], gpu);
+            q->out[k][1] = pace_end_counter(last_out, q->out[k], gpu);
+            last_out = q->out[k];
         }
         stat_counters_gpu += q->n;
     }
@@ -363,10 +367,35 @@ static void rb_complete(uint64_t done) {
     pthread_mutex_unlock(&rb_lock);
 }
 
-static void cq_resolve_done(uint64_t done) {  // every slot whose submission is done
+static void ts_resolve(int i) {  // (cq_lock held) slot i is done: its GPU time, and the waits within its list
+    static uint64_t prev_end;
+    Sub *s = &subs[i];
+    s->ts = false;
+    uint64_t t[2];
+    if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)i * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS || t[1] <= t[0])
+        return;
+    double per = g_vk.props.limits.timestampPeriod;
+    if (prev_end > t[1]) prev_end = 0;  // (the timestamps wrapped: 36 bits on Intel's GPUs)
+    static uint64_t idle;
+    if (!s->cont) idle = 0;
+    else if (prev_end && t[0] > prev_end) idle += t[0] - prev_end;
+    s->idle = idle;
+    // (a submission's first timestamp may come while the one before it still runs: that time counts once)
+    uint64_t from = t[0] > prev_end ? t[0] : prev_end, ns = (uint64_t)((double)(t[1] - from) * per);
+    gpu_busy_ns += ns;
+    if (prof) prof_gpu += ns;
+    prev_end = t[1];
+}
+
+static void cq_resolve_done(uint64_t done) {  // every slot whose submission is done, in their order (oldest first)
     pthread_mutex_lock(&cq_lock);
-    for (int i = 0; i < SUBS; i++) if (cq[i].n && cq[i].seq <= done) cq_resolve(i);
-    for (int i = 0; i < SUBS; i++) if (oq[i].nrep && oq[i].seq <= done) oq_resolve(i);
+    // (the slot after the one being recorded, or that one while it still holds its last submission)
+    for (int k = 0, first = cur_sub + (subs[cur_sub].seq > submit_seq); k < SUBS; k++) {
+        int i = (first + k) % SUBS;
+        if (subs[i].ts && subs[i].seq <= done) ts_resolve(i);
+        if (cq[i].n && cq[i].seq <= done) cq_resolve(i);
+        if (oq[i].nrep && oq[i].seq <= done) oq_resolve(i);
+    }
     pthread_mutex_unlock(&cq_lock);
     rb_complete(done);
 }
@@ -382,15 +411,8 @@ static Sub *sub(void) {
         wait_why = "ring slot";
         vk_wait_seq(s->seq);
         cq_resolve_done(s->seq);
-        if (s->ts) {  // GPU time of that submission
-            uint64_t t[2];
-            if (vkGetQueryPoolResults(g_vk.dev, prof_qp, (uint32_t)cur_sub * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0]) {
-                uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * g_vk.props.limits.timestampPeriod);
-                gpu_busy_ns += ns;
-                if (prof) prof_gpu += ns;
-            }
-            s->ts = false;
-        }
+        s->ts = s->cont = false;
+        s->idle = 0;
         for (int i = 0; i < s->npools; i++) vkResetDescriptorPool(g_vk.dev, s->pools[i], 0);
         s->cur_pool = 0;
         s->seq = submit_seq + 1;
@@ -582,7 +604,41 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     vk_collect_dead();
 }
 
+static bool xfb_active;
+static uint64_t submitted_ns;  // when the list being translated began, or its last early submission
 void renderer_submit(void) { vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
+// What this list has recorded so far, handed to the GPU while the rest is still translated. The game submits one list a
+// frame, after waiting for the frame before: submitted only at its end, the GPU sat idle through our whole translation,
+// then the game sat through the GPU's work - each 12 ms, 18 to 23 together (issue #23: an Arc laptop in Bowser's Fury,
+// 43-55 fps at any resolution). Between two commands, where a pass starts anyway, once the GPU has nothing left to do
+// and half a millisecond of translation has gathered; a pass that goes on for 2 ms is cut there (not on a phone's GPU
+// or Apple's: they draw a pass in tiles, loaded and stored again at each cut). Not where the GPU has little to do (under
+// 4 ms a frame: nobody waits for it). LARECOMP_EARLY_SUBMIT=0: never; =1: also with a fast GPU; =3: no pass is cut.
+static void early_submit(bool in_a_pass) {
+    static uint64_t looked;
+    uint64_t now = SDL_GetTicksNS();
+    if (now - submitted_ns < (in_a_pass ? 2000000u : 500000u) || (in_a_pass && now - looked < 200000)) return;
+    looked = now;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_EARLY_SUBMIT"); on = e ? atoi(e) : 2; }
+    static int cut = -1;
+    if (cut < 0) {
+        uint32_t v = g_vk.props.vendorID;
+        cut = on != 3 && v != 0x5143 && v != 0x13B5 && v != 0x1010 && v != 0x106B;  // (Qualcomm, Arm, Imagination, Apple)
+#ifdef __ANDROID__
+        cut = 0;
+#endif
+    }
+    if (in_a_pass && !cut) return;
+    if (!on || oq_counting || xfb_active || g_debug_frame || (on != 1 && g_frame_ms[2] >= 0 && g_frame_ms[2] < 4)) return;
+    if (!subs[cur_sub].main_begun || subs[cur_sub].seq != submit_seq + 1) return;
+    if (vk_completed_seq() < submit_seq) return;
+    renderer_submit();
+    sub()->cont = true;
+    submitted_ns = SDL_GetTicksNS();
+    stat_early++;
+}
 
 void renderer_flush(void) {
     renderer_submit();
@@ -1127,12 +1183,12 @@ const char *renderer_stats(void) {
         LOG("\n");
     }
     snprintf(stats_text, sizeof stats_text,
-             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d",
+             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes (%llu early), wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_skip[SKIP_CS],
              (unsigned long long)stat_skip[SKIP_NOPROG], (unsigned long long)stat_skip[SKIP_PROG],
              (unsigned long long)stat_skip[SKIP_TOPO], (unsigned long long)stat_skip[SKIP_PIPE],
              (unsigned long long)stat_skip[SKIP_LIST], (unsigned long long)stat_passes,
-             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
+             (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (unsigned long long)stat_early, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
              vk_live_textures(), vk_live_images());
     {   // (and the game's simulation steps per second: 60 at any frame rate - 90 / 120 at 90 / 120 - and its speed,
@@ -1200,7 +1256,7 @@ const char *renderer_stats(void) {
         prof_tex_checks = prof_tex_samples = prof_tex_full = prof_tex_full_bytes = prof_tex_dyn = 0;
         prof_exec = prof_draw = prof_sets = prof_vtx = prof_submit = prof_pre = prof_key = prof_dyn = prof_tex = prof_up = prof_gpu = 0;
     }
-    stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
+    stat_early = stat_draws = stat_skipped = stat_passes = stat_dispatches = stat_flushes = stat_wait_ns = 0;
     memset(stat_skip, 0, sizeof stat_skip);
     return stats_text;
 }
@@ -7904,6 +7960,10 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
         case CMD_DRAW_ARRAYS:
         case CMD_DRAW_ELEMENTS: {
+            early_submit(in_pass && !st.rt_dirty);
+            static double slow_us = -1;  // (test) LARECOMP_TEST_DRAW_US=<us>: each draw takes that much longer (a slow CPU)
+            if (slow_us < 0) slow_us = getenv("LARECOMP_TEST_DRAW_US") ? atof(getenv("LARECOMP_TEST_DRAW_US")) : 0;
+            if (slow_us > 0) for (uint64_t t = SDL_GetTicksNS() + (uint64_t)(slow_us * 1e3); SDL_GetTicksNS() < t;) {}
             // (debug) LARECOMP_LOG_DRAW_FS=<fragment code address> / LARECOMP_LOG_DRAW_VS=<vertex code address>: that
             // program's first 4 draws logged as the debug frame logs every draw (textures, samplers, streams) - for one
             // that hangs the GPU at once
@@ -8041,6 +8101,7 @@ static void exec_list(uint64_t handle, int depth) {
 void backend_execute(uint64_t handle) {
     gmem_grow();  // (macOS: the heap window grown before this list records anything)
     PROF_T0();
+    submitted_ns = SDL_GetTicksNS();
     exec_list(handle, 0);
     rt_heap_check("command list", NULL, (unsigned)handle);
     PROF_ADD(prof_exec);
