@@ -82,6 +82,9 @@ bool plat_replace_file(const char *from, const char *to);  // rename over an exi
 // Name of the host function containing pc (guest functions are f_<addr>), NULL if unknown.
 const char *plat_symbol(uint64_t pc, uint64_t *offset);
 void plat_print_backtrace(void);
+// fn(arg), where a crash inside it that nobody handles (the graphics driver's own, building a pipeline) ends the call
+// instead of the program: false then. Windows only: elsewhere fn is just called.
+bool plat_guarded(void (*fn)(void *), void *arg);
 // Another thread's stack, taken while it runs (the event loop's stall watchdog: runtime/nvn/vulkan/device.c):
 // plat_thread_handle() on that thread, once; plat_thread_stack() from another - the thread stopped only for the
 // moment its registers are read and its frames walked (nothing allocated meanwhile). Return addresses into

@@ -473,8 +473,44 @@ void plat_print_backtrace(void) {
     }
 }
 
+// (plat_guarded) where this thread goes on when the call it makes crashes: its registers before the call
+typedef struct Guard { CONTEXT at; volatile bool crashed; struct Guard *prev; } Guard;
+static __thread Guard *t_guard;
+
+__attribute__((noinline)) bool plat_guarded(void (*fn)(void *), void *arg) {
+    Guard g;
+    g.prev = t_guard, g.crashed = false;
+    RtlCaptureContext(&g.at);
+    if (g.crashed) {  // (back here from unhandled_filter)
+        t_guard = t_guard->prev;
+        return false;
+    }
+    t_guard = &g;
+    fn(arg);
+    t_guard = g.prev;
+    return true;
+}
+
 static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (t_guard && (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION ||
+                    er->ExceptionCode == EXCEPTION_INT_DIVIDE_BY_ZERO)) {
+        uint64_t off = 0, base = 0;
+        char mod[MAX_PATH] = "?";
+        HMODULE m;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (const char *)(uintptr_t)ep->ContextRecord->Rip, &m)) {
+            base = (uint64_t)(uintptr_t)m;
+            GetModuleFileNameA(m, mod, sizeof mod);
+        }
+        off = ep->ContextRecord->Rip - base;
+        const char *name = strrchr(mod, '\\');
+        fprintf(stderr, "[crash] exception %08lx at %s+%llx, in a call that may fail: going on without it\n", er->ExceptionCode,
+                name ? name + 1 : mod, (unsigned long long)off);
+        t_guard->crashed = true;
+        *ep->ContextRecord = t_guard->at;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     uint64_t fa = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
     char what[48];
     snprintf(what, sizeof what, "exception %08lx", er->ExceptionCode);

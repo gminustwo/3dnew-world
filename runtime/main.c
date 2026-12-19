@@ -241,6 +241,9 @@ int main(int argc, char **argv) {
 #endif
     LOG("[version] 3DNewWorld %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
     log_start_lines();
+#ifndef __ANDROID__  // (there with the game's threads, as before: Java's own use of the signals goes on until then)
+    crash_handler_install();  // (the game's threads did it: a crash on the start screen or in the shader pre-load before
+#endif                        // them left no report in the log - issue #39's first one)
     if (getenv("LARECOMP_RESTART_TEST")) {  // (test) the process starts again in its own place once, as after an update
 #ifdef _WIN32
         _putenv("LARECOMP_RESTART_TEST=");

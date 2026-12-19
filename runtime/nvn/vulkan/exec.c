@@ -2813,6 +2813,78 @@ static void build_pipeline(void *arg) {
     infl_note(INFL_NONE, 0, 0);
 }
 
+// ---- pipelines the graphics driver crashed on (cache/driver_crash.txt: driver version, pipeline, how often)
+// Intel's last driver for the HD Graphics 520 (101.2115) reads a null pointer building one of 3D World's particle
+// pipelines: in the pre-load first, then in play, where the game first drew with it, at every start (issue #39). The
+// call is guarded (plat_guarded, Windows): the pipeline is noted, its draws are left out of this session, the next one
+// has the driver build it without optimizing, and after a second crash not at all. Another driver version starts over.
+#define DRV_CRASH_PATH "cache/driver_crash.txt"
+static struct { uint64_t pipe; int n; } drv_crash[64];
+static int drv_ncrash = -1;
+static pthread_mutex_t drv_crash_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t pipe_record_hash(const Pipe *pp);
+
+static int drv_crashes(uint64_t pipe, bool add) {  // how often the driver has crashed on it (add: once more)
+    int n = 0;
+    pthread_mutex_lock(&drv_crash_lock);
+    if (drv_ncrash < 0) {
+        drv_ncrash = 0;
+        FILE *f = fopen(DRV_CRASH_PATH, "r");
+        unsigned ver;
+        unsigned long long p;
+        while (f && fscanf(f, "%x %llx", &ver, &p) == 2) {
+            if (ver != g_vk.props.driverVersion) continue;
+            int i = 0;
+            while (i < drv_ncrash && drv_crash[i].pipe != p) i++;
+            if (i == drv_ncrash && drv_ncrash < 64) drv_crash[drv_ncrash++].pipe = p;
+            if (i < drv_ncrash) drv_crash[i].n++;
+        }
+        if (f) fclose(f);
+        if (drv_ncrash) LOG("[shader] the graphics driver crashed on %d pipelines before (%s)\n", drv_ncrash, DRV_CRASH_PATH);
+    }
+    for (int i = 0; i < drv_ncrash; i++) if (drv_crash[i].pipe == pipe) n = drv_crash[i].n;
+    if (add) {
+        n++;
+        FILE *f = fopen(DRV_CRASH_PATH, "a");
+        if (f) fprintf(f, "%x %016llx\n", g_vk.props.driverVersion, (unsigned long long)pipe), fclose(f);
+    }
+    pthread_mutex_unlock(&drv_crash_lock);
+    return n;
+}
+
+typedef struct { const VkGraphicsPipelineCreateInfo *pi; VkPipelineCache cache; VkPipeline *out; VkResult r; bool crash; } DrvBuild;
+static void drv_build(void *arg) {
+    DrvBuild *b = arg;
+    if (b->crash) *(volatile int *)(uintptr_t)0x298 = 0;  // (LARECOMP_TEST_DRIVER_CRASH)
+    b->r = vkCreateGraphicsPipelines(g_vk.dev, b->cache, 1, b->pi, NULL, b->out);
+}
+
+static VkResult drv_create(Pipe *pp, VkGraphicsPipelineCreateInfo *pi) {
+    uint64_t h = pp->rh ? pp->rh : pipe_record_hash(pp);
+    int crashed = drv_crashes(h, false);
+    static int nlog;
+    if (crashed >= 2) {
+        if (nlog++ < 20) LOG("[shader] pipeline %016llx left out: the graphics driver crashes on it\n", (unsigned long long)h);
+        return VK_ERROR_UNKNOWN;
+    }
+    static const char *test;
+    if (!test) { test = getenv("LARECOMP_TEST_DRIVER_CRASH"); if (!test) test = ""; }  // (test) <pipeline>[,o]: o - optimized only
+    DrvBuild b = {pi, crashed ? VK_NULL_HANDLE : g_vk.pcache, &pp->pipe, VK_ERROR_UNKNOWN,
+                  *test && strtoull(test, NULL, 16) == h && !(crashed && strstr(test, ",o"))};
+    if (crashed) pi->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    if (plat_guarded(drv_build, &b)) {
+        if (crashed && b.r == VK_SUCCESS && nlog++ < 20)
+            LOG("[shader] pipeline %016llx, which the graphics driver crashed on, built without optimizing\n", (unsigned long long)h);
+        return b.r;
+    }
+    crashed = drv_crashes(h, true);
+    LOG("[shader] the graphics driver crashed building pipeline %016llx of program %016llx: what it draws is missing for now; "
+        "the next start %s\n", (unsigned long long)h, (unsigned long long)pp->k.prog->ckey,
+        crashed < 2 ? "tries it without optimizing" : "leaves it out");
+    pp->pipe = VK_NULL_HANDLE;
+    return VK_ERROR_UNKNOWN;
+}
+
 static void build_pipeline_(Pipe *pp) {
     PipeKey *k = &pp->k;
     VkPipelineShaderStageCreateInfo stages[3] = {
@@ -2871,7 +2943,7 @@ static void build_pipeline_(Pipe *pp) {
                                        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = k->prog->layout};
     uint64_t t0 = plat_now_ns();
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe);
+    VkResult r = drv_create(pp, &pi);
     uint64_t took = plat_now_ns() - t0;
     if (r != VK_SUCCESS) {
         static int n;
@@ -2923,14 +2995,19 @@ static void pipe_bring_back(Pipe *pp) {
 typedef struct { uint64_t ckey; PipeKey k; } RecPipe;  // a pipeline's record (k.prog NULL)
 #define REC_PIPE_SEED 0x13198A2E03707344ull
 
+static uint64_t pipe_record(const Pipe *pp, RecPipe *r) {  // its record, and the record's hash
+    r->ckey = pp->k.prog->ckey;
+    memcpy(&r->k, &pp->k, sizeof r->k);  // (with its padding: draw_ zeroes it)
+    r->k.prog = NULL;
+    uint64_t h = hash_words(REC_PIPE_SEED, r, sizeof *r);
+    return h ? h : 1;
+}
+static uint64_t pipe_record_hash(const Pipe *pp) { RecPipe r; return pipe_record(pp, &r); }
+
 static void record_pipeline(const Pipe *pp) {
     if (pp->pre || !pp->k.prog->ckey) return;
     RecPipe r;
-    r.ckey = pp->k.prog->ckey;
-    memcpy(&r.k, &pp->k, sizeof r.k);  // (with its padding: draw_ zeroes it)
-    r.k.prog = NULL;
-    uint64_t h = hash_words(REC_PIPE_SEED, &r, sizeof r);
-    if (!h) h = 1;
+    uint64_t h = pipe_record(pp, &r);
     pthread_mutex_lock(&rec_lock);
     if (rec_file && !set_has(&rec_pipes, h)) {
         rec_write(REC_PIPE, &r, sizeof r, NULL);
@@ -3648,7 +3725,8 @@ static void *preload_thread(void *arg) {
 // LARECOMP_NO_LAUNCHER) play beside it. Off with debug options that change translations.
 void vk_preload_start(void) {
     static bool started;
-    if (started || !rec_ready || getenv("LARECOMP_GLSL_OVERRIDE") || getenv("LARECOMP_SAVE_MSL")) return;
+    if (started || !rec_ready || getenv("LARECOMP_GLSL_OVERRIDE") || (getenv("LARECOMP_SAVE_MSL") && atoi(getenv("LARECOMP_SAVE_MSL")) != 2))
+        return;  // (SAVE_MSL=2: the pre-load's translations are saved)
     started = true;
     atomic_store(&pre_running, true);
     pthread_t t;
