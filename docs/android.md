@@ -1,9 +1,8 @@
 # 3DNewWorld on Android (experimental)
 
-**Status:** the Android build (arm64-v8a; Android 13+ and a graphics driver with Vulkan 1.3, which not every Android 13 phone has) is built and packaged, and the game
-code a computer builds for it links against it, but it hasn't run on a phone yet (the runtime it comes from,
-PrimeRecomp's, reached its title screen in Android's emulator). Expect a phone not to boot the first time: the log
-says why.
+**Status:** experimental (arm64-v8a; Android 13+ and a graphics driver with Vulkan 1.3, which not every Android 13
+phone has). Players have the game running on phones with a Mali-G715 and an Adreno 830; others still stop while starting
+or show a black screen, and none of it has been tested on a phone here. If yours does, the log says why.
 
 What's there: the runtime as `libmain.so` in an APK (SDL3's Java activity around it), with SDL3, FFmpeg and shaderc
 built for Android. What isn't: setup on the phone (it builds the game code with a compiler, which a phone can't run:
