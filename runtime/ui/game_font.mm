@@ -342,8 +342,8 @@ GameFonts game_fonts_load(ImFontAtlas *atlas, const char *romfs_dir) {
         if (out.from_game)
             for (const Glyph &g : b.g) add_glyph(atlas, f, g, bsize[i] / bc, 0, pend);
     }
-    static bool said;
-    if (!said) said = true, fprintf(stderr, "[menu] lettering: %s\n", out.from_game ? "the game's own (from its files)" : "Baloo 2 (no game files yet)");
+    static int said = -1;  // (again after a setup in this session)
+    if (said != (int)out.from_game) said = out.from_game, fprintf(stderr, "[menu] lettering: %s\n", out.from_game ? "the game's own (from its files)" : "Baloo 2 (no game files yet)");
     // the atlas built, the game's glyphs put in their places
     atlas->Build();
     for (const Resize &r : later) r.font->FontSize = r.size;
