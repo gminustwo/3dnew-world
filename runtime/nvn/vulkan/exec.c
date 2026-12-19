@@ -4331,16 +4331,20 @@ static bool gmem_import(uint64_t base, uint64_t size) {
                                                 .pHostPointer = host};
         VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp, .allocationSize = size,
                                    .memoryTypeIndex = (uint32_t)__builtin_ctz(mp.memoryTypeBits)};
+#ifdef __linux__
+        // Write tracking would stall on the userptr import (platform/linux.c): off before it. Intel's newer kernel driver,
+        // xe, takes the pages within these calls (i915 waits for the first submission), and on one (issue #41: Arc 140T,
+        // Fedora 45) the game stopped right here, before its first frame - the line before says so if it does.
+        plat_guest_untrack();
+        gmem_untracked = true;
+        LOG("[vk] sharing the guest heap with the GPU (host pointer): %llu MB...\n", (unsigned long long)(size >> 20));
+#endif
         if (vkAllocateMemory(g_vk.dev, &ai, NULL, &mem) != VK_SUCCESS) return false;
         VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size, .usage = GMEM_USAGE};
         if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
         vkBindBufferMemory(g_vk.dev, buf, mem, 0);
-#ifdef __linux__
-        plat_guest_untrack();  // (write tracking would stall on the userptr import: platform/linux.c)
-        gmem_untracked = true;
-#endif
     }
     if (gmem_buf) gmem_retire();  // (the window grew: draws recorded since the last submission may use the old one)
     gmem_buf = buf;

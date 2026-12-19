@@ -229,6 +229,22 @@ static void pick_device(void) {
         if (dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS)
             LOG("[vk] driver %s: %s, version %u.%u\n", dp.driverName, dp.driverInfo, dv >> 14, dv & 0x3FFF);
         else LOG("[vk] driver %s: %s\n", dp.driverName, dp.driverInfo);
+#if defined(__linux__) && !defined(__ANDROID__)
+        {   // the kernel's side of it: i915 or xe, amdgpu, nvidia... (every card's, as the kernel numbers them)
+            char names[160] = "";
+            for (int i = 0; i < 8; i++) {
+                char link[64], to[256];
+                snprintf(link, sizeof link, "/sys/class/drm/card%d/device/driver", i);
+                ssize_t n = readlink(link, to, sizeof to - 1);
+                if (n <= 0) continue;
+                to[n] = 0;
+                const char *base = strrchr(to, '/');
+                size_t at = strlen(names);
+                snprintf(names + at, sizeof names - at, "%s%s", at ? ", " : "", base ? base + 1 : to);
+            }
+            if (names[0]) LOG("[vk] kernel driver: %s\n", names);
+        }
+#endif
         // (RADV names the chip: "(RADV NAVI33)", "(RADV GFX1103_R1)"; RDNA 2 is NAVI2x / VANGOGH, RDNA 4 GFX12xx)
         const char *n = g_vk.props.deviceName;
         g_vk.radv_rdna3 = dp.driverID == VK_DRIVER_ID_MESA_RADV && (strstr(n, "NAVI3") || strstr(n, "GFX11"));
