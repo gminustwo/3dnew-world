@@ -342,6 +342,24 @@ float smooth_fov_scale(uint64_t lr) {
     return 1;
 }
 
+// With a field of view under 100% the game's off-screen test keeps the game's own view (tools/patches.py clip_frustum:
+// after x20's frustum is made; +0x30 the half width over the distance, +0x34 sqrt(1 + its square), +0x38 / +0x3c the same
+// for the height). What's outside it stands still, and the game counts on what its own view shows: in 3-5 the pipe into
+// the gold room comes out just over the top of the screen - at 90% that end was out of sight, stood still, and Mario
+// never came out of it, the clock stopped (issue #44). Over 100% the wider view is right: more is seen.
+void rt_clip_frustum(Cpu *c) {
+    if (!g_v || g_settings.fov_scale >= 100 || locked() || !ok(c->x[20])) return;
+    float t[4];  // half width, its length, half height, its length
+    memcpy(t, (const void *)(uintptr_t)(c->x[20] + 0x30), sizeof t);
+    if (!(t[0] > 0) || !(t[2] > 0)) return;
+    float half = atanf(t[2]) * 100 / g_settings.fov_scale;
+    float h = tanf(half > 1.4f ? 1.4f : half);
+    if (!(h > t[2])) return;
+    t[0] *= h / t[2], t[2] = h;
+    t[1] = sqrtf(1 + t[0] * t[0]), t[3] = sqrtf(1 + h * h);
+    memcpy((void *)(uintptr_t)(c->x[20] + 0x30), t, sizeof t);
+}
+
 // ---- the scene (al's GameSystem +0x10 its sequence, whose +0x78 is the scene: +0x80 alive, +0x90 its LiveActorKit)
 static void scene_changed(uint64_t scene) {
     uint64_t vt = ptr(scene);

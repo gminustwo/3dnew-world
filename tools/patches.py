@@ -66,6 +66,7 @@ BUILDS = {
     '635fe25c7cb69847': dict(  # 1.2.2
         projection_set=0x7000738630, projection_ctor=0x7000738550,
         pane_matrix_stores=(0x700069d310, 0x700069d4d0, 0x700069d57c), layout_projection=0x70009702cc,
+        clip_frustum=0x70009335a8,
         smooth=(0x700096bd40, 0x7000735e40, 0x7000418930,
                 0x7000874c10, 0x7000876b60, 0x7000876e40, 0x7000877120, 0x70008772c0, 0x7000877900, 0x7000877d40,
                 0x7000878260, 0x70008785c0),
@@ -75,6 +76,7 @@ BUILDS = {
     '9f7efc2fb9653e5c': dict(  # 1.0.0
         projection_set=0x70007327e0, projection_ctor=0x7000732700,
         pane_matrix_stores=(0x70006974f0, 0x70006976b0, 0x700069775c), layout_projection=0x70009693dc,
+        clip_frustum=0x700092cab8,
         smooth=(0x7000964e80, 0x700072fff0, 0x7000412f00,
                 0x700086ead0, 0x7000870a20, 0x7000870d00, 0x7000870fe0, 0x7000871180, 0x70008717c0, 0x7000871c60,
                 0x7000872180, 0x70008724e0),
@@ -102,6 +104,11 @@ def patches_for(build):
                                              'ST64(ea + 8, (uint64_t)c->v[8]); c->sp = ea; }')
     p[v['projection_ctor']] = lambda gen, a: ('{ extern void rt_projection_aspect(Cpu *); rt_projection_aspect(c); '
                                               'uint64_t ea = c->sp - 32; ST64(ea, (uint64_t)c->v[8]); c->sp = ea; }')
+    # The game's off-screen test (runtime/hle/smooth.c rt_clip_frustum): each frame 1.2.2's 0x70009334d0 takes the view's
+    # half height and width from the camera's projection into x20's frustum, which decides what's far enough off the
+    # screen to stand still. After its last store.
+    p[v['clip_frustum']] = lambda gen, a: (f'{_plain(gen, a)} {{ extern void rt_clip_frustum(Cpu *); '
+                                           'rt_clip_frustum(c); }')
     # Ultrawide layouts (runtime/hle/layout.c rt_pane_matrix): nn::ui2d's Pane::CalculateGlobalMatrix (1.2.2:
     # 0x700069d130) ends each of its three ways (no rotation, z only, any) storing the pane's global matrix, last row
     # last: after that store the pane is placed for a window wider than 16:9 (moved to a side or stretched).

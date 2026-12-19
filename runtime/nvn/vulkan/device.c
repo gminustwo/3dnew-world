@@ -259,7 +259,8 @@ static void pick_device(void) {
         // driver the shaders ask (SignedZeroInfNanPreserve), and the tests go by the bits, which no such compiler drops.
         // (test) LARECOMP_VK_NAN=1 / 0: on / off on any driver.
         extern bool maxwell_nan_bits;
-        VkPhysicalDeviceVulkan12Properties p12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
+        VkPhysicalDeviceVulkan12Properties p12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, .pNext = &p13};
         VkPhysicalDeviceProperties2 p3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p12};
         vkGetPhysicalDeviceProperties2(g_vk.phys, &p3);
         e = getenv("LARECOMP_VK_NAN");
@@ -268,6 +269,15 @@ static void pick_device(void) {
         if (maxwell_nan_bits)
             LOG("[vk] NaN and infinity in shaders: checked by their bits%s\n", g_vk.nan_preserve ? ", and the driver asked to keep "
                 "them" : " (the driver can't be asked to keep them)");
+        // Discards (issue #7: noise over the characters on RX 570 and RX 580 cards, gone with LARECOMP_NO_DISCARD, whether
+        // KIL is a discard or a demote). AMD's own driver on GCN cards (RX 400 / 500, Vega and older: 64-wide subgroups
+        // only; RDNA has 32 too and draws it right): the pixel dropped at the shader's end, after its texture reads.
+        // (test) LARECOMP_VK_KILL_LAST=1 / 0: on / off on any driver.
+        e = getenv("LARECOMP_VK_KILL_LAST");
+        maxwell_kill_last = e ? atoi(e) != 0 : g_vk.amd_driver && p13.minSubgroupSize == 64;
+        if (maxwell_kill_last || g_vk.amd_driver)
+            LOG("[vk] discards: %s%s (subgroups of %u to %u)\n", maxwell_kill_last ? "at the shaders' end" : "in place",
+                e ? ", LARECOMP_VK_KILL_LAST" : "", p13.minSubgroupSize, p13.maxSubgroupSize);
     }
 }
 
