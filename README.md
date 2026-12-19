@@ -2,7 +2,7 @@
 
 [![release](https://img.shields.io/github/v/release/gminustwo/3dnew-world?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/3dnew-world/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/gminustwo/3dnew-world/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/3dnew-world/releases)
-[![Discord](https://img.shields.io/discord/1576869915988598784?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/WaQCam2WfB)
+[![Discord](https://img.shields.io/discord/1576040809227227343?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/AxmxK2dmRR)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
 **3DNewWorld** runs *Super Mario 3D World + Bowser's Fury* (Nintendo Switch, 2021) natively on Windows, macOS
