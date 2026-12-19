@@ -1099,6 +1099,13 @@ static void tab_cheats(void) {
                  "online co-op and Online Play while you're in a room: every player's game has to move the same, or "
                  "the game ends the session.%s", room);
         opt_toggle("360-degree movement", room_row(&g_settings.analog_360, &own), false, d);
+        opt_section("Courses");
+        snprintf(d, sizeof d,
+                 "As in the Wii U original: when you lose a life, the green stars and the stamp you took since the last "
+                 "checkpoint flag (or the start) are back in the course. Reaching the flag or the goal keeps them. The "
+                 "Switch version keeps them at once.\n\nOff in online co-op and Online Play while you're in a room: "
+                 "every player's game has to go the same way, or the game ends the session.%s", room);
+        opt_toggle("Stars need a checkpoint", room_row(&g_settings.checkpoint_stars, &own), false, d);
     }
     opt_section("amiibo");
     char st[128];

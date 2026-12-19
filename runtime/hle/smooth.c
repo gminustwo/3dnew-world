@@ -360,6 +360,21 @@ void rt_clip_frustum(Cpu *c) {
     memcpy((void *)(uintptr_t)(c->x[20] + 0x30), t, sizeof t);
 }
 
+// Green stars and stamps as on the Wii U (discussion #47): lost with a life unless a checkpoint flag was reached after
+// them. The game still keeps what was taken as of the last checkpoint (the flag copies it there, losing a life copies it
+// back), but the Switch version adds each star and stamp there the moment it's taken. With the option on that second
+// note is left as it was (tools/patches.py star_kept / stamp_kept, before its store). 0 a star: x8 the note's address,
+// w9 its new value. 1 a stamp: x0 + 0x19 taken, + 0x1a the note; w8 goes to both.
+void rt_star_kept(Cpu *c, int what) {
+    bool on = g_settings.checkpoint_stars && !locked();
+    static int nlog;
+    if (nlog++ < 40)
+        LOG("[state] a %s taken: %s\n", what ? "stamp" : "green star", on ? "kept from the next checkpoint on" : "kept");
+    if (!on) return;
+    if (what == 0 && ok(c->x[8])) c->x[9] = rd32(c->x[8]);
+    if (what == 1 && ok(c->x[0])) c->x[8] = 1 | (uint64_t)*(const uint8_t *)(uintptr_t)(c->x[0] + 0x1a) << 8;
+}
+
 // ---- the scene (al's GameSystem +0x10 its sequence, whose +0x78 is the scene: +0x80 alive, +0x90 its LiveActorKit)
 static void scene_changed(uint64_t scene) {
     uint64_t vt = ptr(scene);

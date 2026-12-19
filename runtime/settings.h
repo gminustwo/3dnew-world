@@ -108,6 +108,7 @@ typedef struct {
     int fov_scale;       // the field of view, percent of the game's cameras' own (FOV_SCALE_MIN..MAX; 100: as the game
                          // sets it): runtime/hle/smooth.c smooth_fov_scale
     bool wiiu_physics;   // Cheats: the game's own Wii U movement and physics switch (runtime/hle/smooth.c)
+    bool checkpoint_stars;  // Cheats: a lost life takes the green stars and stamps since the last checkpoint (smooth.c)
     bool analog_360;     // Cheats: the left stick moves in any direction, not snapped toward the eight (smooth.c)
     bool vsync;          // no tearing (runtime/nvn/vulkan/device.c present_mode): vsync_mode != VSYNC_OFF
     int vsync_mode;      // VSYNC_*: how frames go to the screen
