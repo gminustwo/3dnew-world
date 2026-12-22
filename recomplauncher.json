@@ -2,6 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "3DNewWorld",
+  "handles_discord_presence": true,
   "repo": "gminustwo/3dnew-world",
   "inputs": [
     {
