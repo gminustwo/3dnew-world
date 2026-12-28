@@ -5240,6 +5240,20 @@ static void texture_info_elem(int stage, const ShaderTexture *st_, uint32_t elem
                     view = feedback_view[k];
                     if (st_->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (2D snapshot as array: rare)
                 }
+            // LARECOMP_FEEDBACK_CHECK=1 (test; issue #61): an image sampled while the pass draws to it, without a copy
+            static int chk = -1;
+            if (chk < 0) chk = getenv("LARECOMP_FEEDBACK_CHECK") != NULL;
+            for (int k = -1; chk && k < st.rt.ncolor; k++) {
+                NvnTexture *at = k < 0 ? st.rt.depth : st.rt.color[k];
+                TexBackend *ab = at ? at->backend : NULL, *sb = e->tex->backend;
+                bool copied = false;
+                for (int f = 0; f < nfeedback; f++) copied |= feedback_tex[f] == e->tex;
+                static int said;
+                if (ab && sb && ab->image == sb->image && !copied && said++ < 40)
+                    LOG("[vk] feedback without a copy: %p (attachment %d %p) %ux%u fmt %d type %d, frame %llu fs %016llx\n", (void *)e->tex, k,
+                        (void *)at, ab->width, ab->height, ab->format, (int)st_->type, (unsigned long long)renderer_present_count(),
+                        (unsigned long long)g_cur_fs_hash);
+            }
         }
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) smp = vk_sampler(&((NvnSamplerDesc *)st.spool->entries)[tsc]);

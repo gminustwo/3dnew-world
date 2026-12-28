@@ -839,6 +839,10 @@ static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update)
 static void frame_size_kept(void) {
     static ImVec2 last(1280, 720);
     ImVec2 &ds = ImGui::GetIO().DisplaySize;
+    static int test = -1;  // LARECOMP_TEST_MINIMIZED=1: as if minimized all along; 2: and without this fix
+    if (test < 0) test = getenv("LARECOMP_TEST_MINIMIZED") ? atoi(getenv("LARECOMP_TEST_MINIMIZED")) : 0;
+    if (test) ds = ImVec2(0, 0);
+    if (test == 2) return;
     if (ds.x >= 1 && ds.y >= 1) last = ds;
     else ds = last;
 }
