@@ -159,11 +159,11 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DNewWorld on the phone. It needs a controller; 8 GB of RAM and a graphics driver with Vulkan 1.3 are best. Phones that
-   stay at Vulkan 1.1 or 1.2 (an Adreno 650, for one) are drawn a slower way that no such phone has tried yet.
+4. Open 3DNewWorld on the phone. It needs a controller; 8 GB of RAM and a graphics driver with Vulkan 1.3 are best.
+   Phones that stay at Vulkan 1.1 or 1.2 (an Adreno 650, for one) are drawn a slower way that no such phone has tried
+   yet.
 
-**Another graphics driver (after v1.4.0):** wrong colors, missing things or a black screen are often the phone's
-graphics driver. On phones with an Adreno graphics chip (Snapdragon), **Settings > Prelaunch > Graphics driver** on the
+**Another graphics driver:** wrong colors, missing things or a black screen are often the phone's graphics driver. On phones with an Adreno graphics chip (Snapdragon), **Settings > Prelaunch > Graphics driver** on the
 start screen takes another one: a `.zip` driver package, the kind Eden and other emulators use, such as Mesa's Turnip.
 If 3DNewWorld can't start with it, it goes back to the phone's own by itself. A phone whose own driver can't run
 3DNewWorld gets the choice as soon as it's opened.
@@ -182,7 +182,7 @@ keeps the newest 10, so the one of the problem is still there after you open the
 The start screen checks for a new version and offers it: **Update to ...** at the top. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
 keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on
-macOS it opens the download page, and on Android (after v1.4.0) the phone's browser downloads the new app to install
+macOS it opens the download page, and on Android the phone's browser downloads the new app to install
 over the old one. Your game files, saves and settings stay; if the new version needs the game code built again, the
 start screen does that from the game files already there. The check only asks GitHub for the newest release; turn it
 off in Settings > Prelaunch (Check for updates at start).

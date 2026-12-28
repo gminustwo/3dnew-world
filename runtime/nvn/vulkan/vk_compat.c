@@ -1,8 +1,8 @@
 // Graphics drivers with Vulkan 1.1 or 1.2: what the renderer asks of Vulkan 1.3, done the older way (vk_compat.h).
 //
 // Tests on a computer: LARECOMP_VK11=1 takes the GPU as a bare Vulkan 1.1 one (no extension that stands in for something
-// newer), =2 as a 1.1 one with the extensions it offers, =3 as a 1.2 one. With LARECOMP_VK_VALIDATION=1 the validation
-// layer holds the calls against that version.
+// newer), =2 as a 1.1 one with the extensions it offers, =3 as a 1.2 one, =4 as Intel's old driver (old_intel). With
+// LARECOMP_VK_VALIDATION=1 the validation layer holds the calls against that version.
 #define VKC_IMPL
 #include "vk.h"
 

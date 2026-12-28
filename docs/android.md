@@ -8,7 +8,7 @@ A phone or tablet with 8 GB of RAM is recommended: the game takes over 3 GB of i
 it loads.
 
 The start screen (Play, Settings, a notice when a new version is out) comes first, as on a computer; **Settings >
-Prelaunch > Skip this start screen** goes straight into the game. (v1.4.0 and older always do.)
+Prelaunch > Skip this start screen** goes straight into the game. (Before v1.5.0 it always did.)
 
 What's there: the runtime as `libmain.so` in an APK (SDL3's Java activity around it), with SDL3, FFmpeg and shaderc
 built for Android. What isn't: setup on the phone (it builds the game code with a compiler, which a phone can't run:
@@ -33,14 +33,14 @@ release**, and a USB cable. No developer tools.
    hides `Android/data` on Android 11 and newer; a computer sees it.
 4. Open 3DNewWorld on the phone.
 
-The start screen says when a new version is out (**Update to ...** at the top; not yet in v1.4.0): its **Download**
+The start screen says when a new version is out (**Update to ...** at the top): its **Download**
 gets the new APK through the phone's browser, to install over the old one. After updating to a new version, the app
 says when the game code on the phone is from another version: build for Android again with the new version and copy
 `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files stay).
 
 ## Another graphics driver
 
-For phones with an Adreno graphics chip (Snapdragon), after v1.4.0. The phone's own driver is often years old, and wrong
+For phones with an Adreno graphics chip (Snapdragon). The phone's own driver is often years old, and wrong
 colors, missing things, a black screen or no Vulkan 1.3 can be its fault. **Settings > Prelaunch > Graphics driver > Add
 a driver** takes another one: a `.zip` with `meta.json` and the driver's library, as Eden, Azahar and other emulators
 use them (Mesa's Turnip, for one). None comes with 3DNewWorld: download one in the phone's browser first. It's used from
