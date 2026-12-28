@@ -19,7 +19,7 @@
 #include "../../settings.h"
 
 // ================================================================== formats
-typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
+typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one, swap_rb; } VkFmt;
 
 // DEPTH24_STENCIL8 as itself where the GPU has it for everything the game does with depth (NVIDIA, Intel): half the
 // bytes of D32_SFLOAT_S8_UINT (4 instead of 8 per pixel) for every depth test, clear and copy - the game copies its
@@ -89,9 +89,12 @@ static VkFmt fmt_of(uint32_t f) {
     case 0x37: return (VkFmt){VK_FORMAT_R8G8B8A8_SRGB, 0, 1};
     case 0x38: return (VkFmt){VK_FORMAT_R8G8B8A8_SRGB};
     case 0x39: return (VkFmt){VK_FORMAT_R4G4B4A4_UNORM_PACK16};   // Metal ABGR4Unorm
-    case 0x3A: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16};     // Metal B5G6R5Unorm
-    case 0x3B: return (VkFmt){VK_FORMAT_R5G5B5A1_UNORM_PACK16};   // Metal A1BGR5Unorm
-    case 0x3C: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16};
+    // RGB5, RGB5A1, RGB565: red in the lowest bits, Vulkan's formats of the same names have it in the highest. The ones
+    // every GPU has, with red and blue swapped as they're read (vk_view): as they were, the 8-bit Luigi hidden in the
+    // courses was purple and brown (issue #60), and the effects' rainbows ran backwards
+    case 0x3A: return (VkFmt){VK_FORMAT_A1R5G5B5_UNORM_PACK16, 0, 1, 1};
+    case 0x3B: return (VkFmt){VK_FORMAT_A1R5G5B5_UNORM_PACK16, 0, 0, 1};
+    case 0x3C: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16, 0, 0, 1};
     case 0x3D: return (VkFmt){VK_FORMAT_A2B10G10R10_UNORM_PACK32};
     case 0x3E: return (VkFmt){VK_FORMAT_A2B10G10R10_UINT_PACK32};
     case 0x3F: return (VkFmt){VK_FORMAT_B10G11R11_UFLOAT_PACK32};
@@ -241,10 +244,15 @@ static bool tex_screen_target(const NvnTexture *t, bool gpu_write) {
 // picture it blurs behind the pause menu - cleared, the backdrop was the HUD on black (the user's report, 2026-11-27).
 // The Switch keeps a target's contents from frame to frame. (Images no scene pass filled - 2D screens, movies - are
 // still cleared: at a wider window the sides they leave undrawn would hold old pictures.)
+// Every target does while one of the game's screen transitions runs: leaving the character select, the game draws nothing
+// but the closing iris, over the picture still in the target - cleared, the screen went black at once (issue #57).
 // LARECOMP_FRAME_CLEAR_ALL=1: cleared regardless, as before.
 static bool keeps_last_scene(TexBackend *b, uint64_t total_frames) {
     static int all = -1;
     if (all < 0) all = getenv("LARECOMP_FRAME_CLEAR_ALL") != NULL;
+    extern _Atomic uint64_t g_wipe_frame;  // (layout.c: the frame after the one it was noted in, 0 none yet)
+    uint64_t wipe = g_wipe_frame;
+    if (!all && wipe && total_frames < wipe + 2) return true;
     return !all && b->presented && b->scene_frame && b->scene_frame == total_frames;
 }
 
@@ -1705,6 +1713,10 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         const uint8_t *s = v && (v->setmask & 8) ? v->swizzle : t->swizzle;
         uint8_t c[4];
         for (int i = 0; i < 4; i++) c[i] = s[i] <= 5 ? s[i] : (uint8_t)(2 + i);
+        if (fmt_of(t->format).swap_rb && b->format == fmt_of(t->format).vf) {  // (not a mod's texture in its place)
+            if (!(c[0] || c[1] || c[2] || c[3])) for (int i = 0; i < 4; i++) c[i] = (uint8_t)(2 + i);
+            for (int i = 0; i < 4; i++) if (c[i] == 2 || c[i] == 4) c[i] ^= 6;
+        }
         if (c[0] || c[1] || c[2] || c[3]) {  // never set: identity
             if (fmt_of(t->format).alpha_one)
                 for (int i = 0; i < 4; i++) if (c[i] == 5) c[i] = 1;
