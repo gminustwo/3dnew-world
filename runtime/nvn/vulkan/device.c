@@ -594,7 +594,12 @@ static void create_device(void) {
         b->shaderInt16 = h->shaderInt16;
         b->shaderStorageImageReadWithoutFormat = h->shaderStorageImageReadWithoutFormat;
     }
-    if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
+    {   // (without them the shaders count in 32-bit halves: shader.h) (test) LARECOMP_VK_NO_INT64=1: as if so
+        extern bool maxwell_no_int64;
+        if (getenv("LARECOMP_VK_NO_INT64")) b->shaderInt64 = VK_FALSE;
+        maxwell_no_int64 = !b->shaderInt64;
+        if (maxwell_no_int64) LOG("[vk] no 64-bit integers in shaders (shaderInt64): 32-bit halves instead\n");
+    }
     // Each feature asked for above, held against what the GPU offers: vkCreateDevice refuses the whole device for one
     // it lacks (issue #24: Adreno 740 and 830, VK_ERROR_FEATURE_NOT_PRESENT). One the renderer can do without is left
     // off and named in the log; one it can't is named in the FATAL. LARECOMP_VK_HIDE_FEATURES=<name>,<name> (test):

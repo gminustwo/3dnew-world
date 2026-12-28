@@ -23,7 +23,8 @@
 //  - clip space exactly as the MSL output (key->flip_y / depth_minus_one epilogue unchanged): the renderer uses
 //    a negative-height viewport so Vulkan matches Metal's y-up NDC, clip z in [0, 1].
 //  - compute: `layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;` (spec constants 0..2).
-//  - extensions: GL_EXT_shader_explicit_arithmetic_types_int64 (64-bit carry / address math -> shaderInt64),
+//  - extensions: GL_EXT_shader_explicit_arithmetic_types_int64 (64-bit carry / address math -> shaderInt64; not used
+//    with maxwell_no_int64),
 //    GL_KHR_shader_subgroup_basic/_shuffle/_shuffle_relative (SHFL, FSWZADD lane: fragment/compute subgroup
 //    support), GL_EXT_texture_shadow_lod (explicit-LOD array / cube shadow lookups).
 //  - not in GLSL: the maxwell_dbg_vs position dump (buffer 29) is MSL only.
@@ -143,6 +144,10 @@ extern bool maxwell_nan_bits;
 // (GLSL) KIL noted and the pixel dropped at the shader's end, after its texture reads: for a driver that loses the helper
 // pixels of a shader with a discard before them (set by the renderer: device.c, AMD's on GCN cards - issue #7)
 extern bool maxwell_kill_last;
+// (GLSL) no 64-bit integers: carries, wide shifts and global memory addresses in 32-bit halves, for a device without
+// shaderInt64 (set by the renderer: device.c). Adreno 740: its driver refused the pipelines of the game's text, the only
+// ones that compare and shift such integers (v1.4.0: issues #62, #65)
+extern bool maxwell_no_int64;
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
 extern bool maxwell_clip_distances;
