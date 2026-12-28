@@ -125,6 +125,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
         if (opt) LOG("[shader] SPIR-V optimized%s\n", e ? "" : " (AMD's driver)");
     }
     uint64_t h = src_hash(src, stage) ^ (opt ? 0x9E3779B97F4A7C15ull : 0);  // (optimized ones cached apart)
+    if (g_vkc.legacy) h ^= 0xD6E8FEB86659FD93ull * (g_vkc.api >> 12);  // (an older Vulkan's SPIR-V)
     static int nocache = -1;
     if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
@@ -132,7 +133,8 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
-    shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+    shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, g_vkc.api >= VK_API_VERSION_1_3 ? shaderc_env_version_vulkan_1_3 :
+                                           g_vkc.api >= VK_API_VERSION_1_2 ? shaderc_env_version_vulkan_1_2 : shaderc_env_version_vulkan_1_1);
     shaderc_compile_options_set_optimization_level(o, opt ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
     uint64_t t0 = plat_now_ns();
     shaderc_compilation_result_t r = shaderc_compile_into_spv(comp, src, strlen(src), kind_of(stage), name, "main", o);

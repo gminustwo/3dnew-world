@@ -36,7 +36,7 @@ bool gpu_driver_proven(void);                   // the game has run with the one
 void gpu_driver_open(void);                     // Vulkan's library, before anything else of Vulkan's
 bool gpu_driver_fallback(const char *why);      // it can't be used: true = open again (the phone's own driver now)
 bool gpu_driver_custom(void);                   // the player's driver is the one running
-bool gpu_driver_test_old(void);                 // (test) as if the phone's own had no Vulkan 1.3
+bool gpu_driver_test_old(void);                 // (test) as if the phone's own couldn't be used
 void gpu_driver_game_frame(void);               // the game showed a frame with it
 const char *gpu_driver_cache(const char *path); // a cache file's name, of its own for each driver
 

@@ -1,20 +1,20 @@
 // The graphics driver (gpu_driver.h). On Android every Vulkan function is a pointer loaded at run time (USE_VOLK:
 // third_party/volk, which vk.h brings in place of the Vulkan library's functions), from the phone's libvulkan.so or from
 // a driver the player added: Mesa's Turnip or another Qualcomm release for an Adreno GPU, whose own driver is often years
-// old and the reason a phone shows wrong colors, a black screen or no Vulkan 1.3 (issues #35 #42, discussion #37). The
+// old and the reason a phone shows wrong colors, a black screen or no Vulkan 1.3 - slower and less tried, vk_compat.h - (issues #35 #42, discussion #37). The
 // packages are the emulators': a .zip with meta.json and the driver's libraries, which GpuDrivers.java unpacks into the
 // app's private folder (files/gpu_drivers/<id>/ - Android loads code only from there) and libadrenotools
 // (third_party/libadrenotools) loads in place of the phone's.
 //
 // A driver can fail in ways nothing here can catch (a crash inside it, a phone that won't draw). So:
-// - one that doesn't load or has no Vulkan 1.3 is left for the phone's own at once;
+// - one that doesn't load or has no Vulkan 1.1 is left for the phone's own at once;
 // - cache/gpu_driver.trying is there from the moment a driver is loaded until the game has shown 300 frames with it or
 //   the program ends properly. A start that finds it, and hears from Android that the last session crashed or hung, goes
 //   back to the phone's own and says so. The same when the player closed it without pressing a button on the start
 //   screen: a driver that draws nothing looks like that ("seen" in the file: one was pressed);
 // - a phone whose own driver can't start the program at all gets the choice in a system message box.
 // Tests (adb): setprop debug.sm3dw.adreno 1 = take any GPU for an Adreno; 2 = and "load" a driver by opening the phone's own
-// Vulkan as if it were that one (an emulator can't load a real one); 3 = and the phone's own has no Vulkan 1.3.
+// Vulkan as if it were that one (an emulator can't load a real one); 3 = and the phone's own can't be used.
 #include "gpu_driver.h"
 
 #include <pthread.h>

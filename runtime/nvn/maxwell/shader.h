@@ -148,6 +148,7 @@ extern bool maxwell_kill_last;
 // shaderInt64 (set by the renderer: device.c). Adreno 740: its driver refused the pipelines of the game's text, the only
 // ones that compare and shift such integers (v1.4.0: issues #62, #65)
 extern bool maxwell_no_int64;
+extern bool maxwell_no_demote;  // (a graphics driver before Vulkan 1.3 without it: KIL is a discard)
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
 extern bool maxwell_clip_distances;

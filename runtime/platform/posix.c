@@ -72,13 +72,14 @@ void plat_fatal_notice(void) {
 #ifdef __ANDROID__
             if (strstr(line, "Vulkan")) {
                 size_t l = strlen(text);
-                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3. It comes with the "
-                         "phone's software: not every phone with Android 13 or newer has one.");
+                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.1 or newer (1.3 is "
+                         "best). It comes with the phone's software; on an Adreno GPU, Settings > Prelaunch > Graphics "
+                         "driver can add another.");
             }
 #elif defined(__linux__)
             if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {
                 size_t l = strlen(text);
-                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3 (Mesa "
+                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.1 or newer, best 1.3 (Mesa "
                          "RADV / ANV, or NVIDIA's): update your distribution's graphics drivers.");
             }
 #endif

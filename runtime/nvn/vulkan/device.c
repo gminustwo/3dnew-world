@@ -131,7 +131,7 @@ static bool create_instance(void) {
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "3DNewWorld",
-                             .pEngineName = "3DNewWorld", .apiVersion = VK_API_VERSION_1_3};
+                             .pEngineName = "3DNewWorld", .apiVersion = vkc_instance_api()};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .flags = flags, .pApplicationInfo = &app,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
@@ -144,7 +144,7 @@ static bool create_instance(void) {
         r = vkCreateInstance(&ci, NULL, &g_vk.inst);
     }
     if (r != VK_SUCCESS) {
-        snprintf(g_no_vulkan, sizeof g_no_vulkan, "vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)", r);
+        snprintf(g_no_vulkan, sizeof g_no_vulkan, "vkCreateInstance: %d (is a Vulkan driver installed?)", r);
         g_vk.inst = VK_NULL_HANDLE;
         return false;
     }
@@ -170,7 +170,8 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
     return false;
 }
 
-// Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.3 and a queue that can present.
+// Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.1 (below 1.3: vk_compat.c) and a queue that can
+// present.
 static bool pick_device(void) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
@@ -183,14 +184,15 @@ static bool pick_device(void) {
         vkGetPhysicalDeviceProperties(pd[i], &p);
         LOG("[vk] gpu %u: %s (api %u.%u.%u)\n", i, p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
             VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion));
-        if (p.apiVersion < VK_API_VERSION_1_3 || gpu_driver_test_old()) continue;
+        if (!vkc_device_api(p.apiVersion) || gpu_driver_test_old()) continue;
         int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+        score = score * 2 + (vkc_device_api(p.apiVersion) == VK_API_VERSION_1_3);
         if ((int)i == want) score = 100;
         if (score > best_score) { best_score = score; best = (int)i; }
     }
     if (best < 0) {
         vkGetPhysicalDeviceProperties(pd[0], &g_vk.props);  // (gpu_driver_offered: whose GPU it is)
-        snprintf(g_no_vulkan, sizeof g_no_vulkan, "no Vulkan 1.3 device (%s has Vulkan %u.%u)", g_vk.props.deviceName,
+        snprintf(g_no_vulkan, sizeof g_no_vulkan, "no Vulkan 1.1 device (%s has Vulkan %u.%u)", g_vk.props.deviceName,
                  VK_API_VERSION_MAJOR(g_vk.props.apiVersion), VK_API_VERSION_MINOR(g_vk.props.apiVersion));
         free(pd);
         return false;
@@ -205,12 +207,14 @@ static bool pick_device(void) {
     g_vk.phys = pd[best];
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    vkc_use(vkc_device_api(g_vk.props.apiVersion));
     {   // (Mesa's llvmpipe: 2 GB, less than the guest heap the renderer imports in one piece - exec.c gmem_info)
         VkPhysicalDeviceMaintenance4Properties m4 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES};
         VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
-                                                     .pNext = &m4};
+                                                     .pNext = g_vkc.legacy ? NULL : &m4};
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
         vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        if (!m4.maxBufferSize) m4.maxBufferSize = m3.maxMemoryAllocationSize;  // (an older driver doesn't say)
         g_vk.max_alloc = m3.maxMemoryAllocationSize < m4.maxBufferSize ? m3.maxMemoryAllocationSize : m4.maxBufferSize;
         const char *e = getenv("LARECOMP_VK_MAX_ALLOC_MB");  // (test: a smaller device's limit - AMD's Windows driver: 2048)
         if (e && atoi(e) > 0 && ((uint64_t)atoi(e) << 20) < g_vk.max_alloc) g_vk.max_alloc = (uint64_t)atoi(e) << 20;
@@ -309,7 +313,7 @@ static bool pick_device(void) {
         VkPhysicalDeviceVulkan13Properties p13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
         VkPhysicalDeviceVulkan12Properties p12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, .pNext = &p13};
         VkPhysicalDeviceProperties2 p3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &p12};
-        vkGetPhysicalDeviceProperties2(g_vk.phys, &p3);
+        if (!g_vkc.legacy) vkGetPhysicalDeviceProperties2(g_vk.phys, &p3);
         e = getenv("LARECOMP_VK_NAN");
         maxwell_nan_bits = e ? atoi(e) != 0 : dp.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
         g_vk.nan_preserve = maxwell_nan_bits && p12.shaderSignedZeroInfNanPreserveFloat32;
@@ -366,6 +370,7 @@ static void create_device(void) {
     const char *ext[32];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    vkc_extensions(ep, ne, ext, &n_ext, 16);
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     if (g_vk.custom_border) ext[n_ext++] = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     g_vk.divisor = has_ext(ep, ne, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
@@ -390,7 +395,7 @@ static void create_device(void) {
     // AMD FSR 3 / 4 (fsr.cpp): what the shaders of AMD's runtime use, where the GPU has it - asked for only when the
     // runtime is next to the executable (FSR 4's shaders: 16-bit types, the Vulkan memory model, compute shader
     // derivatives; its ML models: integer dot products, cooperative matrices, 8-bit floats on the GPUs that have them)
-    bool fsr_feat = fsr_wants_device_features();
+    bool fsr_feat = !g_vkc.legacy && fsr_wants_device_features();
 #ifdef VK_KHR_compute_shader_derivatives
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR have_deriv = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
@@ -418,7 +423,7 @@ static void create_device(void) {
     if (g_vk.custom_border) have_cbc.pNext = have12.pNext, have12.pNext = &have_cbc;
     if (g_vk.divisor) have_div.pNext = have12.pNext, have12.pNext = &have_div;
     if (fault) have_fault.pNext = have12.pNext, have12.pNext = &have_fault;
-    vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    vkc_get_features(g_vk.phys, &have, &have11, &have12, &have13);
     // the guest heap as dma-bufs bound into one sparse buffer (Linux: exec.c gmem_import_dmabuf, platform/linux.c).
     // Not on Intel's GPUs while the host-pointer import is there: issue #22 (Meteor Lake, i915) drew the game's text
     // garbled and its particles as huge haze, as if draws read vertex data from before the CPU's writes reached memory -
@@ -465,7 +470,7 @@ static void create_device(void) {
     bool dlss_exts = false;
     {
         const char *dl[12];
-        uint32_t ndl = dlss_device_extensions(g_vk.inst, g_vk.phys, dl, 12);
+        uint32_t ndl = g_vkc.legacy ? 0 : dlss_device_extensions(g_vk.inst, g_vk.phys, dl, 12);
         bool all = ndl > 0;
         for (uint32_t k = 0; k < ndl; k++) all &= has_ext(ep, ne, dl[k]);
         if (all && n_ext + ndl <= 24) {
@@ -549,7 +554,7 @@ static void create_device(void) {
         bool want = e ? atoi(e) != 0 : g_vk.radv_mesa >= 2603;
         bool listed = false;
         for (uint32_t i = 0; i < n_ext; i++) listed |= !strcmp(ext[i], VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
-        if (want && eds_offered && n_ext < 32) {
+        if (want && eds_offered && n_ext < 32 && !g_vkc.legacy) {
             if (!listed) ext[n_ext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME;
             eds.pNext = f.pNext, f.pNext = &eds;
             LOG("[vk] VK_EXT_extended_dynamic_state enabled%s\n", e ? "" : " (RADV from Mesa 26.3 sets up its fragment shader epilogs with it: issue #6)");
@@ -606,12 +611,12 @@ static void create_device(void) {
     // those count as not offered.
     {
         const struct { const char *name; VkBool32 *want; VkBool32 have; bool required, asked; } feat[] = {
-            {"dynamicRendering", &f13.dynamicRendering, have13.dynamicRendering, true, true},
-            {"synchronization2", &f13.synchronization2, have13.synchronization2, true, true},
-            {"shaderDemoteToHelperInvocation", &f13.shaderDemoteToHelperInvocation, have13.shaderDemoteToHelperInvocation, true, true},
-            {"shaderTerminateInvocation", &f13.shaderTerminateInvocation, have13.shaderTerminateInvocation, false, true},
-            {"maintenance4", &f13.maintenance4, have13.maintenance4, false, true},
-            {"timelineSemaphore", &f12.timelineSemaphore, have12.timelineSemaphore, true, true},
+            {"dynamicRendering", &f13.dynamicRendering, have13.dynamicRendering, true, !g_vkc.legacy},
+            {"synchronization2", &f13.synchronization2, have13.synchronization2, true, !g_vkc.legacy},
+            {"shaderDemoteToHelperInvocation", &f13.shaderDemoteToHelperInvocation, have13.shaderDemoteToHelperInvocation, !g_vkc.legacy, true},
+            {"shaderTerminateInvocation", &f13.shaderTerminateInvocation, have13.shaderTerminateInvocation, false, !g_vkc.legacy},
+            {"maintenance4", &f13.maintenance4, have13.maintenance4, false, !g_vkc.legacy},
+            {"timelineSemaphore", &f12.timelineSemaphore, have12.timelineSemaphore, !g_vkc.legacy, true},
             {"shaderInt8", &f12.shaderInt8, have12.shaderInt8, false, true},
             {"samplerMirrorClampToEdge", &f12.samplerMirrorClampToEdge, have12.samplerMirrorClampToEdge, false, true},
             {"uniformAndStorageBuffer8BitAccess", &f12.uniformAndStorageBuffer8BitAccess, have12.uniformAndStorageBuffer8BitAccess, false, true},
@@ -645,6 +650,16 @@ static void create_device(void) {
         if (*off) LOG("[vk] features this GPU doesn't offer, left off: %s\n", off);
         if (*missing) FATAL("this GPU's Vulkan driver lacks features 3DNewWorld needs: %s\n", missing);
     }
+    {   // (an older driver: vk_compat.c's structures in place of f11 -> f12 -> f13)
+        VkBaseOutStructure *p = (VkBaseOutStructure *)&f;
+        while (p->pNext != (VkBaseOutStructure *)&f11) p = p->pNext;
+        p->pNext = vkc_feature_chain(&f11, &f12, &f13);
+        extern bool maxwell_no_demote;
+        maxwell_no_demote = !g_vkc.demote;
+        // (no demote: a plain discard inside the shader took NVIDIA's driver 70 ms for the world map's scene, and leaves the
+        // neighbors' texture levels wrong; dropped at the shader's end instead, as on AMD's older cards)
+        if (g_vkc.legacy && !getenv("LARECOMP_VK_KILL_LAST") && (maxwell_no_demote || g_vk.amd_driver)) maxwell_kill_last = true;
+    }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
                                   .queueCount = 1, .pQueuePriorities = &prio};
@@ -659,17 +674,14 @@ static void create_device(void) {
     if (fsr_feat) fsr_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetDeviceProcAddr);
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
-                                 .vulkanApiVersion = VK_API_VERSION_1_3};
+                                 .vulkanApiVersion = g_vkc.api};
 #ifdef USE_VOLK  // (the allocator asks these two for the rest)
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
     ai.pVulkanFunctions = &vf;
 #endif
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
 
-    VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-                                    .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
-    VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
-    VK_CHECK(vkCreateSemaphore(g_vk.dev, &si, NULL, &g_vk.timeline));
+    g_vk.timeline = vkc_timeline_create(g_vk.dev);
     VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                   .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g_vk.qfam};
     VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &g_vk.pool));
@@ -1011,6 +1023,7 @@ bool vk_frame_begin(const float clear[4]) {
                                     .clearValue.color.float32 = {clear[0], clear[1], clear[2], clear[3]}};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&g_vk.sc_format, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkViewport vp = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     VkRect2D sc = {{0, 0}, g_vk.sc_extent};
@@ -1034,6 +1047,7 @@ void vk_frame_resume(void) {
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_vk.sc_extent}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&g_vk.sc_format, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkViewport vp = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
     VkRect2D sc = {{0, 0}, g_vk.sc_extent};

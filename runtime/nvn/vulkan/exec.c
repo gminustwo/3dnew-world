@@ -1522,6 +1522,7 @@ static void begin_pass(void) {
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {minw, minh}}, .layerCount = pass_layers,
                           .colorAttachmentCount = pass_ncolor, .pColorAttachments = ca,
                           .pDepthAttachment = has_d ? &da : NULL, .pStencilAttachment = has_s ? &sa : NULL};
+    vkc_pass_formats(pass_color, pass_ncolor, pass_depth, pass_stencil, pass_samples);
     vkCmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
@@ -2874,6 +2875,7 @@ static VkResult drv_create(Pipe *pp, VkGraphicsPipelineCreateInfo *pi) {
     DrvBuild b = {pi, crashed ? VK_NULL_HANDLE : g_vk.pcache, &pp->pipe, VK_ERROR_UNKNOWN,
                   *test && strtoull(test, NULL, 16) == h && !(crashed && strstr(test, ",o"))};
     if (crashed) pi->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    vkc_pipeline_note(h, pp->pre);
     if (plat_guarded(drv_build, &b)) {
         if (crashed && b.r == VK_SUCCESS && nlog++ < 20)
             LOG("[shader] pipeline %016llx, which the graphics driver crashed on, built without optimizing\n", (unsigned long long)h);
@@ -2963,7 +2965,7 @@ static void build_pipeline_(Pipe *pp) {
     atomic_store(&vk_last_build_ns, plat_now_ns());
     if (r == VK_SUCCESS) record_pipeline(pp);
     if (r == VK_SUCCESS && pp->pre && !pp->drawn && mem_under(pre_keep_gb)) {
-        vkDestroyPipeline(g_vk.dev, pp->pipe, NULL);
+        vkc_pipeline_destroy(pp->pipe);
         pp->pipe = VK_NULL_HANDLE;
         pp->cached = true;
         atomic_fetch_add(&pre_away, 1);
@@ -7401,6 +7403,7 @@ static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {dst->width, dst->height}},
                           .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&dst->format, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
     VkDescriptorImageInfo ii[3];
@@ -7843,6 +7846,7 @@ static void save_texture(TexBackend *b, const char *path, bool raw, bool alpha) 
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&sf, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkPipeline p = raw || alpha ? present_pipeline_fs(sf, "copy.frag") : present_pipeline(sf);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);

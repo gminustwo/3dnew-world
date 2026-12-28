@@ -28,20 +28,21 @@ bool maxwell_flow_struct;
 bool maxwell_nan_bits;
 bool maxwell_kill_last;
 bool maxwell_no_int64;
+bool maxwell_no_demote;
 bool maxwell_clip_distances;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
 const uint8_t *maxwell_dbg_vs;
 
-// KIL as GLSL's demote (GL_EXT_demote_to_helper_invocation, core in Vulkan 1.3, which the renderer requires): the
+// KIL as GLSL's demote (GL_EXT_demote_to_helper_invocation, core in Vulkan 1.3; an older driver may lack it: maxwell_no_demote): the
 // pixel's writes are dropped but it goes on as a helper, so its neighbors' derivatives - texture levels - stay right,
 // as on the Switch's GPU. A plain discard ends it: AMD's driver for the RX 570 drew noise over the models then
 // (GitHub issue #7, where LARECOMP_NO_DISCARD - no discards at all - cleared it). LARECOMP_VK_DEMOTE=0: discard.
 static bool glsl_demote(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_VK_DEMOTE"); on = !e || atoi(e) != 0; }
-    return on;
+    return on && !maxwell_no_demote;
 }
 
 #define RZ 255
