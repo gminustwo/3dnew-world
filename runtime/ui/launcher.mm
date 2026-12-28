@@ -834,6 +834,14 @@ extern "C" { bool g_cli_play; }  // runtime/hle/game.c: the start screen is up (
 // starts the game
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
 static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update)
+// ImGui's SDL backend calls a minimized window 0 x 0. A driver that still hands out its images then had the start screen
+// laid out at scale 0: ImGui stops the program at a button of no size (issue #52). Laid out as usual instead, unseen.
+static void frame_size_kept(void) {
+    static ImVec2 last(1280, 720);
+    ImVec2 &ds = ImGui::GetIO().DisplaySize;
+    if (ds.x >= 1 && ds.y >= 1) last = ds;
+    else ds = last;
+}
 static float layout_scale(ImVec2 ds) { return fminf(ds.y / 720.0f, ds.x / 1100.0f); }  // (1 at 1280 x 720)
 // A popup's heading (Inter Bold; in Settings, the menu's yellow lettering) and the room it takes
 static void popup_heading(const char *t, float size) {
@@ -1813,6 +1821,7 @@ extern "C" void launcher_wait_shaders(const char *root) {
         if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }  // (the app in the background: no surface)
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        frame_size_kept();
         ImGui::NewFrame();
         ImVec2 ds = io.DisplaySize;
         float s = layout_scale(ds);
@@ -2011,6 +2020,7 @@ extern "C" void launcher_run(const char *root) {
             if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplSDL3_NewFrame();
+            frame_size_kept();
             // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected

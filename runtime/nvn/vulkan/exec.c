@@ -2949,8 +2949,9 @@ static void build_pipeline_(Pipe *pp) {
     uint64_t took = plat_now_ns() - t0;
     if (r != VK_SUCCESS) {
         static int n;
-        if (n++ < 10) LOG("[vk] pipeline creation failed: %d (vs %llx fs %llx)\n", r, (unsigned long long)k->prog->code[0],
-                          (unsigned long long)k->prog->code[1]);
+        if (n++ < 10) LOG("[vk] pipeline creation failed: %d (pipeline %016llx of program %016llx%s)\n", r,
+                          (unsigned long long)(pp->rh ? pp->rh : pipe_record_hash(pp)), (unsigned long long)k->prog->ckey,
+                          k->prog->has_gs ? ", geometry shader" : "");
     }
     {   // the slow builds in play (a first visit's waits: issue #61's gallery models sat dark 15-35 s while theirs built)
         static _Atomic int nslow;
