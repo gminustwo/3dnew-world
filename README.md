@@ -41,6 +41,8 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - Field of view (F1 menu, Gameplay tab)
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected
+- Bindings for every controller, or for one kind of controller alone (Settings > Controls > Bindings for). A controller
+  Windows or Linux sees but doesn't recognize can be set up there too: it asks for each button in turn
 - Online co-op in the game's own menu: Local/Online > Online Play. Join an open room, enter a friend's room code, or
   make an open or closed room; the copies talk directly when they can and through a relay when they can't, on any
   home network (or always through the relay, so no one sees another player's internet address). A panel shows each

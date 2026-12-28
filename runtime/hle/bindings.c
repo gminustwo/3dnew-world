@@ -7,6 +7,7 @@
 
 #include "../hle.h"
 #include "../input_bind.h"
+#include "../padmap.h"
 #include "../settings.h"
 
 _Static_assert(PADB_LTRIGGER == SDL_GAMEPAD_BUTTON_COUNT, "trigger pseudo-buttons follow SDL's buttons");
@@ -104,6 +105,70 @@ void bind_gamecube_set(bool on) {
                                           : "off: the controller's own bindings");
 }
 
+// ------------------------------------------------------------------ a controller's own bindings
+#define OWN_MAX 32
+#define OWN_SHARED (-2)  // (as every controller's: g_bind_pad)
+typedef struct { char kind[20], name[64]; int16_t t[BIND_PAD_COUNT]; } Own;
+static Own g_own[OWN_MAX];  // (an entry stays where it is: input.c keeps its number)
+static _Atomic int g_nown;
+static _Atomic int g_edit = -1;
+
+static int own_entry_(const char *kind, const char *name) {
+    int n = g_nown;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(g_own[i].kind, kind)) {
+            if (name && *name) snprintf(g_own[i].name, sizeof g_own[i].name, "%s", name);
+            return i;
+        }
+    if (n == OWN_MAX) return -1;
+    snprintf(g_own[n].kind, sizeof g_own[n].kind, "%s", kind);
+    snprintf(g_own[n].name, sizeof g_own[n].name, "%s", name ? name : "");
+    for (int k = 0; k < BIND_PAD_COUNT; k++) g_own[n].t[k] = OWN_SHARED;
+    g_nown = n + 1;
+    return n;
+}
+
+static int own_entry(const char *kind, const char *name) {  // (the event thread and the menu's ask)
+    static SDL_SpinLock lock;
+    SDL_LockSpinlock(&lock);
+    int i = own_entry_(kind, name);
+    SDL_UnlockSpinlock(&lock);
+    return i;
+}
+
+int bind_own_of(uint32_t which) {
+    if (!which) return -1;
+    uint16_t v = SDL_GetJoystickVendorForID(which), p = SDL_GetJoystickProductForID(which);
+    const char *name = SDL_GetJoystickNameForID(which);
+    char kind[20], clean[64];
+    if (v && v != 0xFFFF && p) snprintf(kind, sizeof kind, "%04x%04x", v, p);
+    else {  // (a generic one: by its name)
+        uint32_t h = 2166136261u;
+        for (const char *c = name ? name : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+        snprintf(kind, sizeof kind, "n%08x", h);
+    }
+    snprintf(clean, sizeof clean, "%s", name ? name : "");
+    for (char *c = clean; *c; c++) if ((uint8_t)*c < 32) *c = ' ';
+    return own_entry(kind, clean);
+}
+
+int bind_pad_host(int own, int slot) {
+    int h = own >= 0 && own < g_nown ? g_own[own].t[slot] : OWN_SHARED;
+    return h == OWN_SHARED ? g_bind_pad[slot] : h;
+}
+bool bind_own_any(int own) {
+    for (int k = 0; own >= 0 && own < g_nown && k < BIND_PAD_COUNT; k++) if (g_own[own].t[k] != OWN_SHARED) return true;
+    return false;
+}
+void bind_edit_set(int own) { g_edit = own >= 0 && own < g_nown ? own : -1; }
+int bind_edit(void) { return g_edit; }
+int bind_edit_host(int slot) { return bind_pad_host(g_edit, slot); }
+static const char *edit_name(void) { return g_edit < 0 ? "controller" : g_own[g_edit].name[0] ? g_own[g_edit].name : g_own[g_edit].kind; }
+static void edit_put(int slot, int host) {  // (the same as every controller's: not a binding of its own)
+    if (g_edit < 0) g_bind_pad[slot] = (int16_t)host;
+    else g_own[g_edit].t[slot] = (int16_t)(host == g_bind_pad[slot] ? OWN_SHARED : host);
+}
+
 const char *const g_face_names[FACE_COUNT] = {"labels", "nintendo", "xbox"};
 
 // The game's controller (runtime/hle/input.c: none in a scripted run) and its SDL_GamepadType (LARECOMP_PAD_TYPE's
@@ -177,7 +242,10 @@ void bind_set_face_buttons(int mode) {
     if (mode < 0 || mode >= FACE_COUNT || mode == g_settings.face_buttons) return;
     int16_t *t = std_table();
     if ((mode == FACE_XBOX) != (g_settings.face_buttons == FACE_XBOX))
-        for (int i = 0; i < BIND_PAD_COUNT; i++) t[i] = (int16_t)face_swap(t[i]);
+        for (int i = 0; i < BIND_PAD_COUNT; i++) {
+            t[i] = (int16_t)face_swap(t[i]);
+            for (int o = 0; o < g_nown; o++) g_own[o].t[i] = (int16_t)face_swap(g_own[o].t[i]);
+        }
     g_settings.face_buttons = mode;
     LOG("[input] face buttons: %s\n", g_face_names[mode]);
 }
@@ -325,6 +393,12 @@ int bind_label_family(void) {
 static void result(int kind, int dev, int slot, int other);
 
 void bind_reset(int dev) {  // (the controller's: those of the face buttons setting)
+    if (dev == BIND_DEV_PAD && g_edit >= 0) {  // (one controller's: every controller's again)
+        for (int i = 0; i < BIND_PAD_COUNT; i++) g_own[g_edit].t[i] = OWN_SHARED;
+        LOG("[input] %s: no bindings of its own\n", edit_name());
+        result(5, dev, -1, -1);
+        return;
+    }
     if (dev == BIND_DEV_PAD) for (int i = 0; i < BIND_PAD_COUNT; i++) g_bind_pad[i] = def_pad(i);
     else memcpy(g_bind_key, def_keys(), sizeof g_bind_key), memset(g_bind_key_mod, 0, sizeof g_bind_key_mod);
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : g_kbo_on ? "keyboard-only" : "keyboard");
@@ -339,6 +413,7 @@ static bool keys_default(const int16_t *t, int16_t (*mods)[BIND_MODS], const int
 }
 
 bool bind_is_default_slot(int dev, int slot) {
+    if (dev == BIND_DEV_PAD && g_edit >= 0) return g_own[g_edit].t[slot] == OWN_SHARED;
     if (dev == BIND_DEV_PAD) return g_bind_pad[slot] == def_pad(slot);
     return keys_default(g_bind_key, g_bind_key_mod, def_keys(), slot);
 }
@@ -441,12 +516,15 @@ int bind_last_result(int *dev, int *slot, int *other, int *serial) {
 
 // Bind `host` to `slot`; an input already on `host` takes the slot's old binding (swap).
 static void assign(int dev, int slot, int host) {
-    int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
-    int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT, other = -1;
-    for (int i = 0; i < n; i++)
-        if (i != slot && t[i] == host) { other = i; t[i] = t[slot]; }
-    t[slot] = (int16_t)host;
-    LOG("[input] %s %s -> %s%s%s%s\n", dev == BIND_DEV_PAD ? "controller" : "keyboard", k_names[slot],
+    // (dev: the controller - the keyboard's are assign_keys')
+    int other = -1, was = bind_edit_host(slot), now[BIND_PAD_COUNT];
+    for (int i = 0; i < BIND_PAD_COUNT; i++) now[i] = bind_edit_host(i);
+    for (int i = 0; i < BIND_PAD_COUNT; i++)
+        if (i != slot && now[i] == host) { other = i; now[i] = was; edit_put(i, was); }
+    now[slot] = host;
+    edit_put(slot, host);
+    const int *t = now;
+    LOG("[input] %s %s -> %s%s%s%s\n", edit_name(), k_names[slot],
         dev == BIND_DEV_PAD ? k_pad_ini[host] : bind_key_label(host), other >= 0 ? " (swapped with " : "",
         other >= 0 ? k_names[other] : "", other >= 0 ? ")" : "");
     if (other >= 0) LOG("[input]   %s -> %s\n", k_names[other], dev == BIND_DEV_PAD ? k_pad_ini[t[other]] : bind_key_label(t[other]));
@@ -481,7 +559,7 @@ static void assign_keys(int slot, const int *keys, int n) {
 
 void bind_reset_slot(int dev, int slot) {
     if (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT) || bind_is_default_slot(dev, slot)) return;
-    if (dev == BIND_DEV_PAD) { assign(dev, slot, def_pad(slot)); return; }
+    if (dev == BIND_DEV_PAD) { assign(dev, slot, g_edit >= 0 ? g_bind_pad[slot] : def_pad(slot)); return; }
     int k = def_keys()[slot];
     if (k) { assign_keys(slot, &k, 1); return; }
     set_keys(slot, NULL, 0);  // (no key by default)
@@ -490,6 +568,7 @@ void bind_reset_slot(int dev, int slot) {
 }
 
 bool bind_capture_event(const SDL_Event *e) {
+    if (padmap_event(e)) return true;  // (the controller being set up)
     int dev = cap_dev;
     if (dev < 0) return false;
     switch (e->type) {
@@ -517,6 +596,7 @@ bool bind_capture_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         // Home / Guide opens the menu; a keyboard capture ignores the controller (it times out, or Esc)
         if (dev != BIND_DEV_PAD || e->gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE || e->gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT) return true;
+        if (g_edit >= 0 && bind_own_of(e->gbutton.which) != g_edit) return true;  // (its own binding: its own button)
         cap_dev = -1;
         assign(dev, cap_slot, e->gbutton.button);
         return true;
@@ -538,7 +618,7 @@ bool bind_capture_event(const SDL_Event *e) {
         key_capture_finish();
         return true;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (dev == BIND_DEV_PAD && e->gaxis.value > 16000 &&
+        if (dev == BIND_DEV_PAD && e->gaxis.value > 16000 && (g_edit < 0 || bind_own_of(e->gaxis.which) == g_edit) &&
             (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
             cap_dev = -1;
             assign(dev, cap_slot, e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? PADB_LTRIGGER : PADB_RTRIGGER);
@@ -585,6 +665,18 @@ bool bind_settings_load(const char *key, const char *val) {
         if (i >= 0 && i < BIND_PAD_COUNT && h >= 0) gc_table()[i] = (int16_t)h;
         return true;
     }
+    if (!strncmp(key, "bind_own_", 9)) {  // bind_own_<kind>_<input>: a controller's own
+        char kind[20];
+        const char *u = strchr(key + 9, '_');
+        if (!u || u == key + 9 || u - (key + 9) >= (int)sizeof kind) return true;
+        snprintf(kind, sizeof kind, "%.*s", (int)(u - (key + 9)), key + 9);
+        bool name = !strcmp(u + 1, "name");
+        int i = name ? -1 : bind_slot_from_name(u + 1), h = name ? -1 : bind_pad_from_name(val);
+        if (!name && (i < 0 || i >= BIND_PAD_COUNT || h < 0)) return true;
+        int o = own_entry(kind, name ? val : NULL);
+        if (o >= 0 && !name) g_own[o].t[i] = (int16_t)h;
+        return true;
+    }
     bool pad = !strncmp(key, "bind_pad_", 9), kb = !strncmp(key, "bind_key_", 9);
     if (!pad && !kb) return false;
     if (kb && !keys_fps) {
@@ -625,6 +717,13 @@ void bind_settings_save(void (*put)(void *ctx, const char *fmt, ...), void *ctx)
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g[i] != k_def_gc[i] && g[i] >= 0 && g[i] < PADB_HOST_COUNT)
             put(ctx, "bind_gc_%s = %s\n", k_ini[i], k_pad_ini[g[i]]);
+    for (int o = 0; o < g_nown; o++) {
+        if (!bind_own_any(o)) continue;
+        put(ctx, "bind_own_%s_name = %s\n", g_own[o].kind, g_own[o].name);
+        for (int i = 0; i < BIND_PAD_COUNT; i++)
+            if (g_own[o].t[i] >= 0 && g_own[o].t[i] < PADB_HOST_COUNT)
+                put(ctx, "bind_own_%s_%s = %s\n", g_own[o].kind, k_ini[i], k_pad_ini[g_own[o].t[i]]);
+    }
     put(ctx, "bind_keys = fps\n");
     save_keys(put, ctx, "key", km_keys(), km_mods(), k_def_key, 0, BIND_PLAY_KEY_COUNT);
     save_keys(put, ctx, "key", g_bind_key, g_bind_key_mod, k_def_key, BIND_PLAY_KEY_COUNT, BIND_KEY_COUNT);  // (menu keys)

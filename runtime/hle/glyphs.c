@@ -221,10 +221,11 @@ void glyphs_frame(void) {  // what the icons depend on: the set, the bindings, m
         int k = g_bind_key[i ? BIND_MENU_BACK : BIND_MENU_ACCEPT];
         if (k > 0 && k < SDL_SCANCODE_COUNT) menu_for[i ? BIND_B : BIND_A] = k;
     }
+    extern int input_pad_own(void);  // (player 1's controller may have bindings of its own)
     int16_t pad_now[BIND_PAD_COUNT], key_now[BIND_PAD_COUNT], mod_now[BIND_PAD_COUNT][BIND_MODS] = {{0}};
     for (int i = 0; i < BIND_PAD_COUNT; i++) {
         pad_now[i] = menu && (g_settings.face_buttons == FACE_LABELS || bind_gamecube_active()) && i <= BIND_Y
-                         ? (int16_t)bind_label_host(i) : g_bind_pad[i];
+                         ? (int16_t)bind_label_host(i) : (int16_t)bind_pad_host(input_pad_own(), i);
         int k = g_bind_key[i];
         if (menu && menu_for[i]) k = menu_for[i];
         else if (menu && input_menu_key(k) >= 0) k = 0;  // (none: the game's own icon)

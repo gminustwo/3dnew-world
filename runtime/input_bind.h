@@ -38,7 +38,16 @@ enum { PADB_LTRIGGER = 26 /* SDL_GAMEPAD_BUTTON_COUNT */, PADB_RTRIGGER, PADB_HO
 enum { BIND_MOUSE_LEFT = 512 /* SDL_SCANCODE_COUNT */, BIND_MOUSE_MIDDLE, BIND_MOUSE_RIGHT, BIND_MOUSE_X1, BIND_MOUSE_X2,
        BIND_WHEEL_UP, BIND_WHEEL_DOWN, BIND_KEY_HOST_COUNT };
 
-extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button
+extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button: every controller's, but for its own (below)
+// A controller's own bindings (discussion #55: two different controllers in co-op): the buttons it has other than
+// g_bind_pad's. Told apart by kind - vendor and product, or the name where it reports none - so two of the same share
+// them, and so do all the ones Steam Input stands in front of. 3dnewworld.ini: bind_own_<kind>_<input>, _name.
+int bind_own_of(uint32_t which);               // its number (SDL_JoystickID; 0: none, -1), for the ones below
+int bind_pad_host(int own, int slot);          // the PADB value of Switch button `slot` on that controller
+bool bind_own_any(int own);                    // it has bindings of its own
+void bind_edit_set(int own);                   // whose the Controls page changes, shows and resets: -1 all controllers'
+int bind_edit(void);
+int bind_edit_host(int slot);                  // the PADB value the page shows
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode / BIND_MOUSE_* per input (0 = none)
 // A keyboard binding can be a combo (issue #30: E + 1 for a visor, 1 for a beam): g_bind_key is the key that completes
 // it, these the ones held with it, in the order they were pressed (0 = none). In play a binding is on while all its
