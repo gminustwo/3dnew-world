@@ -25,7 +25,7 @@ extern VkCompat g_vkc;
 // ---- choosing and making the device (device.c)
 uint32_t vkc_instance_api(void);          // the version the instance asks for (LARECOMP_VK11: an older one)
 uint32_t vkc_device_api(uint32_t have);   // the version a device offering `have` is used as; 0: too old
-void vkc_use(uint32_t api);               // the chosen device's
+void vkc_use(const VkPhysicalDeviceProperties *p);  // the chosen device's
 void vkc_extensions(const VkExtensionProperties *offered, uint32_t n, const char **ext, uint32_t *n_ext, uint32_t max);
 // vkGetPhysicalDeviceFeatures2 for have -> have11 -> have12 -> ... -> have13, filled on an older driver from the
 // structures it knows

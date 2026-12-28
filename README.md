@@ -159,7 +159,7 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DNewWorld on the phone. It needs a controller, and a graphics driver with Vulkan 1.3 is best. Phones that
+4. Open 3DNewWorld on the phone. It needs a controller; 8 GB of RAM and a graphics driver with Vulkan 1.3 are best. Phones that
    stay at Vulkan 1.1 or 1.2 (an Adreno 650, for one) are drawn a slower way that no such phone has tried yet.
 
 **Another graphics driver (after v1.4.0):** wrong colors, missing things or a black screen are often the phone's

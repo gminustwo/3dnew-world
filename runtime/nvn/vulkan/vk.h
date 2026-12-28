@@ -43,6 +43,7 @@ typedef struct {
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
     bool custom_border, divisor, host_import;
+    bool memory_budget;   // the driver says how much memory it has left (VK_EXT_memory_budget)
     bool mirror_clamp;  // VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE (samplerMirrorClampToEdge; else mirrored repeat)
     bool depth_clamp;   // depthClamp (nvnCommandBufferSetDepthClamp: pipelines with depthClampEnable)
     bool qsparse;       // the queue binds sparse memory (VK_QUEUE_SPARSE_BINDING_BIT)
@@ -94,6 +95,7 @@ VkSpan vk_transient(uint64_t size, uint64_t align);
 VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align);
 VkSpan vk_readback(uint64_t size);  // host-cached GPU -> CPU staging (read right after the copy completes)
 bool vk_transient_sysmem(void);  // the ring has a chunk in system memory (no resizable BAR)
+bool vk_heap_share_hung(void);   // the driver never came back from sharing the guest heap (exec.c)
 // device-local memory for the submission being recorded, GPU access only (ptr NULL; buf NULL: no memory)
 VkSpan vk_gpu_scratch(uint64_t size, uint64_t align);
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout);
@@ -174,6 +176,8 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
 uint32_t vk_render_layers(NvnTexture *t, const NvnTextureView *v, bool has_view);  // layers a render view binds
 int vk_live_textures(void);  // NVN textures with a backend (stats)
 int vk_live_images(void);    // their images (shared ones count once)
+void vk_memory_stats(int *used_mb, int *budget_mb);  // the GPU's memory in use and what the system lets us have
+void vk_textures_trim(void); // lets unused ones go when the GPU's memory is short
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect);
 VkImageView vk_dummy_view(int textype);

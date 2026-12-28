@@ -689,6 +689,85 @@ void vk_textures_reset(void) {
     LOG("[vk] reboot: %d textures released\n", n);
 }
 
+// ---- when the GPU's memory runs short
+// The game keeps every texture it has loaded in its heap - the world map all eight worlds' - and each one it ever drew
+// had an image until the game let the texture go: 1,460 of them on the map after a walk through three worlds. On a 2 GB
+// card that was more than fits: the driver moved some into the computer's memory, and the map went from 60 to 20 fps
+// until 3DNewWorld was started again (issue #51: GTX 950, a pipe into World 7). So over 75% of what the system lets us
+// have, images nothing drew with for 5 seconds go, the longest unused first, down to 65%; the texture is still in the
+// game's memory, and its next use loads it again. Not the ones the GPU made, nor movies, mods and button icons.
+// Space given back inside VMA's blocks counts as free: the next images go there. LARECOMP_TEST_VRAM_MB=<n> (test): as if
+// the system let us have that much, and unused for a second is enough.
+static bool gpu_memory(uint64_t *used, uint64_t *budget, bool free_too) {  // (free_too: with the blocks' free space)
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(g_vk.vma, &mp);
+    uint32_t h = UINT32_MAX;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
+        if ((mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && (h == UINT32_MAX || mp->memoryHeaps[i].size > mp->memoryHeaps[h].size))
+            h = i;
+    if (h == UINT32_MAX) return false;
+    VmaBudget bud[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(g_vk.vma, bud);
+    *used = bud[h].usage, *budget = bud[h].budget;
+    if (g_vk.memory_budget) {  // (what the driver says: other programs' use lowers the budget)
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT mb = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &mb};
+        vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &p2);
+        if (mb.heapBudget[h]) *used = mb.heapUsage[h], *budget = mb.heapBudget[h];
+    }
+    uint64_t spare = free_too ? 0 : bud[h].statistics.blockBytes - bud[h].statistics.allocationBytes;
+    *used -= spare < *used ? spare : *used;
+    return *budget != 0;
+}
+
+typedef struct { NvnTexture *t; uint64_t frame; } Idle;
+static int idle_cmp(const void *a, const void *b) {
+    uint64_t x = ((const Idle *)a)->frame, y = ((const Idle *)b)->frame;
+    return x < y ? -1 : x > y;
+}
+
+void vk_memory_stats(int *used_mb, int *budget_mb) {  // (the log's performance line)
+    uint64_t used, budget;
+    if (!gpu_memory(&used, &budget, true)) used = budget = 0;
+    *used_mb = (int)(used >> 20), *budget_mb = (int)(budget >> 20);
+}
+
+void vk_textures_trim(void) {  // (the render thread, between two frames)
+    static long test = -1;
+    if (test < 0) test = getenv("LARECOMP_TEST_VRAM_MB") ? atol(getenv("LARECOMP_TEST_VRAM_MB")) : 0;
+    uint64_t frame = vk_frame_counter(), used, budget, idle = test ? 60 : 300;
+    if (frame % 30 || !gpu_memory(&used, &budget, false)) return;
+    if (test) budget = (uint64_t)test << 20;
+    static bool high;
+    if (used < budget / 4 * 3) { high = false; return; }
+    Idle *l = malloc((size_t)(g_nlive + 1) * sizeof *l);
+    int n = 0;
+    for (int i = 0; l && i < g_nlive; i++) {
+        const TexBackend *b = g_live[i]->backend;
+        if (b && b->image && b->mem && b->uploaded && !b->gpu_owned && !b->scalable && !b->presented && !b->shown && b->refs == 1 &&
+            !b->sparse && !b->pg_addr && !b->pending_rgba && !b->movie && !b->mod && !b->mod_img && !b->suit && !b->glyph &&
+            !b->glyph_font && b->checked_frame + idle < frame)
+            l[n++] = (Idle){g_live[i], b->checked_frame};
+    }
+    if (n) qsort(l, (size_t)n, sizeof *l, idle_cmp);
+    uint64_t want = used - budget / 20 * 13, freed = 0;
+    int k = 0;
+    for (; k < n && k < 200 && freed < want; k++) {
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(g_vk.vma, ((TexBackend *)l[k].t->backend)->mem, &ai);
+        freed += ai.size;
+        backend_texture_destroyed(l[k].t);
+    }
+    free(l);
+    static int told;
+    if ((k || !high) && told < 40) {
+        told++;
+        LOG("[vk] the GPU's memory is short: %llu of %llu MB in use; %d textures not drawn lately let go (%llu MB), %d kept\n",
+            (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), k, (unsigned long long)(freed >> 20), g_nlive);
+    }
+    high = true;
+}
+
 // ================================================================== uploads
 static uint64_t full_hash_budget, full_hash_budget_frame;
 

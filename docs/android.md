@@ -4,6 +4,9 @@
 is drawn a slower way that no such phone has tried yet). Players have the game running on phones with a Mali-G715 and an Adreno 830; others still stop while starting
 or show a black screen, and none of it has been tested on a phone here. If yours does, the log says why.
 
+A phone or tablet with 8 GB of RAM is recommended: the game takes over 3 GB of it, and with 4 GB Android closes it while
+it loads.
+
 The start screen (Play, Settings, a notice when a new version is out) comes first, as on a computer; **Settings >
 Prelaunch > Skip this start screen** goes straight into the game. (v1.4.0 and older always do.)
 

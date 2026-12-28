@@ -2157,6 +2157,11 @@ extern "C" void launcher_run(const char *root) {
                           "Settings > Prelaunch > Build for Android. Then copy the \"extracted\" folder it makes into "
                           "Android/data/io.github.sm3dwrecomp/files on this phone.", btn = "Check again", bic = clean::I_NONE;
 #endif
+#ifdef __ANDROID__
+                else if (ready && SDL_GetSystemRAM() > 0 && SDL_GetSystemRAM() < 5000)  // (issue #64: a tablet with 4 GB, closed by Android at 99%)
+                    sub = "This device has about " + std::to_string((SDL_GetSystemRAM() + 512) / 1024) + " GB of RAM. The game takes over 3 GB of it: "
+                          "Android will probably close it while it loads. 8 GB is recommended.", btn = "Play";
+#endif
                 else if (ready) sub = std::string("Recompiled from your own copy (Nintendo Switch, version ") + game_files_version() + ").", btn = "Play";
                 else if (status == FILES_INCOMPLETE)
                     sub = "Some of the game's files are missing from 3DNewWorld's copy: choose your game files again.", btn = "Set up", bic = clean::I_DOWNLOAD;

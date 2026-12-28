@@ -26,7 +26,8 @@ static int test_mode(void) {
 
 // ================================================================== the device
 uint32_t vkc_instance_api(void) {
-    return test_mode() == 3 ? VK_API_VERSION_1_2 : test_mode() ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3;
+    int m = test_mode();
+    return m == 3 ? VK_API_VERSION_1_2 : m == 1 || m == 2 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3;
 }
 
 uint32_t vkc_device_api(uint32_t have) {
@@ -35,7 +36,24 @@ uint32_t vkc_device_api(uint32_t have) {
            have >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : 0;
 }
 
-void vkc_use(uint32_t api) {
+// Intel's last Windows driver for the 6th to 10th generation's graphics (HD 520 and on: 101.2xxx) says Vulkan 1.3 but
+// crashed in its vkCmdBeginRendering at the first 3D scene, with every version of the port (issue #39: four logs, the
+// same call): render passes there, which it has had all along. LARECOMP_VK11=4 (test): a 1.3 driver taken like that.
+static bool old_intel(const VkPhysicalDeviceProperties *p) {
+    if (test_mode() == 4) return true;
+#ifdef _WIN32
+    return !getenv("LARECOMP_VK11") && p->vendorID == 0x8086 && p->driverVersion >> 14 == 101 && (p->driverVersion & 0x3FFF) < 3000;
+#else
+    return false;
+#endif
+}
+
+void vkc_use(const VkPhysicalDeviceProperties *p) {
+    uint32_t api = vkc_device_api(p->apiVersion);
+    if (api == VK_API_VERSION_1_3 && old_intel(p)) {
+        LOG("[vk] this driver's Vulkan 1.3 way of drawing crashes: taken as Vulkan 1.2\n");
+        api = VK_API_VERSION_1_2;
+    }
     g_vkc.api = api;
     g_vkc.legacy = api < VK_API_VERSION_1_3;
     g_vkc.timeline = g_vkc.demote = !g_vkc.legacy;

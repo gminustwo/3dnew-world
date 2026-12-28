@@ -207,7 +207,7 @@ static bool pick_device(void) {
     g_vk.phys = pd[best];
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
-    vkc_use(vkc_device_api(g_vk.props.apiVersion));
+    vkc_use(&g_vk.props);
     {   // (Mesa's llvmpipe: 2 GB, less than the guest heap the renderer imports in one piece - exec.c gmem_info)
         VkPhysicalDeviceMaintenance4Properties m4 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES};
         VkPhysicalDeviceMaintenance3Properties m3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
@@ -375,6 +375,7 @@ static void create_device(void) {
     if (g_vk.custom_border) ext[n_ext++] = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     g_vk.divisor = has_ext(ep, ne, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
     if (g_vk.divisor) ext[n_ext++] = VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
+    g_vk.memory_budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (asked of the GPU itself: textures.c)
     g_vk.host_import = has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);  // guest heap as a GPU buffer (exec.c)
     if (g_vk.host_import) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
     bool fault = has_ext(ep, ne, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);  // device-lost diagnostics (vk_device_fault_report)
@@ -441,6 +442,11 @@ static void create_device(void) {
         LOG("[vk] guest heap as dma-bufs: not on an Intel GPU (not kept coherent with the CPU there): host-pointer import\n");
     }
     if (g_vk.dmabuf_import) g_vk.small_mem = false;  // (Linux: the whole heap, as it always was there)
+    if (g_vk.host_import && !g_vk.dmabuf_import && vk_heap_share_hung()) {
+        g_vk.host_import = false;
+        LOG("[vk] this graphics driver hung sharing the game's memory in an earlier start (cache/heap_share_hung.txt): done "
+            "without\n");
+    }
     if (!g_vk.host_import && !g_vk.dmabuf_import)  // (Qualcomm's driver on phones, Wine: discussion #36)
         LOG("[vk] no VK_EXT_external_memory_host: the text's data is copied for each draw; what the GPU computes for the game "
             "(some of Bowser's Fury's effects) isn't kept\n");
@@ -1335,6 +1341,7 @@ void backend_present(NvnTexture *t) {
     reboot_test_frame(total_frames);
     extern void vk_level_change_check(void);
     vk_level_change_check();
+    vk_textures_trim();
     static long shot_every = -1;
     if (shot_every < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_EVERY"); shot_every = e ? atol(e) : 0; }
     extern bool g_debug_frame;
