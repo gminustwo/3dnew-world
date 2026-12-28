@@ -530,7 +530,11 @@ NVN(nvnCommandBufferFenceSync) {
     record(c, CMD_FENCE_SYNC, 0, &s);
 }
 PLAIN(nvnCommandBufferWaitSync, CMD_WAIT_SYNC)
-PLAIN(nvnCommandBufferBarrier, CMD_BARRIER)
+NVN(nvnCommandBufferBarrier) {
+    Snap s = snap(c);
+    CmdRec *r = record(c, CMD_BARRIER, 0, &s);
+    r->x[0] = s.x[1];  // NVN_BARRIER_* bits (exec.c snapshots)
+}
 PLAIN(nvnCommandBufferSignalEvent, CMD_SIGNAL_EVENT)
 PLAIN(nvnCommandBufferWaitEvent, CMD_WAIT_EVENT)
 NVN(nvnCommandBufferReportCounter) {

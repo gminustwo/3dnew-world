@@ -1193,15 +1193,17 @@ const char *renderer_stats(void) {
         for (int i = 0; i < CMD_COUNT; i++) if (op_counts[i]) LOG(" %d:%llu", i, (unsigned long long)op_counts[i]);
         LOG("\n");
     }
+    int mem_used, mem_budget;
+    vk_memory_stats(&mem_used, &mem_budget);
     snprintf(stats_text, sizeof stats_text,
-             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes (%llu early), wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d",
+             "%llu draws, %llu skipped [cs %llu noprog %llu prog %llu topo %llu pipe %llu list %llu], %llu passes, %llu dispatches, %llu flushes (%llu early), wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, textures %d / images %d, GPU memory %d of %d MB",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_skip[SKIP_CS],
              (unsigned long long)stat_skip[SKIP_NOPROG], (unsigned long long)stat_skip[SKIP_PROG],
              (unsigned long long)stat_skip[SKIP_TOPO], (unsigned long long)stat_skip[SKIP_PIPE],
              (unsigned long long)stat_skip[SKIP_LIST], (unsigned long long)stat_passes,
              (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (unsigned long long)stat_early, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
-             vk_live_textures(), vk_live_images());
+             vk_live_textures(), vk_live_images(), mem_used, mem_budget);
     {   // (and the game's simulation steps per second: 60 at any frame rate - 90 / 120 at 90 / 120 - and its speed,
         // game time per real time: 1 while it keeps up)
         extern uint64_t game_ticks_total(void), game_sim_ns(void);
@@ -1522,6 +1524,7 @@ static void begin_pass(void) {
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {minw, minh}}, .layerCount = pass_layers,
                           .colorAttachmentCount = pass_ncolor, .pColorAttachments = ca,
                           .pDepthAttachment = has_d ? &da : NULL, .pStencilAttachment = has_s ? &sa : NULL};
+    vkc_pass_formats(pass_color, pass_ncolor, pass_depth, pass_stencil, pass_samples);
     vkCmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
@@ -2816,9 +2819,9 @@ static void build_pipeline(void *arg) {
 }
 
 // ---- pipelines the graphics driver crashed on (cache/driver_crash.txt: driver version, pipeline, how often)
-// Intel's last driver for the HD Graphics 520 (101.2115) reads a null pointer building one of 3D World's particle
-// pipelines: in the pre-load first, then in play, where the game first drew with it, at every start (issue #39). The
-// call is guarded (plat_guarded, Windows): the pipeline is noted, its draws are left out of this session, the next one
+// Made for issue #39, whose crash turned out to be another call (vk_compat.c old_intel); kept for a driver that does
+// crash building one. The call is guarded (plat_guarded, Windows): the pipeline is noted, its draws are left out of this
+// session, the next one
 // has the driver build it without optimizing, and after a second crash not at all. Another driver version starts over.
 #define DRV_CRASH_PATH "cache/driver_crash.txt"
 static struct { uint64_t pipe; int n; } drv_crash[64];
@@ -2874,6 +2877,7 @@ static VkResult drv_create(Pipe *pp, VkGraphicsPipelineCreateInfo *pi) {
     DrvBuild b = {pi, crashed ? VK_NULL_HANDLE : g_vk.pcache, &pp->pipe, VK_ERROR_UNKNOWN,
                   *test && strtoull(test, NULL, 16) == h && !(crashed && strstr(test, ",o"))};
     if (crashed) pi->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    vkc_pipeline_note(h, pp->pre);
     if (plat_guarded(drv_build, &b)) {
         if (crashed && b.r == VK_SUCCESS && nlog++ < 20)
             LOG("[shader] pipeline %016llx, which the graphics driver crashed on, built without optimizing\n", (unsigned long long)h);
@@ -2949,8 +2953,9 @@ static void build_pipeline_(Pipe *pp) {
     uint64_t took = plat_now_ns() - t0;
     if (r != VK_SUCCESS) {
         static int n;
-        if (n++ < 10) LOG("[vk] pipeline creation failed: %d (vs %llx fs %llx)\n", r, (unsigned long long)k->prog->code[0],
-                          (unsigned long long)k->prog->code[1]);
+        if (n++ < 10) LOG("[vk] pipeline creation failed: %d (pipeline %016llx of program %016llx%s)\n", r,
+                          (unsigned long long)(pp->rh ? pp->rh : pipe_record_hash(pp)), (unsigned long long)k->prog->ckey,
+                          k->prog->has_gs ? ", geometry shader" : "");
     }
     {   // the slow builds in play (a first visit's waits: issue #61's gallery models sat dark 15-35 s while theirs built)
         static _Atomic int nslow;
@@ -2962,7 +2967,7 @@ static void build_pipeline_(Pipe *pp) {
     atomic_store(&vk_last_build_ns, plat_now_ns());
     if (r == VK_SUCCESS) record_pipeline(pp);
     if (r == VK_SUCCESS && pp->pre && !pp->drawn && mem_under(pre_keep_gb)) {
-        vkDestroyPipeline(g_vk.dev, pp->pipe, NULL);
+        vkc_pipeline_destroy(pp->pipe);
         pp->pipe = VK_NULL_HANDLE;
         pp->cached = true;
         atomic_fetch_add(&pre_away, 1);
@@ -3772,8 +3777,26 @@ static NvnTexture *snap_tex[8];
 static bool snap_ok[8];
 static const char *snap_why[8];
 static const char *snap_reason = "?";
+// Draws that write what they read, one after the other: each used to get a fresh copy of the whole image. A ground pound's
+// puffs read the scene's depth (kept as a color target) and write to it, 5 of them for one character: with 4 characters
+// at 4K over 50 full copies a frame, and as many cut passes (issue #59: an RTX 4080 went from 120 to 60 fps). The game
+// says where it needs what was drawn - a barrier that empties the texture cache - and it says so once before all the
+// puffs. So a copy taken since the last such barrier, for the same targets, does for the draws after it even if they
+// wrote to the image. LARECOMP_SNAPSHOT_EACH=1 (test): a fresh copy for each, as before.
+#define BARRIER_TEXTURE 0x10  // NVN_BARRIER_INVALIDATE_TEXTURE_BIT
+static uint32_t snap_epoch = 1;       // goes up at each such barrier and when other targets are set
+static uint32_t snap_taken[8];        // the copy's
+static bool snap_drawn[8];            // only draws have written since
 static void snapshots_invalidate(NvnTexture *t) {
-    for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
+    for (int i = 0; i < 8; i++) {
+        if (t && snap_tex[i] != t) continue;
+        if (snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
+        snap_drawn[i] = false;
+    }
+}
+static void snapshots_drawn(NvnTexture *t) {
+    for (int i = 0; i < 8; i++)
+        if (snap_tex[i] == t && snap_ok[i]) { snap_ok[i] = false; snap_drawn[i] = true; snap_why[i] = snap_reason; }
 }
 
 typedef struct { NvnTexture *key; TexBackend copy; } Snap;
@@ -4069,12 +4092,15 @@ static void resolve_feedback(Prog *pr) {
             int si = -1;
             for (int k = 0; k < 8; k++) if (snap_tex[k] == t) si = k;
             bool self_write = t == st.rt.depth && st.ds[0] && st.ds[1];
+            static int each = -1;
+            if (each < 0) each = getenv("LARECOMP_SNAPSHOT_EACH") != NULL;
+            bool same = !each && si >= 0 && snap_drawn[si] && snap_taken[si] == snap_epoch;  // (no barrier since the copy)
             TexBackend *src = vk_tex(t, true);
             Snap *existing = NULL;
             for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t && snaps[k].copy.image) existing = &snaps[k];
             VkImageAspectFlags sa = src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : src->aspect;
             static const VkComponentMapping id = {0};
-            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing && existing->copy.levels == (src->levels ? src->levels : 1)) {
+            if (!nosnap && si >= 0 && (snap_ok[si] || self_write || same) && existing && existing->copy.levels == (src->levels ? src->levels : 1)) {
                 feedback_tex[nfeedback] = t;
                 feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0,
                                                            existing->copy.levels, 0, 1, id, sa);
@@ -4111,6 +4137,8 @@ static void resolve_feedback(Prog *pr) {
             feedback_view[nfeedback++] = vk_image_view(dst, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, nlv, 0, 1, id, sa);
             if (si < 0) { static int rr; si = rr++ & 7; snap_tex[si] = t; }
             snap_ok[si] = true;
+            snap_drawn[si] = false;
+            snap_taken[si] = snap_epoch;
             st.rt_dirty = true;
         }
 }
@@ -4469,6 +4497,42 @@ static bool gmem_import_dmabuf(uint64_t base, uint64_t size, VkBuffer *pbuf, VkD
 #endif
 }
 
+// A driver that never comes back from the import: Mesa's on an Arc 140T with Intel's newer kernel driver, xe (issue #41:
+// v1.3.5 and v1.4.0, a black screen for minutes; it takes 0.3 to 2.5 s elsewhere). After 40 s it's noted, for this GPU
+// and driver version, and the program ends with a message: the next start does without (device.c), as on a phone.
+// LARECOMP_TEST_SHARE_HANG=<seconds> (test): the import takes that long, and a third of it is the limit.
+#define SHARE_HUNG_PATH "cache/heap_share_hung.txt"
+static _Atomic uint32_t share_going;  // (which import is on: 0 none)
+bool vk_heap_share_hung(void) {
+    FILE *f = fopen(SHARE_HUNG_PATH, "r");
+    unsigned id = 0, ver = 0;
+    bool hung = f && fscanf(f, "%x %x", &id, &ver) == 2 && id == g_vk.props.deviceID && ver == g_vk.props.driverVersion;
+    if (f) fclose(f);
+    return hung;
+}
+static double share_test(void) { const char *e = getenv("LARECOMP_TEST_SHARE_HANG"); return e ? atof(e) : 0; }
+static void *share_watch(void *arg) {
+    uint32_t mine = (uint32_t)(uintptr_t)arg;
+    double limit = share_test() > 0 ? share_test() / 3 : 40;
+    for (double t = 0; t < limit; t += 0.1) {
+        SDL_Delay(100);
+        if (atomic_load(&share_going) != mine) return NULL;
+    }
+    FILE *f = fopen(SHARE_HUNG_PATH, "w");
+    if (f) { fprintf(f, "%x %x\n", g_vk.props.deviceID, g_vk.props.driverVersion); fclose(f); }
+    FATAL("the graphics driver stopped while sharing the game's memory. Start the game again: from now on it does without "
+          "that\n");
+    return NULL;
+}
+static void share_begin(void) {
+    static uint32_t n;
+    pthread_t t;
+    atomic_store(&share_going, ++n);
+    if (pthread_create(&t, NULL, share_watch, (void *)(uintptr_t)n) == 0) pthread_detach(t);
+    if (share_test() > 0) SDL_Delay((uint32_t)(share_test() * 1000));
+}
+static void share_end(void) { atomic_store(&share_going, 0); }
+
 static uint64_t gmem_idle_ns;  // (gmem_grow) the wait for the GPU before this import, for its log line
 
 // The window [base, base + size) (heap offsets, GMEM_PIECE-aligned base) imported, replacing the current one.
@@ -4501,12 +4565,16 @@ static bool gmem_import(uint64_t base, uint64_t size) {
         gmem_untracked = true;
         LOG("[vk] sharing the guest heap with the GPU (host pointer): %llu MB...\n", (unsigned long long)(size >> 20));
 #endif
-        if (vkAllocateMemory(g_vk.dev, &ai, NULL, &mem) != VK_SUCCESS) return false;
+        share_begin();
+        VkResult ar = vkAllocateMemory(g_vk.dev, &ai, NULL, &mem);
+        if (ar != VK_SUCCESS) { share_end(); return false; }
         VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .size = size, .usage = GMEM_USAGE};
-        if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
-        vkBindBufferMemory(g_vk.dev, buf, mem, 0);
+        bool made = vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) == VK_SUCCESS;
+        if (made) vkBindBufferMemory(g_vk.dev, buf, mem, 0);
+        share_end();
+        if (!made) { vkFreeMemory(g_vk.dev, mem, NULL); return false; }
     }
     if (gmem_buf) gmem_retire();  // (the window grew: draws recorded since the last submission may use the old one)
     gmem_buf = buf;
@@ -5172,6 +5240,20 @@ static void texture_info_elem(int stage, const ShaderTexture *st_, uint32_t elem
                     view = feedback_view[k];
                     if (st_->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (2D snapshot as array: rare)
                 }
+            // LARECOMP_FEEDBACK_CHECK=1 (test; issue #61): an image sampled while the pass draws to it, without a copy
+            static int chk = -1;
+            if (chk < 0) chk = getenv("LARECOMP_FEEDBACK_CHECK") != NULL;
+            for (int k = -1; chk && k < st.rt.ncolor; k++) {
+                NvnTexture *at = k < 0 ? st.rt.depth : st.rt.color[k];
+                TexBackend *ab = at ? at->backend : NULL, *sb = e->tex->backend;
+                bool copied = false;
+                for (int f = 0; f < nfeedback; f++) copied |= feedback_tex[f] == e->tex;
+                static int said;
+                if (ab && sb && ab->image == sb->image && !copied && said++ < 40)
+                    LOG("[vk] feedback without a copy: %p (attachment %d %p) %ux%u fmt %d type %d, frame %llu fs %016llx\n", (void *)e->tex, k,
+                        (void *)at, ab->width, ab->height, ab->format, (int)st_->type, (unsigned long long)renderer_present_count(),
+                        (unsigned long long)g_cur_fs_hash);
+            }
         }
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) smp = vk_sampler(&((NvnSamplerDesc *)st.spool->entries)[tsc]);
@@ -6253,10 +6335,10 @@ static void draw_(CmdRec *r, bool indexed) {
     alias_draw_check();
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
-    if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
+    if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_drawn(st.rt.depth);
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
-        if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+        if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_drawn(st.rt.color[i]);
     dlss_before_draw();  // (the HUD mask's copy: before the pass begins)
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
@@ -7400,6 +7482,7 @@ static void post_pass_pc(VkCommandBuffer cb, const char *fs, const VkImageView *
                                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {dst->width, dst->height}},
                           .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&dst->format, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
     VkDescriptorImageInfo ii[3];
@@ -7842,6 +7925,7 @@ static void save_texture(TexBackend *b, const char *path, bool raw, bool alpha) 
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                           .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vkc_pass_formats(&sf, 1, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, 1);
     vkCmdBeginRendering(cb, &ri);
     VkPipeline p = raw || alpha ? present_pipeline_fs(sf, "copy.frag") : present_pipeline(sf);
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);
@@ -7984,7 +8068,7 @@ static void exec_list(uint64_t handle, int depth) {
             st.rt.has_dview = rt->has_dview;
             static int always = -1;
             if (always < 0) always = getenv("LARECOMP_VK_PASS_RESTART") != NULL;
-            if (always || memcmp(&prev, &st.rt, sizeof prev)) st.rt_dirty = true;
+            if (always || memcmp(&prev, &st.rt, sizeof prev)) st.rt_dirty = true, snap_epoch++;
             break;
         }
         case CMD_SET_VIEWPORTS:
@@ -8020,6 +8104,10 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
+        case CMD_BARRIER:
+            if (r->x[0] & BARRIER_TEXTURE) snap_epoch++;
+            if (ct_on()) LOG("[ct] barrier %#llx\n", (unsigned long long)r->x[0]);
+            break;
         case CMD_CLEAR_COLOR: {
             snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];

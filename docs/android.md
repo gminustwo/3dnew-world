@@ -1,11 +1,14 @@
 # 3DNewWorld on Android (experimental)
 
-**Status:** experimental (arm64-v8a; Android 13+ and a graphics driver with Vulkan 1.3, which not every Android 13
-phone has). Players have the game running on phones with a Mali-G715 and an Adreno 830; others still stop while starting
+**Status:** experimental (arm64-v8a; Android 13+; a graphics driver with Vulkan 1.3 is best, and one with 1.1 or 1.2
+is drawn a slower way that no such phone has tried yet). Players have the game running on phones with a Mali-G715 and an Adreno 830; others still stop while starting
 or show a black screen, and none of it has been tested on a phone here. If yours does, the log says why.
 
+A phone or tablet with 8 GB of RAM is recommended: the game takes over 3 GB of it, and with 4 GB Android closes it while
+it loads.
+
 The start screen (Play, Settings, a notice when a new version is out) comes first, as on a computer; **Settings >
-Prelaunch > Skip this start screen** goes straight into the game. (v1.4.0 and older always do.)
+Prelaunch > Skip this start screen** goes straight into the game. (Before v1.5.0 it always did.)
 
 What's there: the runtime as `libmain.so` in an APK (SDL3's Java activity around it), with SDL3, FFmpeg and shaderc
 built for Android. What isn't: setup on the phone (it builds the game code with a compiler, which a phone can't run:
@@ -30,20 +33,20 @@ release**, and a USB cable. No developer tools.
    hides `Android/data` on Android 11 and newer; a computer sees it.
 4. Open 3DNewWorld on the phone.
 
-The start screen says when a new version is out (**Update to ...** at the top; not yet in v1.4.0): its **Download**
+The start screen says when a new version is out (**Update to ...** at the top): its **Download**
 gets the new APK through the phone's browser, to install over the old one. After updating to a new version, the app
 says when the game code on the phone is from another version: build for Android again with the new version and copy
 `3dwgame.so` and `3dwgame.so.id` over the old ones (the game files stay).
 
 ## Another graphics driver
 
-For phones with an Adreno graphics chip (Snapdragon), after v1.4.0. The phone's own driver is often years old, and wrong
+For phones with an Adreno graphics chip (Snapdragon). The phone's own driver is often years old, and wrong
 colors, missing things, a black screen or no Vulkan 1.3 can be its fault. **Settings > Prelaunch > Graphics driver > Add
 a driver** takes another one: a `.zip` with `meta.json` and the driver's library, as Eden, Azahar and other emulators
 use them (Mesa's Turnip, for one). None comes with 3DNewWorld: download one in the phone's browser first. It's used from
 the next start on (**Restart now**).
 
-3DNewWorld goes back to the phone's own driver, and says so, when the new one can't be loaded or has no Vulkan 1.3, when
+3DNewWorld goes back to the phone's own driver, and says so, when the new one can't be loaded or has no Vulkan 1.1, when
 it crashed or hung before the game had run for 300 frames, or when it was closed before any button was pressed on the
 start screen (what a black screen looks like from here). When the phone's own driver can't run 3DNewWorld at all, a
 message box offers the choice instead of the start screen.
@@ -104,7 +107,7 @@ version's own `extracted/`.
 ## The emulator on an Apple Silicon Mac
 
 The arm64 system image runs natively there, so this is the real APK as on a phone - except the GPU: Vulkan goes
-through the emulator to the Mac's MoltenVK, with whatever features that passes on (the renderer wants Vulkan 1.3).
+through the emulator to the Mac's MoltenVK, with whatever features that passes on (the renderer is best on Vulkan 1.3).
 
     tools/android/setup_sdk.sh --emulator   # + emulator, Android 15 arm64 image, virtual device "3DWorldRecomp"
                                             #   (8 GB RAM, 32 GB storage, host GPU)

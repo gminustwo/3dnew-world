@@ -1755,7 +1755,14 @@ static void page_begin(void) {
 static bool prompts_draw(ImVec2 ds) {
     using look::k;
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const char *back = g_icons == ICONS_KEYBOARD ? "Esc" : g_icons == ICONS_PLAYSTATION ? "circle" : "B";
+    // (the button that goes back is the Face buttons setting's: Nintendo's is the bottom one, A on an Xbox controller and
+    // Cross on a PlayStation one - issue #58)
+    const char *back = "Esc";
+    if (g_icons != ICONS_KEYBOARD) {
+        int host = bind_label_host(BIND_B);
+        bool bottom = host == SDL_GAMEPAD_BUTTON_SOUTH;
+        back = g_icons == ICONS_PLAYSTATION ? (bottom ? "cross" : "circle") : g_icons == ICONS_XBOX ? (bottom ? "A" : "B") : "B";
+    }
     struct P { const char *c1, *c2, *label; };
     const P ps[] = {{"up", "down", "Choose"}, {"left", "right", "Change"}, {tab_button(false), tab_button(true), "Tabs"}, {back, NULL, "Close"}};
     float h = 24 * k, lpx = 23 * k, y = ds.y - 12 * k - h, x = g_frame.x1 - 30 * k;

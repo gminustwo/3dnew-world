@@ -463,6 +463,16 @@ void rt_layout_projection(Cpu *c) {  // (tools/patches.py: just after the DrawIn
 }
 
 // After Pane::CalculateGlobalMatrix stores pane x0's matrix (tools/patches.py)
+// The presented frame one of the game's screen transitions (a pane named Wipe..., or its parts) was last worked out in:
+// textures.c keeps_last_scene
+_Atomic uint64_t g_wipe_frame;
+static void note_wipe(uint64_t p) {
+    extern uint64_t renderer_present_count(void);
+    if (!in_guest(p)) return;
+    uint64_t parent = rd64(p + P_PARENT);
+    if (in_guest(parent) && !memcmp(pname(parent), "Wip", 3)) g_wipe_frame = renderer_present_count() + 1;
+}
+
 static void pane_matrix(Cpu *c) {
     extern double output_scale_shape(void);
     extern uint64_t game_ticks_total(void);
@@ -603,6 +613,7 @@ void rt_pane_matrix(Cpu *c) {
         if (e) sscanf(e, "%ld:%ld", &from, &to);
     }
     uint64_t p = c->x[0];
+    note_wipe(p);
     extern uint64_t vk_frame_counter(void);
     // (off unless asked for: from -1 and a frame of -1 passed the range check, and every pane the layouts moved was
     // logged - 28,000 lines in an evening's log)
@@ -616,8 +627,8 @@ void rt_pane_matrix(Cpu *c) {
     if (all < 0) all = getenv("LARECOMP_LOG_PANES_ALL") != NULL;
     if (all) {
         uint64_t parent = rd64(p + P_PARENT);
-        LOG("[panes] %ld all %s / %s (kind %d): row0 %.3f %.3f %.3f %.1f row1 %.3f %.3f %.3f %.1f row2 %.3f %.3f %.3f %.1f\n",
-            f, in_guest(parent) ? pname(parent) : "-", pname(p), pane_kind(p), m[0], m[1], m[2], m[3], m[4], m[5], m[6],
+        LOG("[panes] %ld all %s / %s (kind %d, %.0f x %.0f): row0 %.3f %.3f %.3f %.1f row1 %.3f %.3f %.3f %.1f row2 %.3f %.3f %.3f %.1f\n",
+            f, in_guest(parent) ? pname(parent) : "-", pname(p), pane_kind(p), rdf(p + P_SIZE), rdf(p + P_SIZE + 4), m[0], m[1], m[2], m[3], m[4], m[5], m[6],
             m[7], m[8], m[9], m[10], m[11]);
     }
     if (memcmp(before, m, sizeof before)) {

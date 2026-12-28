@@ -14,6 +14,7 @@
 extern "C" {
 #include "../glyphs.h"
 #include "../input_bind.h"
+#include "../padmap.h"
 #include "../settings.h"
 }
 
@@ -45,7 +46,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         if (n) snprintf(lbl, sizeof lbl, "%d  %s##%d_%d", secs, keys_name(k, n, keys, sizeof keys), dev, slot);
         else snprintf(lbl, sizeof lbl, "%d  Hold it##%d_%d", secs, dev, slot);
     } else
-        snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
+        snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(bind_edit_host(slot), fam) :
                                                bind_key_combo_name(slot, keys, sizeof keys), dev, slot);
     // changed from the default: navy text; the same button / keys on two inputs (a hand-edited 3dnewworld.ini): red
     // (the keyboard's menu keys are a set of their own: Space jumping in play and accepting in menus is no clash)
@@ -54,7 +55,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     bool dup = false;
     // (two defaults on one button aren't a clash: the GameCube layout's L is the Switch's ZL and L, its R ZR and R)
     for (int i = menu_slot ? BIND_PLAY_KEY_COUNT : 0; i < n; i++)
-        dup |= i != slot && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
+        dup |= i != slot && (dev == BIND_DEV_PAD ? bind_edit_host(i) == bind_edit_host(slot) && bind_edit_host(slot) > -1 &&
                                                        !(bind_is_default_slot(dev, i) && bind_is_default_slot(dev, slot))
                                                  : same_keys(i, slot));
     // (a button in the menu's look: waiting red, a clash orange; changed from the default, its name in yellow)
@@ -71,12 +72,57 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         bind_capture_cancel();
         bind_reset_slot(dev, slot);
     }
-    if (!waiting && !bind_is_default_slot(dev, slot) && ImGui::IsItemHovered()) ImGui::SetTooltip("Right-click: back to the default");
+    if (!waiting && !bind_is_default_slot(dev, slot) && ImGui::IsItemHovered()) ImGui::SetTooltip(dev == BIND_DEV_PAD && bind_edit() >= 0 ? "Right-click: as every controller's" : "Right-click: back to the default");
     if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
+}
+
+// Controllers SDL has no layout for (runtime/padmap.h): a row for each, and the questions while one is set up
+static void setup_rows(void) {
+    using look::k;
+    padmap_update();
+    int step, steps;
+    const char *ask, *name;
+    bool let_go, ok;
+    if (padmap_step(&step, &steps, &ask, &name, &let_go)) {
+        char v[64];
+        snprintf(v, sizeof v, "%d of %d", step, steps);
+        opt_action("Setting up a controller", v, "Press or push what the line below asks for on that controller, then let go.\n\nThe other "
+                   "controllers, the keyboard and the mouse work the menu meanwhile.");
+        ImGui::Indent(18 * k);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(look::changed, "%s: %s %s.", name, strstr(ask, "stick all") ? "push" : "press", ask);
+        ImGui::TextDisabled("%s", let_go ? "Now let go of everything." : " ");
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(18 * k);
+        if (opt_action("It has none: skip", "", "The controller has no such button or stick: on to the next question.")) padmap_skip();
+        if (opt_action("Cancel the setup", "", "Nothing is changed.")) padmap_cancel();
+        return;
+    }
+    PadmapDevice dev[4];
+    int n = padmap_devices(dev, 4);
+    for (int i = 0; i < n; i++) {
+        ImGui::PushID((int)dev[i].id);
+        if (opt_action(dev[i].own ? "Set up again" : "Set up this controller", dev[i].name,
+                       dev[i].own ? "This controller's layout was set up here (or comes from gamecontrollerdb.txt in the data folder). Set it "
+                                    "up again: a question for each button and stick."
+                                  : "3DNewWorld sees this controller, but not which of its buttons is which. Answer a question for each "
+                                    "button and stick (about a minute) and it works like any other controller from then on.\n\nThe layout is "
+                                    "kept in gamecontrollerdb.txt in the data folder, in the format SDL's games share: a line for it from the "
+                                    "community's file of that name works there too."))
+            padmap_begin(dev[i].id);
+        ImGui::PopID();
+    }
+    const char *r = padmap_result(&ok);
+    if (*r) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(ok ? look::good : look::changed, "%s", r);
+        ImGui::PopTextWrapPos();
+    }
 }
 
 // The Controls page's rows for the controller (option_rows.h): face buttons, the GameCube layout, the game's button icons
 extern "C" void controls_choices(void) {
+    setup_rows();
     {   // face buttons (bind_set_face_buttons swaps the bindings below to or from Xbox)
         static const char *const lay[FACE_COUNT] = {"As labeled", "Nintendo", "Xbox"};
         int v = g_settings.face_buttons;
@@ -125,20 +171,36 @@ extern "C" void controls_bindings_draw(void) {
     using look::k;
     int fam = bind_label_family();
     static const char *const fam_name[] = {"Nintendo", "Xbox", "PlayStation", "GameCube"};
+    // whose bindings: every controller's, or one connected controller's own (bindings.c g_own)
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    const char *pad_name = ids && n > 0 ? SDL_GetGamepadNameForID(ids[0]) : NULL;
-    char line[200];
-    if (n > 0) snprintf(line, sizeof line, "%s", pad_name ? pad_name : "Connected");
-    else snprintf(line, sizeof line, "None connected");
+    static char label[5][120];
+    const char *names[5] = {"All controllers"};
+    int own[5] = {-1}, cnt = 1, cur = 0;
+    for (int i = 0; ids && i < n && cnt < 5; i++) {
+        int o = bind_own_of(ids[i]);
+        bool listed = o < 0;
+        for (int j = 1; j < cnt; j++) listed |= own[j] == o;  // (two of a kind share theirs)
+        if (listed) continue;
+        const char *pn = SDL_GetGamepadNameForID(ids[i]);
+        snprintf(label[cnt], sizeof label[cnt], "%s%s", pn && *pn ? pn : "A controller", bind_own_any(o) ? " (its own)" : "");
+        names[cnt] = label[cnt];
+        if (o == bind_edit()) cur = cnt;
+        own[cnt++] = o;
+    }
     SDL_free(ids);
-    char d[900];
+    if (!cur && bind_edit() >= 0) bind_capture_cancel(), bind_edit_set(-1);  // (it was disconnected)
+    char d[1300];
     snprintf(d, sizeof d,
-             "Select a binding below, then press the new button (%s button names).\n\nFor the keyboard, hold the new key, or up to "
-             "three together (a combo, such as Shift + 1 while 1 alone is another binding), until the 5-second countdown ends; "
-             "if you let go first, the last keys you held together count. Esc cancels.\n\nA button or keys already in use swap "
-             "with the old ones. Right-click a binding to put it back to its default; changed ones are yellow.", fam_name[fam % 4]);
-    opt_action("Controller", line, d);
+             "Whose buttons the table below sets.\n\nAll controllers: every controller goes by these. One controller: the buttons "
+             "you change are that kind of controller's own, whichever player has it, and the rest stay as every controller's. Two "
+             "of the same kind share them, and so do all the ones Steam Input is on for (it shows them to games as one kind).\n\n"
+             "Select a binding below, then press the new button (%s button names). For the keyboard, hold the new key, or up to "
+             "three together (a combo, such as Shift + 1 while 1 alone is another binding), until the 5-second countdown ends; if "
+             "you let go first, the last keys you held together count. Esc cancels.\n\nA button or keys already in use swap with the "
+             "old ones. Right-click a binding to put it back; changed ones are yellow.", fam_name[fam % 4]);
+    if (n <= 0) opt_action("Controller", "None connected", d);
+    else if (opt_choice("Bindings for", &cur, names, cnt, 0, d)) bind_capture_cancel(), bind_edit_set(own[cur]);
     ImGui::Indent(18 * k);
 
     int cd, cs, ms;
@@ -153,14 +215,15 @@ extern "C" void controls_bindings_draw(void) {
         seen_serial = serial;
         char now[96] = "", other[96] = "";
         if (rslot >= 0) {
-            if (rdev == BIND_DEV_PAD) snprintf(now, sizeof now, "%s", bind_pad_label(g_bind_pad[rslot], fam));
+            if (rdev == BIND_DEV_PAD) snprintf(now, sizeof now, "%s", bind_pad_label(bind_edit_host(rslot), fam));
             else bind_key_combo_name(rslot, now, sizeof now);
         }
         if (rother >= 0) {
-            if (rdev == BIND_DEV_PAD) snprintf(other, sizeof other, "%s", bind_pad_label(g_bind_pad[rother], fam));
+            if (rdev == BIND_DEV_PAD) snprintf(other, sizeof other, "%s", bind_pad_label(bind_edit_host(rother), fam));
             else bind_key_combo_name(rother, other, sizeof other);
         }
-        if (kind == 5) snprintf(msg, sizeof msg, "%s bindings reset to the defaults.", rdev == BIND_DEV_PAD ? "Controller"
+        if (kind == 5 && rdev == BIND_DEV_PAD && bind_edit() >= 0) snprintf(msg, sizeof msg, "This controller has every controller's bindings again.");
+        else if (kind == 5) snprintf(msg, sizeof msg, "%s bindings reset to the defaults.", rdev == BIND_DEV_PAD ? "Controller"
                                 : bind_keyboard_only_active() ? "Keyboard-only" : "Keyboard");
         else if (kind == 1) snprintf(msg, sizeof msg, "%s is now %s.", bind_input_name(rslot), now);
         else if (kind == 2)
@@ -191,7 +254,7 @@ extern "C" void controls_bindings_draw(void) {
     if (ImGui::BeginTable("##binds", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX)) {
         ImGui::TableSetupColumn("Switch", ImGuiTableColumnFlags_WidthStretch, 0.95f);
         ImGui::TableSetupColumn("In the game", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-        ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn(bind_edit() >= 0 ? "This controller" : "Controller", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         // (Keyboard only, Controls tab: the keyboard-only layout's own bindings - bindings.c)
         ImGui::TableSetupColumn(bind_keyboard_only_active() ? "Keyboard only" : "Keyboard / mouse", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
@@ -221,7 +284,9 @@ extern "C" void controls_bindings_draw(void) {
     }
     ImGui::Unindent(18 * k);
     if (bind_is_default(BIND_DEV_PAD)) opt_disable_next();
-    if (opt_action("Reset controller to defaults", "", "Every button of the controller's column back to its default.")) {
+    if (opt_action(bind_edit() >= 0 ? "Use every controller's bindings" : "Reset controller to defaults", "",
+                   bind_edit() >= 0 ? "This controller's own bindings are dropped: it goes by those of \"All controllers\" again."
+                                    : "Every button of the controller's column back to its default.")) {
         bind_capture_cancel();
         bind_reset(BIND_DEV_PAD);
     }

@@ -41,6 +41,8 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - Field of view (F1 menu, Gameplay tab)
 - Local co-op for up to four players: each controller after the first is the next player. The controller you play
   with is player 1, even when another one is connected
+- Bindings for every controller, or for one kind of controller alone (Settings > Controls > Bindings for). A controller
+  Windows or Linux sees but doesn't recognize can be set up there too: it asks for each button in turn
 - Online co-op in the game's own menu: Local/Online > Online Play. Join an open room, enter a friend's room code, or
   make an open or closed room; the copies talk directly when they can and through a relay when they can't, on any
   home network (or always through the relay, so no one sees another player's internet address). A panel shows each
@@ -79,7 +81,8 @@ Bug reports go on [Issues](https://github.com/gminustwo/3dnew-world/issues), fea
 - **Linux:** a 64-bit x86 distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, SteamOS on
   the Steam Deck, ...)
 - A graphics card with a Vulkan 1.3 driver (any current NVIDIA, AMD or Intel driver; on Linux, Mesa's RADV / ANV or
-  NVIDIA's). A 64-bit x86 CPU with SSE4.2; AVX2 (2013 or newer) runs the game code faster
+  NVIDIA's). Older cards whose driver stops at Vulkan 1.1 or 1.2 are drawn a slower way: experimental, without FSR 3 / 4
+  and DLSS. A 64-bit x86 CPU with SSE4.2; AVX2 (2013 or newer) runs the game code faster
 - 8 GB of RAM (16 GB recommended), and about 4 GB of disk once set up (the game files and the recompiled game),
   plus about 1 GB while the setup builds the game's code
 - Your own Super Mario 3D World + Bowser's Fury game files, version 1.0.0 or 1.2.2, **extracted**: a folder holding
@@ -156,11 +159,11 @@ https://github.com/user-attachments/assets/d7bfbf40-c021-4fb0-8e23-9b0ddbacaecb
 2. Install `3DNewWorld-<version>-android.apk` from the same release on the phone, and open it once.
 3. Connect the phone with USB (File transfer) and copy the `extracted` folder that **Build for Android** made into
    `Android/data/io.github.sm3dwrecomp/files` on the phone (about 3 GB).
-4. Open 3DNewWorld on the phone. It needs a controller, and a graphics driver with Vulkan 1.3: Android 13 alone isn't
-   enough (phones with an Adreno 650, for one, stay at Vulkan 1.1).
+4. Open 3DNewWorld on the phone. It needs a controller; 8 GB of RAM and a graphics driver with Vulkan 1.3 are best.
+   Phones that stay at Vulkan 1.1 or 1.2 (an Adreno 650, for one) are drawn a slower way that no such phone has tried
+   yet.
 
-**Another graphics driver (after v1.4.0):** wrong colors, missing things or a black screen are often the phone's
-graphics driver. On phones with an Adreno graphics chip (Snapdragon), **Settings > Prelaunch > Graphics driver** on the
+**Another graphics driver:** wrong colors, missing things or a black screen are often the phone's graphics driver. On phones with an Adreno graphics chip (Snapdragon), **Settings > Prelaunch > Graphics driver** on the
 start screen takes another one: a `.zip` driver package, the kind Eden and other emulators use, such as Mesa's Turnip.
 If 3DNewWorld can't start with it, it goes back to the phone's own by itself. A phone whose own driver can't run
 3DNewWorld gets the choice as soon as it's opened.
@@ -179,7 +182,7 @@ keeps the newest 10, so the one of the problem is still there after you open the
 The start screen checks for a new version and offers it: **Update to ...** at the top. On Windows and with the
 AppImage (Linux, Steam Deck), **Update now** downloads and installs it in place - your shortcuts (Steam, Playnite)
 keep working, including ones to `3dworldrecomp.exe` from before the rename - and 3DNewWorld restarts by itself; on
-macOS it opens the download page, and on Android (after v1.4.0) the phone's browser downloads the new app to install
+macOS it opens the download page, and on Android the phone's browser downloads the new app to install
 over the old one. Your game files, saves and settings stay; if the new version needs the game code built again, the
 start screen does that from the game files already there. The check only asks GitHub for the newest release; turn it
 off in Settings > Prelaunch (Check for updates at start).

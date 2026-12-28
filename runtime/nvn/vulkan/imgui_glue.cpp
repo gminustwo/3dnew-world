@@ -12,7 +12,7 @@ extern "C" {
 extern "C" bool vk_imgui_backend_init(void) {
     if (ImGui::GetIO().BackendRendererUserData) return true;
     ImGui_ImplVulkan_InitInfo ii = {};
-    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.ApiVersion = g_vkc.api;
     ii.Instance = g_vk.inst;
     ii.PhysicalDevice = g_vk.phys;
     ii.Device = g_vk.dev;
@@ -23,7 +23,8 @@ extern "C" bool vk_imgui_backend_init(void) {
     ii.ImageCount = (g_vk.sc_count > 3 ? g_vk.sc_count : 3) + 1;  // vertex buffers rotate per image: cover frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.PipelineCache = g_vk.pcache;
-    ii.UseDynamicRendering = true;
+    ii.UseDynamicRendering = !g_vkc.legacy;
+    if (g_vkc.legacy) ii.RenderPass = vkc_render_pass(g_vk.sdr_format);
     ii.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_vk.sdr_format;  // (HDR frames: hdr.c vk_hdr_menu_begin)

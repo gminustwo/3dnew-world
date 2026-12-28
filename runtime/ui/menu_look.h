@@ -81,12 +81,12 @@ inline std::string shrink(float *px, float lo, const std::string &t, float w) {
 inline float ease(void) { return 1.0f - expf(-ImGui::GetIO().DeltaTime * 24.0f); }
 
 // a key cap or a controller button along the bottom: its name on a light plate ("up" / "down" / "left" / "right": an
-// arrow drawn instead, "circle": a ring - PlayStation's Circle). Returns its width; draw false: only that.
+// arrow drawn instead, "circle" and "cross": PlayStation's). Returns its width; draw false: only that.
 inline float cap(ImDrawList *dl, ImVec2 p, float h, const char *name, bool draw = true) {
     float px = h * 0.80f;
     int dir = !strcmp(name, "up") ? 0 : !strcmp(name, "right") ? 1 : !strcmp(name, "down") ? 2 : !strcmp(name, "left") ? 3 : -1;
-    bool ring = !strcmp(name, "circle");
-    float w = dir >= 0 || ring ? h : fmaxf(h, measure(px, name).x + h * 0.5f);
+    bool ring = !strcmp(name, "circle"), cross = !strcmp(name, "cross");
+    float w = dir >= 0 || ring || cross ? h : fmaxf(h, measure(px, name).x + h * 0.5f);
     if (!draw) return w;
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), u32(cap_fill), h * 0.22f);
     ImVec2 m(p.x + w * 0.5f, p.y + h * 0.5f);
@@ -97,6 +97,10 @@ inline float cap(ImDrawList *dl, ImVec2 p, float h, const char *name, bool draw 
                               ImVec2(m.x - fx * s * 0.7f + fy * s, m.y - fy * s * 0.7f - fx * s), u32(ink));
     } else if (ring) {
         dl->AddCircle(m, h * 0.28f, u32(ink), 20, fmaxf(1.5f, h * 0.09f));
+    } else if (cross) {
+        float s = h * 0.24f, t = fmaxf(1.5f, h * 0.09f);
+        dl->AddLine(ImVec2(m.x - s, m.y - s), ImVec2(m.x + s, m.y + s), u32(ink), t);
+        dl->AddLine(ImVec2(m.x + s, m.y - s), ImVec2(m.x - s, m.y + s), u32(ink), t);
     } else {
         ImVec2 z = measure(px, name);
         draw_text(dl, px, ImVec2(p.x + (w - z.x) * 0.5f, p.y + (h - z.y) * 0.5f), u32(ink), name);

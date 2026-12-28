@@ -273,15 +273,15 @@ void plat_fatal_notice(void) {
             if (end) *end = 0;
             snprintf(text, sizeof text, "3DNewWorld stopped because of an error:\n\n%.600s", line);
             // (issue #50: a GPU reset mid-game said "needs Vulkan 1.3" to a player with a Vulkan 1.4 driver - the
-            // driver advice is for the start, when no Vulkan 1.3 device or instance could be made)
+            // driver advice is for the start, when no Vulkan device or instance could be made)
             size_t l = strlen(text);
             if (strstr(line, "device lost") || strstr(line, "DEVICE_LOST"))
                 snprintf(text + l, sizeof text - l, "\n\nThe graphics driver stopped the game's GPU work and reset the "
                          "GPU (\"device lost\"). It isn't a missing feature: please report it with the log below. A newer "
                          "GPU driver can help.");
-            else if (strstr(line, "vkCreateInstance") || strstr(line, "Vulkan 1.3") || strstr(line, "vkCreateDevice") ||
+            else if (strstr(line, "vkCreateInstance") || strstr(line, "no Vulkan 1.1 device") || strstr(line, "vkCreateDevice") ||
                      strstr(line, "no Vulkan device"))
-                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.3: install the "
+                snprintf(text + l, sizeof text - l, "\n\n3DNewWorld needs a graphics driver with Vulkan 1.1 or newer (1.3 is best): install the "
                          "latest driver for your GPU (NVIDIA, AMD or Intel).");
         }
     }

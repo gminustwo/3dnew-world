@@ -19,7 +19,7 @@
 #include "../../settings.h"
 
 // ================================================================== formats
-typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
+typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one, swap_rb; } VkFmt;
 
 // DEPTH24_STENCIL8 as itself where the GPU has it for everything the game does with depth (NVIDIA, Intel): half the
 // bytes of D32_SFLOAT_S8_UINT (4 instead of 8 per pixel) for every depth test, clear and copy - the game copies its
@@ -89,9 +89,12 @@ static VkFmt fmt_of(uint32_t f) {
     case 0x37: return (VkFmt){VK_FORMAT_R8G8B8A8_SRGB, 0, 1};
     case 0x38: return (VkFmt){VK_FORMAT_R8G8B8A8_SRGB};
     case 0x39: return (VkFmt){VK_FORMAT_R4G4B4A4_UNORM_PACK16};   // Metal ABGR4Unorm
-    case 0x3A: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16};     // Metal B5G6R5Unorm
-    case 0x3B: return (VkFmt){VK_FORMAT_R5G5B5A1_UNORM_PACK16};   // Metal A1BGR5Unorm
-    case 0x3C: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16};
+    // RGB5, RGB5A1, RGB565: red in the lowest bits, Vulkan's formats of the same names have it in the highest. The ones
+    // every GPU has, with red and blue swapped as they're read (vk_view): as they were, the 8-bit Luigi hidden in the
+    // courses was purple and brown (issue #60), and the effects' rainbows ran backwards
+    case 0x3A: return (VkFmt){VK_FORMAT_A1R5G5B5_UNORM_PACK16, 0, 1, 1};
+    case 0x3B: return (VkFmt){VK_FORMAT_A1R5G5B5_UNORM_PACK16, 0, 0, 1};
+    case 0x3C: return (VkFmt){VK_FORMAT_R5G6B5_UNORM_PACK16, 0, 0, 1};
     case 0x3D: return (VkFmt){VK_FORMAT_A2B10G10R10_UNORM_PACK32};
     case 0x3E: return (VkFmt){VK_FORMAT_A2B10G10R10_UINT_PACK32};
     case 0x3F: return (VkFmt){VK_FORMAT_B10G11R11_UFLOAT_PACK32};
@@ -241,10 +244,15 @@ static bool tex_screen_target(const NvnTexture *t, bool gpu_write) {
 // picture it blurs behind the pause menu - cleared, the backdrop was the HUD on black (the user's report, 2026-11-27).
 // The Switch keeps a target's contents from frame to frame. (Images no scene pass filled - 2D screens, movies - are
 // still cleared: at a wider window the sides they leave undrawn would hold old pictures.)
+// Every target does while one of the game's screen transitions runs: leaving the character select, the game draws nothing
+// but the closing iris, over the picture still in the target - cleared, the screen went black at once (issue #57).
 // LARECOMP_FRAME_CLEAR_ALL=1: cleared regardless, as before.
 static bool keeps_last_scene(TexBackend *b, uint64_t total_frames) {
     static int all = -1;
     if (all < 0) all = getenv("LARECOMP_FRAME_CLEAR_ALL") != NULL;
+    extern _Atomic uint64_t g_wipe_frame;  // (layout.c: the frame after the one it was noted in, 0 none yet)
+    uint64_t wipe = g_wipe_frame;
+    if (!all && wipe && total_frames < wipe + 2) return true;
     return !all && b->presented && b->scene_frame && b->scene_frame == total_frames;
 }
 
@@ -679,6 +687,85 @@ void vk_textures_reset(void) {
     while (g_nlive > 0) backend_texture_destroyed(g_live[g_nlive - 1]);
     vk_collect_dead();
     LOG("[vk] reboot: %d textures released\n", n);
+}
+
+// ---- when the GPU's memory runs short
+// The game keeps every texture it has loaded in its heap - the world map all eight worlds' - and each one it ever drew
+// had an image until the game let the texture go: 1,460 of them on the map after a walk through three worlds. On a 2 GB
+// card that was more than fits: the driver moved some into the computer's memory, and the map went from 60 to 20 fps
+// until 3DNewWorld was started again (issue #51: GTX 950, a pipe into World 7). So over 75% of what the system lets us
+// have, images nothing drew with for 5 seconds go, the longest unused first, down to 65%; the texture is still in the
+// game's memory, and its next use loads it again. Not the ones the GPU made, nor movies, mods and button icons.
+// Space given back inside VMA's blocks counts as free: the next images go there. LARECOMP_TEST_VRAM_MB=<n> (test): as if
+// the system let us have that much, and unused for a second is enough.
+static bool gpu_memory(uint64_t *used, uint64_t *budget, bool free_too) {  // (free_too: with the blocks' free space)
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(g_vk.vma, &mp);
+    uint32_t h = UINT32_MAX;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
+        if ((mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && (h == UINT32_MAX || mp->memoryHeaps[i].size > mp->memoryHeaps[h].size))
+            h = i;
+    if (h == UINT32_MAX) return false;
+    VmaBudget bud[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(g_vk.vma, bud);
+    *used = bud[h].usage, *budget = bud[h].budget;
+    if (g_vk.memory_budget) {  // (what the driver says: other programs' use lowers the budget)
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT mb = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &mb};
+        vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &p2);
+        if (mb.heapBudget[h]) *used = mb.heapUsage[h], *budget = mb.heapBudget[h];
+    }
+    uint64_t spare = free_too ? 0 : bud[h].statistics.blockBytes - bud[h].statistics.allocationBytes;
+    *used -= spare < *used ? spare : *used;
+    return *budget != 0;
+}
+
+typedef struct { NvnTexture *t; uint64_t frame; } Idle;
+static int idle_cmp(const void *a, const void *b) {
+    uint64_t x = ((const Idle *)a)->frame, y = ((const Idle *)b)->frame;
+    return x < y ? -1 : x > y;
+}
+
+void vk_memory_stats(int *used_mb, int *budget_mb) {  // (the log's performance line)
+    uint64_t used, budget;
+    if (!gpu_memory(&used, &budget, true)) used = budget = 0;
+    *used_mb = (int)(used >> 20), *budget_mb = (int)(budget >> 20);
+}
+
+void vk_textures_trim(void) {  // (the render thread, between two frames)
+    static long test = -1;
+    if (test < 0) test = getenv("LARECOMP_TEST_VRAM_MB") ? atol(getenv("LARECOMP_TEST_VRAM_MB")) : 0;
+    uint64_t frame = vk_frame_counter(), used, budget, idle = test ? 60 : 300;
+    if (frame % 30 || !gpu_memory(&used, &budget, false)) return;
+    if (test) budget = (uint64_t)test << 20;
+    static bool high;
+    if (used < budget / 4 * 3) { high = false; return; }
+    Idle *l = malloc((size_t)(g_nlive + 1) * sizeof *l);
+    int n = 0;
+    for (int i = 0; l && i < g_nlive; i++) {
+        const TexBackend *b = g_live[i]->backend;
+        if (b && b->image && b->mem && b->uploaded && !b->gpu_owned && !b->scalable && !b->presented && !b->shown && b->refs == 1 &&
+            !b->sparse && !b->pg_addr && !b->pending_rgba && !b->movie && !b->mod && !b->mod_img && !b->suit && !b->glyph &&
+            !b->glyph_font && b->checked_frame + idle < frame)
+            l[n++] = (Idle){g_live[i], b->checked_frame};
+    }
+    if (n) qsort(l, (size_t)n, sizeof *l, idle_cmp);
+    uint64_t want = used - budget / 20 * 13, freed = 0;
+    int k = 0;
+    for (; k < n && k < 200 && freed < want; k++) {
+        VmaAllocationInfo ai;
+        vmaGetAllocationInfo(g_vk.vma, ((TexBackend *)l[k].t->backend)->mem, &ai);
+        freed += ai.size;
+        backend_texture_destroyed(l[k].t);
+    }
+    free(l);
+    static int told;
+    if ((k || !high) && told < 40) {
+        told++;
+        LOG("[vk] the GPU's memory is short: %llu of %llu MB in use; %d textures not drawn lately let go (%llu MB), %d kept\n",
+            (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20), k, (unsigned long long)(freed >> 20), g_nlive);
+    }
+    high = true;
 }
 
 // ================================================================== uploads
@@ -1705,6 +1792,10 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         const uint8_t *s = v && (v->setmask & 8) ? v->swizzle : t->swizzle;
         uint8_t c[4];
         for (int i = 0; i < 4; i++) c[i] = s[i] <= 5 ? s[i] : (uint8_t)(2 + i);
+        if (fmt_of(t->format).swap_rb && b->format == fmt_of(t->format).vf) {  // (not a mod's texture in its place)
+            if (!(c[0] || c[1] || c[2] || c[3])) for (int i = 0; i < 4; i++) c[i] = (uint8_t)(2 + i);
+            for (int i = 0; i < 4; i++) if (c[i] == 2 || c[i] == 4) c[i] ^= 6;
+        }
         if (c[0] || c[1] || c[2] || c[3]) {  // never set: identity
             if (fmt_of(t->format).alpha_one)
                 for (int i = 0; i < 4; i++) if (c[i] == 5) c[i] = 1;

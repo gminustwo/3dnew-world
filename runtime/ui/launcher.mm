@@ -64,7 +64,7 @@ void vk_preload_seed_progress(int *done, int *total);  // (its first step: the s
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; 3DNewWorld has none yet,
 // so nothing is asked.)
-#define LARECOMP_VERSION "v1.4.0"
+#define LARECOMP_VERSION "v1.5.0"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the log's first line: runtime/main.c)
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
@@ -834,6 +834,18 @@ extern "C" { bool g_cli_play; }  // runtime/hle/game.c: the start screen is up (
 // starts the game
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
 static bool g_update_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:update)
+// ImGui's SDL backend calls a minimized window 0 x 0. A driver that still hands out its images then had the start screen
+// laid out at scale 0: ImGui stops the program at a button of no size (issue #52). Laid out as usual instead, unseen.
+static void frame_size_kept(void) {
+    static ImVec2 last(1280, 720);
+    ImVec2 &ds = ImGui::GetIO().DisplaySize;
+    static int test = -1;  // LARECOMP_TEST_MINIMIZED=1: as if minimized all along; 2: and without this fix
+    if (test < 0) test = getenv("LARECOMP_TEST_MINIMIZED") ? atoi(getenv("LARECOMP_TEST_MINIMIZED")) : 0;
+    if (test) ds = ImVec2(0, 0);
+    if (test == 2) return;
+    if (ds.x >= 1 && ds.y >= 1) last = ds;
+    else ds = last;
+}
 static float layout_scale(ImVec2 ds) { return fminf(ds.y / 720.0f, ds.x / 1100.0f); }  // (1 at 1280 x 720)
 // A popup's heading (Inter Bold; in Settings, the menu's yellow lettering) and the room it takes
 static void popup_heading(const char *t, float size) {
@@ -1813,6 +1825,7 @@ extern "C" void launcher_wait_shaders(const char *root) {
         if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }  // (the app in the background: no surface)
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        frame_size_kept();
         ImGui::NewFrame();
         ImVec2 ds = io.DisplaySize;
         float s = layout_scale(ds);
@@ -2011,6 +2024,7 @@ extern "C" void launcher_run(const char *root) {
             if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplSDL3_NewFrame();
+            frame_size_kept();
             // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
@@ -2146,6 +2160,11 @@ extern "C" void launcher_run(const char *root) {
                           "On a computer, open 3DNewWorld " LARECOMP_VERSION " with your game set up and choose "
                           "Settings > Prelaunch > Build for Android. Then copy the \"extracted\" folder it makes into "
                           "Android/data/io.github.sm3dwrecomp/files on this phone.", btn = "Check again", bic = clean::I_NONE;
+#endif
+#ifdef __ANDROID__
+                else if (ready && SDL_GetSystemRAM() > 0 && SDL_GetSystemRAM() < 5000)  // (issue #64: a tablet with 4 GB, closed by Android at 99%)
+                    sub = "This device has about " + std::to_string((SDL_GetSystemRAM() + 512) / 1024) + " GB of RAM. The game takes over 3 GB of it: "
+                          "Android will probably close it while it loads. 8 GB is recommended.", btn = "Play";
 #endif
                 else if (ready) sub = std::string("Recompiled from your own copy (Nintendo Switch, version ") + game_files_version() + ").", btn = "Play";
                 else if (status == FILES_INCOMPLETE)

@@ -54,6 +54,8 @@ typedef struct {
     _Atomic float rumble[2]; // the game's vibration for it: low, high (left and right side together)
     uint16_t sent[2];
     uint64_t sent_ns;
+    int own;                 // its own bindings (bindings.c bind_own_of), and the controller they were looked up for
+    SDL_JoystickID own_id;
 } Extra;
 static Extra extra[EXTRA];
 static bool p2_scripted(void) {
@@ -386,9 +388,20 @@ SDL_Gamepad *input_gamepad(void) { return host_test ? NULL : pad; }  // (binding
 static uint8_t pad_menu[4];  // SDL_GAMEPAD_BUTTON_SOUTH, EAST, WEST, NORTH: pressed in a menu
 static uint32_t pad_was;
 
-// Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
+static _Atomic int pad_own = -1;  // player 1's controller's own bindings (bind_own_of); the glyphs' threads read it
+int input_pad_own(void) { return pad_own; }
+static int own_now(SDL_Gamepad *g, int was, SDL_JoystickID *of) {  // (looked up when the controller is another one)
+    SDL_JoystickID id = g ? SDL_GetGamepadID(g) : 0;
+    if (id == *of) return was;
+    *of = id;
+    return bind_own_of(id);
+}
+
+// Controller buttons (and the triggers as buttons) -> Switch buttons through the bindings; the sticks stay the sticks.
 static void recompute_pad(void) {
     uint32_t host = test_pad;
+    static SDL_JoystickID own_id;
+    int own = pad_own = own_now(pad, pad_own, &own_id);
     if (pad && !host_test) {
         for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
             if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) host |= 1u << i;
@@ -411,8 +424,10 @@ static void recompute_pad(void) {
         if ((host >> f & 1) && pad_menu[f]) menu_held |= 1u << f;
     }
     uint64_t b = 0;
-    for (int i = 0; i < BIND_PAD_COUNT; i++)
-        if (g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT && ((host & ~menu_held) >> g_bind_pad[i] & 1)) b |= 1ull << i;
+    for (int i = 0; i < BIND_PAD_COUNT; i++) {
+        int h = bind_pad_host(own, i);
+        if (h >= 0 && h < PADB_HOST_COUNT && ((host & ~menu_held) >> h & 1)) b |= 1ull << i;
+    }
     for (int f = 0; f < 4; f++)
         if (menu_held >> f & 1) b |= 1ull << bind_face_label(0, f);
     pad_buttons = b;
@@ -448,8 +463,11 @@ static void recompute_extra(int i) {
         if ((host >> f & 1) && x->menu[f]) menu_held |= 1u << f;
     }
     uint64_t b = 0;
-    for (int k = 0; k < BIND_PAD_COUNT; k++)
-        if (g_bind_pad[k] >= 0 && g_bind_pad[k] < PADB_HOST_COUNT && ((host & ~menu_held) >> g_bind_pad[k] & 1)) b |= 1ull << k;
+    x->own = own_now(x->gp, x->own, &x->own_id);
+    for (int k = 0; k < BIND_PAD_COUNT; k++) {
+        int h = bind_pad_host(x->gp ? x->own : -1, k);
+        if (h >= 0 && h < PADB_HOST_COUNT && ((host & ~menu_held) >> h & 1)) b |= 1ull << k;
+    }
     for (int f = 0; f < 4; f++)
         if (menu_held >> f & 1) b |= 1ull << bind_face_label(0, f);
     x->buttons = b;
@@ -754,7 +772,7 @@ static void screenshot_request(void) {
     g_screenshot_request = 1;
 }
 static bool misc1_bound(void) {
-    for (int i = 0; i < BIND_PAD_COUNT; i++) if (g_bind_pad[i] == SDL_GAMEPAD_BUTTON_MISC1) return true;
+    for (int i = 0; i < BIND_PAD_COUNT; i++) if (bind_pad_host(pad_own, i) == SDL_GAMEPAD_BUTTON_MISC1) return true;
     return false;
 }
 
@@ -834,6 +852,14 @@ void input_handle_event(const SDL_Event *e) {
         else extra_add(e->gdevice.which);
         gamecube_update();
         break;
+    case SDL_EVENT_JOYSTICK_ADDED: {  // (for the log: one the game can't see until its buttons are set up, padmap.c)
+        if (SDL_IsGamepad(e->jdevice.which)) break;
+        char guid[40];
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(e->jdevice.which), guid, sizeof guid);
+        const char *n = SDL_GetJoystickNameForID(e->jdevice.which);
+        LOG("[input] a controller without a known layout: %s (%s); Settings > Controls sets it up\n", n ? n : "no name", guid);
+        break;
+    }
     case SDL_EVENT_GAMEPAD_REMOVED:
         if (extra_remove(e->gdevice.which)) break;
         if (pad && SDL_GetGamepadID(pad) == e->gdevice.which) { motion_pad(NULL); SDL_CloseGamepad(pad); pad = NULL; note_family(); }
