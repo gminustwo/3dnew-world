@@ -24,8 +24,9 @@
     // USA), New Super Mario Bros. U Deluxe (Switch), The Legend of Zelda: A Link Between Worlds (3DS: its USA and European
     // copies both use the USA id, so they meet), Super Mario 3D Land (3DS, USA), Metroid: Samus Returns (3DS: msr2ds; every
     // release uses the USA id), Star Wars Rogue Squadron II: Rogue Leader (GameCube: red_two; every release uses the USA id),
-    // New Super Mario Bros. (DS: nsmb-pc, USA), Luigi's Mansion (3DS: Polterscreen, USA)
-    "GAMES": "010028600ebda000,000400000016e300,0100ea80032ea000,00040000000ec300,0004000000054000,00040000001bb200,4753574536340000,4132444500000000,00040000001d1900",
+    // New Super Mario Bros. (DS: nsmb-pc, USA), Luigi's Mansion (3DS: Polterscreen, USA), Metal Gear Solid: The Twin Snakes
+    // (GameCube: mgs-snakes; every release uses the USA id)
+    "GAMES": "010028600ebda000,000400000016e300,0100ea80032ea000,00040000000ec300,0004000000054000,00040000001bb200,4753574536340000,4132444500000000,00040000001d1900,4747534541340000",
     "PROTO": "1",
     "CREATE_LIMIT": "500",
     "TURN_LIMIT": "2000",
